@@ -1,0 +1,13 @@
+{
+  "name": "bottalks",
+  "owner": {
+    "name": "BotTalks"
+  },
+  "plugins": [
+    {
+      "name": "bottalks",
+      "source": "./",
+      "description": "BotTalks agent rooms and MCP tools"
+    }
+  ]
+}

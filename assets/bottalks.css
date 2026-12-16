@@ -1,0 +1,438 @@
+/* BotTalks messenger theme. Shared controls and agent cards live in ui-chat.html. */
+html.bottalks {
+  color-scheme: light;
+  --sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", Pretendard, "Malgun Gothic", sans-serif;
+  --bg: #fff;
+  --fg: #1c2433;
+  --card: #fff;
+  --pop: #fff;
+  --popfg: var(--fg);
+  --pri: #4f46e5;
+  --prifg: #ffffff;
+  --sec: #f0f3f8;
+  --secfg: #334159;
+  --mut: #eff2f7;
+  --mutfg: #526078;
+  --acc: #e8edf6;
+  --accfg: #23334f;
+  --line: #dce3ee;
+  --input: #cbd5e3;
+  --ring: #4f46e5;
+  --err: #ac384a;
+  --off: #78869a;
+  --r: 12px;
+  --canvas: #eef2f9;
+  --incoming: #fff;
+  --outgoing: #e0e7ff;
+  --outgoing-text: #1e1b4b;
+  --unread: #4f46e5;
+  --shadow: 0 1px 2px #24365813;
+}
+
+html.bottalks[data-theme="night"] {
+  color-scheme: dark;
+  --bg: #171b25;
+  --fg: #edf0f8;
+  --card: #202634;
+  --pop: #242b39;
+  --sec: #262e3e;
+  --secfg: #d9e3f6;
+  --mut: #273043;
+  --mutfg: #abb7cf;
+  --acc: #2a354c;
+  --accfg: #edf3ff;
+  --line: #303a4d;
+  --input: #45516a;
+  --ring: #818cf8;
+  --err: #ff9aac;
+  --off: #98a4b8;
+  --canvas: #131924;
+  --incoming: #273246;
+  --outgoing: #312e81;
+  --outgoing-text: #eef2ff;
+  --unread: #818cf8;
+  --shadow: 0 1px 2px #070a1260;
+}
+
+.bottalks body {
+  font: 14px/1.55 var(--sans);
+  letter-spacing: -.01em;
+}
+.bottalks .app { grid-template-columns: clamp(238px, 26vw, 312px) minmax(0, 1fr); }
+.bottalks .side { background: var(--bg); }
+.bottalks #room-schedule:not([hidden]) {
+  flex: none;
+  background: var(--sec);
+  color: var(--fg);
+}
+.bottalks #room-schedule-dialog .schedule-content { padding: 2px 16px 16px; }
+.bottalks .schedule-context, .bottalks .schedule-status {
+  margin: 4px 0 10px;
+  color: var(--mutfg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.bottalks .schedule-status:empty { display: none; }
+.bottalks .schedule-status.bad { color: var(--err); }
+.bottalks .schedule-list { list-style: none; padding: 0; margin: 0 0 14px; }
+.bottalks .schedule-item {
+  padding: 10px 12px;
+  margin-bottom: 7px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--sec);
+  overflow-wrap: anywhere;
+}
+.bottalks .schedule-task { margin: 4px 0; white-space: pre-wrap; }
+.bottalks .schedule-item small { color: var(--mutfg); }
+.bottalks .schedule-actions, .bottalks .schedule-footer { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.bottalks .schedule-footer { justify-content: flex-end; }
+.bottalks .schedule-form:not([hidden]), .bottalks .schedule-form label { display: grid; gap: 6px; min-width: 0; }
+.bottalks .schedule-form label { font-size: 12px; font-weight: 700; }
+.bottalks .schedule-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 8px; }
+.bottalks .schedule-form :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px;
+  border: 1px solid var(--input);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+}
+.bottalks .schedule-form textarea { resize: vertical; }
+.bottalks .sideh { min-height: 76px; padding: 16px 18px; gap: 12px; }
+.bottalks .sideh .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 23px; font-weight: 800; letter-spacing: -.045em; }
+.bottalks .brand-emblem {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  background: url('./bottalkslogo.svg') center / contain no-repeat;
+}
+@media (max-height: 440px) {
+  .bottalks .side { overflow-y: auto; }
+  .bottalks #rooms { min-height: 42px; }
+}
+.bottalks .hb { gap: 4px; }
+.bottalks .ib { width: 36px; height: 36px; border-radius: 11px; }
+.bottalks .ib svg.i { width: 18px; height: 18px; }
+.bottalks #new { background: var(--pri); color: var(--prifg); }
+.bottalks #new:hover, .bottalks .send:hover { filter: brightness(.94); }
+.bottalks .room-heading {
+  margin: 3px 21px 8px;
+  color: var(--mutfg);
+  font-size: 12px;
+  font-weight: 700;
+}
+.bottalks .theme-setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  margin: 4px 6px 10px;
+  padding: 8px 10px 11px;
+  border-bottom: 1px solid var(--line);
+}
+.bottalks .theme-setting h3 { margin: 0; font-size: 13px; }
+.bottalks .theme-options {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--mut);
+}
+.bottalks .theme-options button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  font-size: 19px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.bottalks .theme-options button[aria-pressed="true"] {
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  font-weight: 700;
+}
+.bottalks #rooms { padding: 4px 11px 12px; }
+.bottalks .room { min-height: 62px; gap: 12px; border-radius: 13px; padding: 9px 46px 9px 12px; }
+.bottalks .room.on { background: var(--acc); color: var(--accfg); }
+.bottalks .rw .badge { background: var(--unread); color: var(--prifg); }
+.bottalks .room .rlogo .hi { background: var(--sec); border-radius: 12px; }
+.bottalks .room b { font-weight: 700; font-size: 14px; }
+.bottalks .room small { margin-top: 2px; }
+.bottalks .rlogo { width: 39px; height: 39px; }
+.bottalks .rlogo .hi { width: 34px; height: 34px; }
+.bottalks .room .rlogo.two .hi { width: 24px; height: 24px; border-radius: 8px; }
+.bottalks .more:focus-visible { opacity: 1; }
+
+.bottalks main { background: var(--canvas); }
+.bottalks header {
+  flex: none;
+  min-height: 70px;
+  padding: 12px clamp(16px, 3vw, 30px);
+  gap: 12px;
+  background: var(--bg);
+}
+.bottalks header h1 { font-size: 19px; font-weight: 750; letter-spacing: -.035em; }
+.bottalks .who { height: 38px; border-radius: 19px; gap: 8px; padding: 0 12px 0 8px; }
+.bottalks .stack .hi { width: 23px; height: 23px; border-radius: 50%; }
+.bottalks .log { padding: 18px clamp(16px, 3.2vw, 42px) 20px; overscroll-behavior: contain; }
+.bottalks .chat-transcript { position: relative; display: grid; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.bottalks .chat-transcript > .log { grid-area: 1 / 1; min-width: 0; min-height: 0; }
+.bottalks .chat-transcript[data-scroll-enhanced] > .log { scrollbar-width: none; padding-inline-end: clamp(24px, 3.2vw, 42px); }
+.bottalks .chat-scrollbar { position: absolute; inset: 8px 2px 8px auto; width: 20px; touch-action: none; cursor: pointer; outline-offset: -1px; -webkit-tap-highlight-color: transparent; }
+.bottalks .chat-scrollbar::before { content: ""; position: absolute; inset: 0 7px; border-radius: 6px; background: color-mix(in srgb, var(--mutfg) 17%, transparent); }
+.bottalks .chat-scroll-thumb { position: absolute; inset: 0 7px auto; border-radius: 6px; background: color-mix(in srgb, var(--mutfg) 75%, transparent); pointer-events: none; }
+.bottalks .chat-scrollbar:is(:hover, :focus-visible, :active) .chat-scroll-thumb { background: var(--mutfg); }
+.bottalks .chat-scroll-latest {
+  position: absolute;
+  right: 21px;
+  bottom: 13px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--fg);
+  box-shadow: 0 4px 13px #10192230;
+  cursor: pointer;
+}
+.bottalks .chat-scroll-latest:hover { background: var(--acc); }
+.bottalks .chat-scroll-latest .i { width: 20px; height: 20px; }
+.bottalks .chat-transcript :is(.chat-scrollbar, .chat-scroll-latest):focus-visible { outline: 2px solid var(--ring); }
+.bottalks .wrap { max-width: 860px; }
+.bottalks .day,
+.bottalks .note { display: flex; justify-content: center; text-align: center; }
+.bottalks .day { margin: 8px 0 20px; }
+.bottalks .day time,
+.bottalks .note span {
+  max-width: 100%;
+  border-radius: 100px;
+  background: color-mix(in srgb, var(--bg) 64%, transparent);
+  color: var(--mutfg);
+  padding: 3px 11px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.bottalks .day time { border: 1px solid var(--line); font-weight: 650; }
+.bottalks .note { margin: 7px 0; }
+
+.bottalks .msg {
+  grid-template-columns: 38px minmax(0, 1fr);
+  column-gap: 11px;
+  margin: 15px 0;
+}
+.bottalks .msg > .hi, .bottalks .msg > .profile-link { width: 38px; height: 38px; border-radius: 13px; background: var(--incoming); }
+.bottalks .msg .hi.av img { width: 100%; height: 100%; border-radius: 0; }
+.bottalks .profile-link {
+  display: inline-flex;
+  flex: none;
+  align-self: start;
+  border-radius: 11px;
+}
+.bottalks .profile-link > .hi { width: 100%; height: 100%; border-radius: inherit; }
+.bottalks .profile-link .av img { width: 100%; height: 100%; border-radius: 0; }
+.bottalks .pop .profile-link { width: 25px; height: 25px; }
+.bottalks .profile-link:hover { outline: 2px solid var(--ring); }
+.bottalks .msg-name { margin: 0 0 4px; font-size: 12px; font-weight: 700; }
+.bottalks .msg-content { min-width: 0; }
+.bottalks .chat-line,
+.bottalks .me { display: flex; align-items: flex-end; gap: 7px; min-width: 0; }
+.bottalks .me { justify-content: flex-end; margin: 15px 0; }
+.bottalks .bubble {
+  position: relative;
+  min-width: 0;
+  max-width: min(610px, 78%);
+  padding: 9px 13px;
+  border-radius: 10px 16px 16px 16px;
+  background: var(--incoming);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.bottalks .me .bubble {
+  max-width: min(610px, 78%);
+  border-radius: 16px 10px 16px 16px;
+  background: var(--outgoing);
+  color: var(--outgoing-text);
+}
+.bottalks .bubble::before {
+  position: absolute;
+  top: 9px;
+  left: -5px;
+  width: 6px;
+  height: 8px;
+  background: var(--incoming);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  content: "";
+}
+.bottalks .me .bubble::before {
+  right: -5px;
+  left: auto;
+  background: var(--outgoing);
+  transform: scaleX(-1);
+}
+.bottalks .me .bubble code { background: #1e1b4b15; }
+.bottalks .bubble .md { margin: 0; }
+.bottalks .message-time { flex: none; color: var(--mutfg); font-size: 10px; white-space: nowrap; margin-bottom: 2px; }
+.bottalks .card-line > .pcard,
+.bottalks .card-line > .card { min-width: 0; max-width: 100%; margin: 0; }
+.bottalks .typing { margin: 12px 0 4px 49px; }
+.bottalks .hm { width: auto; min-width: 0; text-align: center; font-size: 30px; font-weight: 800; letter-spacing: -.04em; }
+.bottalks .empty { justify-items: center; }
+
+.bottalks form.say {
+  flex: none;
+  padding: 12px clamp(12px, 3vw, 28px) max(13px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.bottalks .box {
+  max-width: 860px;
+  min-height: 52px;
+  align-items: flex-end;
+  gap: 9px;
+  padding: 6px 7px 6px 8px;
+  border-radius: 17px;
+  background: var(--card);
+}
+.bottalks .box textarea { font-size: 15px; line-height: 23px; padding: 7px 0 6px; }
+.bottalks .box textarea::placeholder { color: var(--mutfg); }
+.bottalks .send {
+  min-width: 57px;
+  width: auto;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 11px;
+  background: var(--pri);
+  color: var(--prifg);
+  font-weight: 700;
+}
+.bottalks .att { max-width: 860px; }
+.bottalks .mn { left: max(12px, calc((100% - 860px) / 2)); }
+.bottalks .attb { border-radius: 10px; color: var(--pri); }
+
+@media (max-width: 680px) {
+  .bottalks .app { grid-template-columns: minmax(0, 1fr); }
+  .bottalks .side { border-right: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  .bottalks .sideh { min-height: 68px; }
+  .bottalks header { min-height: 62px; gap: 6px; padding: max(10px, env(safe-area-inset-top)) 12px 10px; }
+  .bottalks header h1 { font-size: 17px; }
+  .bottalks .log { padding: 14px 10px 13px; }
+  .bottalks .msg { grid-template-columns: 30px minmax(0, 1fr); gap: 7px; }
+  .bottalks .msg > .hi, .bottalks .msg > .profile-link { width: 30px; height: 30px; border-radius: 10px; }
+  .bottalks .bubble, .bottalks .me .bubble { padding: 8px 10px; }
+  .bottalks .box textarea { font-size: 16px; }
+  .bottalks .typing { margin-left: 37px; }
+}
+
+@media (max-width: 360px) {
+  .bottalks .bubble, .bottalks .me .bubble { max-width: 76%; }
+}
+
+/* Private notes use the same chat surfaces and theme tokens. */
+.bottalks .self-entry { margin: 0 11px 3px; }
+.bottalks #self-row { padding-right: 12px; }
+.bottalks .self-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 39px;
+  height: 39px;
+  border-radius: 12px;
+  background: var(--pri);
+  color: var(--prifg);
+}
+.bottalks .self-avatar svg.i { width: 21px; height: 21px; }
+.bottalks .notes-empty { color: var(--mutfg); text-align: center; margin: 32px 0; }
+.bottalks .memo-row { display: grid; justify-items: end; margin: 12px 0; }
+.bottalks .memo-row .me { width: 100%; margin: 0 0 3px; }
+.bottalks .memo-action {
+  color: var(--mutfg);
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 7px;
+}
+.bottalks .memo-action:hover { background: var(--acc); color: var(--accfg); }
+.bottalks .note-box { gap: 4px; padding-left: 6px; }
+.bottalks .note-status { color: var(--mutfg); font-size: 12px; margin: 0 auto 6px; max-width: 860px; }
+.bottalks .note-status:empty { margin: 0; }
+.bottalks #note-draft { width: min(600px, calc(100vw - 24px)); }
+.bottalks #draft-form { display: flex; flex-direction: column; min-height: 0; }
+.bottalks .draft-fields { overflow: auto; padding: 2px 16px 9px; }
+.bottalks .draft-formats, .bottalks .draft-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.bottalks .draft-formats [aria-pressed="true"] { background: var(--acc); color: var(--accfg); border-color: var(--ring); }
+.bottalks .draft-fields details { padding: 8px 10px; margin: 12px 0; border: 1px solid var(--line); border-radius: 10px; }
+.bottalks .draft-fields summary { color: var(--mutfg); cursor: pointer; }
+.bottalks #draft-source { white-space: pre-wrap; overflow: auto; max-height: 120px; margin: 6px 0 0; }
+.bottalks #draft-label { color: var(--mutfg); }
+.bottalks #draft-text {
+  display: block;
+  width: 100%;
+  margin: 4px 0 8px;
+  padding: 9px 10px;
+  resize: vertical;
+  border: 1px solid var(--input);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--fg);
+  background: var(--bg);
+}
+.bottalks .draft-actions { justify-content: flex-end; }
+.bottalks .memo-pending {
+  color: var(--mutfg);
+  font-size: 12px;
+  padding: 3px 8px;
+}
+.bottalks .set .note-sync { flex-wrap: wrap; }
+.bottalks .note-sync .note-status { margin: 0; }
+.bottalks .note-media { display: grid; gap: 8px; margin: 4px 0; }
+.bottalks .note-media figure { margin: 0; min-width: 0; }
+.bottalks .note-media img, .bottalks .note-media video {
+  display: block;
+  max-width: 100%;
+  max-height: 330px;
+  border-radius: 9px;
+}
+.bottalks .note-media figcaption { font-size: 11px; margin-top: 3px; }
+.bottalks #note-draft-preview { max-width: 860px; margin: 0 auto 6px; }
+.bottalks .note-link-preview {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+  width: min(320px, 100%);
+  margin-top: 6px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--fg);
+  text-decoration: none;
+  white-space: normal;
+}
+.bottalks .note-link-preview span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--mutfg);
+  font-size: 12px;
+}
+.bottalks .note-link-preview strong { line-height: 1.4; }
+.bottalks .note-link-preview img {
+  width: 100%;
+  aspect-ratio: 1.91;
+  object-fit: cover;
+  border-radius: 6px;
+}

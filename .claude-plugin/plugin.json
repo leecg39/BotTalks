@@ -1,0 +1,18 @@
+{
+  "name": "bottalks",
+  "version": "1.0.0",
+  "description": "BotTalks agent rooms and MCP tools",
+  "author": {
+    "name": "BotTalks"
+  },
+  "keywords": [
+    "multi-agent",
+    "chat",
+    "mcp",
+    "orca",
+    "pickle",
+    "muse",
+    "aside"
+  ],
+  "license": "MIT"
+}

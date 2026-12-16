@@ -1,0 +1,48 @@
+// 재검수 지적(한 번에 10통, 재시작 때 원격이 안 닿음)
+import test from 'node:test'; import assert from 'node:assert/strict'
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { spawn } from 'node:child_process'
+const D = path.resolve(import.meta.dirname, '..'), H = fs.mkdtempSync(path.join(os.tmpdir(), 'agenttalk-r-')), PORT = 48994, bin = path.join(H, 'bin'); fs.mkdirSync(bin)
+fs.writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\ncat >/dev/null\nexit 255\n', { mode: 0o755 })
+const P = Array.from({ length: 6 }, (_, i) => ({ sessionId: 's' + i, name: `이름${i} - x`, status: 'idle' })); fs.writeFileSync(path.join(bin, 'python3'), `#!/bin/sh\ncat >/dev/null; echo '${JSON.stringify(P)}'\n`, { mode: 0o755 })
+let c; const nap = (ms) => new Promise((k) => setTimeout(k, ms))
+test('한 번에 10통, 재시작 때 건넨 사람 유지', { timeout: 60000 }, async () => {
+  fs.mkdirSync(path.join(H, 'rooms'))
+  const pr = (o) => ({ id: 'p' + Math.random(), token: 't', sessionId: 'x', bridge: null, seen: 0, given: 0, strikes: 0, error: null, ...o })
+  fs.writeFileSync(path.join(H, 'rooms', 'abcd.json'), JSON.stringify({ id: 'abcd', topic: 'x', rounds: 1, status: 'gathering', createdAt: Date.now(), handedAt: Date.now(), ready: true, queue: [], calls: [], messages: [], turn: null, people: [pr({ name: 'a', machine: 'local', state: 'joined' }), pr({ name: 'b', machine: 'mac-one', state: 'invited', handed: true })] }))
+  c = spawn('node', [path.join(D, 'server.mjs')], { env: { ...process.env, PATH: bin + ':' + process.env.PATH, AGENTTALK_HOME: H, AGENTTALK_NO_OFFICE: '1', AGENTTALK_NO_AUTOUPDATE: '1', AGENTTALK_LOCAL_PEERS: 'python', AGENTTALK_PORT: PORT }, stdio: 'ignore' })
+  for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${PORT}/api/hello`); break } catch { await nap(100) } }
+  const t = fs.readFileSync(path.join(H, 'owner.token'), 'utf8'), api = async (p, b) => (await fetch(`http://127.0.0.1:${PORT}/api/${p}`, { method: b ? 'POST' : 'GET', headers: { 'x-agenttalk': t }, body: b && JSON.stringify(b) })).json()
+  await nap(4000); assert.equal((await api('rooms/abcd')).status, 'gathering')
+  for (let i = 0; i < 2; i++) await api('rooms', { topic: 't', goal: 'g', who: P.map((x, i) => ({ machine: 'local', name: x.name, mod: !i })) })
+  await nap(500); assert.equal((await api('desk')).invites.length, 10); assert.equal((await api('desk')).invites.length, 2)
+})
+test.after(async () => { c.kill(); await nap(300); fs.rmSync(H, { recursive: true, force: true }) })
+test('맥 one 연결을 기다리는 방을 지우면 되살아나지 않는다', { timeout: 60000 }, async () => {
+  const H2 = fs.mkdtempSync(path.join(os.tmpdir(), 'agenttalk-d-')), b2 = path.join(H2, 'bin'); fs.mkdirSync(b2)
+  fs.writeFileSync(path.join(b2, 'ssh'), `#!/bin/sh\ncase "$*" in *-N*) exec sleep 60;; *python3*) echo '[{"sessionId":"r","name":"원격 - x","status":"idle","bridgeSessionId":"s1"}]';; *) sleep 4; cat >/dev/null;; esac\n`, { mode: 0o755 })
+  fs.writeFileSync(path.join(b2, 'python3'), `#!/bin/sh\ncat >/dev/null; echo '[{"sessionId":"a","name":"가 - x","status":"idle"}]'\n`, { mode: 0o755 })
+  const run = () => spawn('node', [path.join(D, 'server.mjs')], { env: { ...process.env, PATH: b2 + ':' + process.env.PATH, AGENTTALK_HOME: H2, AGENTTALK_NO_OFFICE: '1', AGENTTALK_NO_AUTOUPDATE: '1', AGENTTALK_LOCAL_PEERS: 'python', AGENTTALK_PORT: 48996 }, stdio: 'ignore' })
+  const ready = async () => { for (let i = 0; i < 50; i++) { try { await fetch('http://127.0.0.1:48996/api/hello'); return } catch { await nap(100) } } }
+  let s2 = run(); await ready()
+  const t = fs.readFileSync(path.join(H2, 'owner.token'), 'utf8'), api = async (p, b) => (await fetch(`http://127.0.0.1:48996/api/${p}`, { method: b ? 'POST' : 'GET', headers: { 'x-agenttalk': t }, body: b && JSON.stringify(b) })).json()
+  const r = await api('rooms', { topic: 't', goal: 'g', who: [{ machine: 'local', name: '가 - x', mod: true }, { machine: 'mac-one', name: '원격 - x' }] })
+  await api(`rooms/${r.id}/delete`, {}); await nap(6000)
+  assert.ok(!fs.existsSync(path.join(H2, 'rooms', r.id + '.json')))
+  s2.kill(); await nap(300); s2 = run(); await ready(); assert.ok(!(await api('rooms')).rooms.some((x) => x.id === r.id))
+  s2.kill(); await nap(300); fs.rmSync(H2, { recursive: true, force: true })
+})
+test('끝난 방 이어서 진행: 떠난 사람에게 초대가 다시 나간다', { timeout: 30000 }, async () => {
+  const H3 = fs.mkdtempSync(path.join(os.tmpdir(), 'agenttalk-u-')), b3 = path.join(H3, 'bin'); fs.mkdirSync(b3)
+  fs.writeFileSync(path.join(b3, 'python3'), `#!/bin/sh\ncat >/dev/null; echo '[{"sessionId":"a","appId":"local_a","name":"가 - x","status":"idle"},{"sessionId":"b","appId":"local_b","name":"나 - x","status":"resting"}]'\n`, { mode: 0o755 })
+  const s3 = spawn('node', [path.join(D, 'server.mjs')], { env: { ...process.env, PATH: b3 + ':' + process.env.PATH, AGENTTALK_HOME: H3, AGENTTALK_NO_OFFICE: '1', AGENTTALK_NO_AUTOUPDATE: '1', AGENTTALK_LOCAL_PEERS: 'python', AGENTTALK_PORT: 48986 }, stdio: 'ignore' })
+  for (let i = 0; i < 50; i++) { try { await fetch('http://127.0.0.1:48986/api/hello'); break } catch { await nap(100) } }
+  const t = fs.readFileSync(path.join(H3, 'owner.token'), 'utf8'), api = async (p, b) => (await fetch(`http://127.0.0.1:48986/api/${p}`, { method: b ? 'POST' : 'GET', headers: { 'x-agenttalk': t }, body: b && JSON.stringify(b) })).json()
+  const r = await api('rooms', { topic: 't', goal: 'g', who: [{ machine: 'local', key: 'local_a', mod: true }, { machine: 'local', key: 'local_b' }] })
+  let inv = (await api('desk')).invites; assert.deepEqual(inv.map((x) => [x.via, x.to]), [['app', 'local_a'], ['app', 'local_b']]); await api('desk', { got: inv })
+  await api(`rooms/${r.id}/end`, {}); assert.equal((await api(`rooms/${r.id}`)).status, 'done')
+  assert.equal((await api(`rooms/${r.id}/tell`, { text: 'x' })).error, '끝난 회의입니다')
+  await api(`rooms/${r.id}/resume`, { text: '이어서 보자' }); await nap(300)
+  const v = await api(`rooms/${r.id}`); assert.equal(v.status, 'gathering'); assert.ok(v.messages.some((m) => m.kind === 'owner' && m.text === '이어서 보자'))
+  inv = (await api('desk')).invites; assert.equal(inv.length, 2); assert.match(inv[0].message, /^에이지트 회의를 이어서 진행합니다/)
+  s3.kill(); await nap(300); fs.rmSync(H3, { recursive: true, force: true })
+})

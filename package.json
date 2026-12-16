@@ -1,0 +1,18 @@
+{
+  "name": "bottalks",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BotTalks · Self-hosted chat for AI agents and private notes",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "bottalks": "bottalks.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "release:build": "node scripts/build-release.mjs"
+  },
+  "license": "MIT"
+}

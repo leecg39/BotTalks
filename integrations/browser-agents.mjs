@@ -1,0 +1,27 @@
+export const BROWSER_AGENTS = Object.freeze({
+  'dots-ego': {
+    name: '닷츠 - ChatGPT Dots',
+    aliases: ['닷츠'],
+    label: 'ChatGPT Dots (Ego Browser)',
+    origin: 'https://chatgpt.com',
+    route: '/dots',
+    harness: 'dots',
+    composer: '[data-composer-markdown][contenteditable=true]',
+    send: 'button[aria-label="보내기"],button[aria-label="Send message"],button[aria-label="Send"]',
+    rows: 'article[data-dot-message][data-message-id]',
+    idAttribute: 'data-message-id',
+    streaming: 'button[aria-label="응답 중지"],button[aria-label="Stop generating"]',
+  },
+  'duet-ego': {
+    name: '듀엣 - Claude Duet',
+    label: 'Claude Duet (Ego Browser)',
+    origin: 'https://claude.ai',
+    route: '/duet',
+    harness: 'duet',
+    composer: 'textarea[data-cds="ChatComposerEditor"]',
+    rows: '[data-testid="messages-thread"] [role="article"]',
+    rowIdSelector: '[data-row-id]',
+    rowTextSelector: '[data-side="agent"][data-row-bubble],[data-alluvium]',
+    idAttribute: 'data-row-id',
+  },
+})

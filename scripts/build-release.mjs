@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const root = path.resolve(import.meta.dirname, '..')
+const json = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const release = json(path.join(root, 'release.json'))
+assert.equal(release.name, 'bottalks')
+assert.match(release.artifact, /^[a-z0-9-]+$/)
+assert.match(release.version, /^\d+\.\d+\.\d+(?:-[a-z0-9.]+)?$/)
+
+const files = [
+  '.gitignore', '.mcp.json', '.claude-plugin/marketplace.json', '.claude-plugin/plugin.json',
+  '.github/workflows/passkey-helper.yml', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
+  'README.ko.md', 'release.json', 'package.json', 'config.example.json',
+  'docs/agents.ko.md', 'docs/releasing.md', 'docs/dots-slack-app.yaml',
+  'macos/menu-bar/BotTalksMenuBar.swift', 'macos/menu-bar/install.sh',
+  'scripts/build-release.mjs', 'scripts/publish.sh',
+  'aigit', 'aigit.cmd', 'agenttalk', 'aigit.mjs', 'bottalks.mjs', 'bottalks.cmd', 'app.mjs',
+  'aside-bridge.mjs', 'dots-bridge.mjs', 'guestmcp.mjs', 'mcp.mjs', 'muse-bridge.mjs',
+  'office-sync.mjs', 'orca-relay.mjs', 'peers.mjs', 'peers.py', 'pickle-bridge.mjs',
+  'pickle-passkey.mjs', 'room.mjs', 'room-scheduler.mjs', 'server.mjs', 'mobile-presence.mjs', 'self-chat.mjs', 'self-chat-link.mjs',
+  'self-chat-push.mjs', 'settings.mjs', 'setup.mjs', 'star.mjs', 'sw.js', 'tailscale.mjs',
+  'tool-bridge.mjs', 'update.mjs', 'webguest.mjs', 'ui.html', 'ui-chat.html',
+  'remote/agenttalk', 'skills/aigit/SKILL.md',
+  'passkey/.gitignore', 'passkey/Cargo.lock', 'passkey/Cargo.toml', 'passkey/src/main.rs',
+  'vendor/openpickle/LICENSE', 'vendor/openpickle/README.md',
+  'vendor/qrcode-generator/LICENSE', 'vendor/qrcode-generator/qrcode.cjs',
+  'assets/aigit.svg', 'assets/bottalkslogo.svg', 'assets/antigravity.png', 'assets/appicon.png', 'assets/appiconsm.png',
+  'assets/appleicon.png', 'assets/aside.png', 'assets/claude.svg', 'assets/codex.png',
+  'assets/github.svg', 'assets/google.svg', 'assets/keyring.png', 'assets/kimi.png',
+  'assets/muse.png', 'assets/openai.svg', 'assets/orca.png', 'assets/pickle.png',
+  'assets/bottalks.css', 'assets/bottalksapple.png', 'assets/bottalksicon.png', 'assets/bottalksiconsmall.png', 'assets/roomscheduler.js', 'assets/chatscroll.js',
+  'assets/selfchat.js', 'assets/selfchatcomposer.js', 'assets/selfchatmedia.js', 'assets/selfchatoutbox.js',
+  'assets/selfchatpreview.js', 'assets/selfchatpush.js',
+  'integrations/browser-agent-bridge.mjs', 'integrations/browser-agents.mjs', 'integrations/ego-browser.mjs',
+  'integrations/ego-workspace.mjs', 'integrations/muse-media.mjs',
+]
+for (const [directory, pattern] of [['test', /^[a-z0-9-]+\.test\.mjs$/], ['vendor/openpickle/src', /^[a-z-]+\.ts$/]]) {
+  files.push(...fs.readdirSync(path.join(root, directory)).filter(file => pattern.test(file)).map(file => `${directory}/${file}`))
+}
+files.sort()
+
+const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'bottalks-release-'))
+const prefix = `${release.artifact}-${release.version}`
+const output = path.join(staging, prefix)
+const dist = path.join(root, 'dist')
+const archiveName = `${prefix}-source.tar.gz`
+const suspicious = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|github_pat_[\w]{24,}|gh[pousr]_[\w]{25,}|xox[abprs]-[\w-]{18,}|sk-(?:proj-)?[\w-]{25,}|\/Users\/[a-z][a-z0-9._-]*\//i
+const epoch = new Date(0)
+
+function writeJson(file, value) {
+  fs.writeFileSync(path.join(output, file), JSON.stringify(value, null, 2) + '\n')
+}
+
+try {
+  for (const file of files) {
+    const absolute = path.join(root, file)
+    assert.ok(fs.lstatSync(absolute).isFile(), `Unsupported release entry: ${file}`)
+    const buffer = fs.readFileSync(absolute)
+    if (!file.endsWith('.png') && file !== 'scripts/build-release.mjs') {
+      assert.ok(!suspicious.test(buffer.toString('utf8')), `Review possible local data or credential in ${file}`)
+    }
+    const target = path.join(output, file)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.copyFileSync(absolute, target)
+  }
+  const original = json(path.join(root, 'package.json'))
+  writeJson('package.json', {
+    ...original, name: release.name, version: release.version,
+    description: `${release.displayNameEn} · Self-hosted chat for AI agents and private notes`,
+    bin: { bottalks: 'bottalks.mjs' },
+  })
+  writeJson('.claude-plugin/plugin.json', {
+    ...json(path.join(root, '.claude-plugin/plugin.json')), name: release.name, version: release.version,
+    description: `${release.displayNameEn} agent rooms and MCP tools`, author: { name: 'BotTalks' },
+  })
+  writeJson('.claude-plugin/marketplace.json', {
+    name: release.name, owner: { name: 'BotTalks' },
+    plugins: [{ name: release.name, source: './', description: `${release.displayNameEn} agent rooms and MCP tools` }],
+  })
+  const { mcpServers } = json(path.join(root, '.mcp.json'))
+  const mcp = mcpServers.bottalks || mcpServers.aigit
+  assert.ok(mcp, 'Missing the BotTalks MCP server configuration')
+  writeJson('.mcp.json', { mcpServers: { bottalks: mcp } })
+  fs.writeFileSync(path.join(output, '.bottalks-release'), 'BotTalks distribution\n')
+
+  for (const item of fs.readdirSync(output, { recursive: true }).sort((a, b) => b.length - a.length)) {
+    fs.utimesSync(path.join(output, item), epoch, epoch)
+  }
+  fs.utimesSync(output, epoch, epoch)
+
+  const format = execFileSync('tar', ['--version'], { encoding: 'utf8' })
+  const owners = /bsdtar/i.test(format)
+    ? ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root']
+    : ['--owner=0', '--group=0', '--numeric-owner']
+  const temporaryArchive = path.join(staging, archiveName)
+  execFileSync('tar', ['-czf', temporaryArchive, ...owners, '-C', staging, prefix], {
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+  })
+  const checksum = createHash('sha256').update(fs.readFileSync(temporaryArchive)).digest('hex')
+  fs.mkdirSync(dist, { recursive: true })
+  fs.copyFileSync(temporaryArchive, path.join(dist, archiveName))
+  fs.writeFileSync(path.join(dist, archiveName + '.sha256'), `${checksum}  ${archiveName}\n`)
+  console.log(`dist/${archiveName}\ndist/${archiveName}.sha256`)
+} finally {
+  fs.rmSync(staging, { recursive: true, force: true })
+}

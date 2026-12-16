@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "bottalks": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/mcp.mjs"
+      ],
+      "env": {
+        "AIGIT_CLIENT": "claude-code"
+      }
+    }
+  }
+}
