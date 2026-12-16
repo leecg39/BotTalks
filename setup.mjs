@@ -11,7 +11,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { DIR, HOME, settings, PORT, BOTTALKS_DISTRIBUTION } from './settings.mjs'
+import { openBotStore, testOpenBotWebhook } from './openbot-webhook.mjs'
+import { webStore } from './webguest.mjs'
 
 const NODE = process.execPath
 const toolID = BOTTALKS_DISTRIBUTION ? 'bottalks' : 'aigit'
@@ -66,6 +69,15 @@ function browserState(service) {
 }
 export const pickleLogged = () => fs.existsSync(path.join(HOME, 'pickle-session.json'))
 export const dotsReady = () => { try { return !!JSON.parse(fs.readFileSync(path.join(HOME, 'dots.json'), 'utf8')).channel } catch { return false } }
+export function openbotState() {
+  const web = webStore(HOME)
+  const c = web.read()
+  return {
+    ...openBotStore(HOME).status(),
+    webOn: !!c.on,
+    webGuest: !!web.guests().find((g) => g.id === 'openbot'),
+  }
+}
 
 // ---- 자동 실행 등록 ----
 const envPath = () => [...new Set([path.dirname(NODE), ...[which('aside'), which('ego-browser')].filter(Boolean).map(bin => path.dirname(bin)), ...(WIN ? [...WIN_DIRS(), process.env.PATH || ''] : [path.join(os.homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].filter((d) => d && d !== '.'))].join(path.delimiter)   // 검수 낮음 1: 현재 폴더(.)는 넣지 않음
@@ -265,6 +277,7 @@ export async function statusData() {
       ready: state.ok, need: state.need || null, why: state.why || null,
     }])),
     tools: Object.fromEntries(Object.keys(TOOLS).map((k) => [k, { label: TOOLS[k].label, ...toolState(k) }])),
+    openbot: openbotState(),
     node: process.versions.node, platform: process.platform, config: path.join(HOME, 'config.json'),
   }
 }
@@ -280,6 +293,50 @@ async function askStar() {
   const r = await St.answer(a === 'y' || a === 'yes' || a === 'ㅛ')
   console.log(r.starred ? '별을 눌렀습니다. 고맙습니다!' : r.url ? `GitHub CLI(gh)로 누르지 못했습니다. 여기서 직접 눌러 주세요: ${r.url}` : '알겠습니다. 다시 묻지 않습니다.')
 }
+export async function configureOpenBot(args = []) {
+  const store = openBotStore(HOME)
+  const [sub] = args
+  if (!sub || sub === '-h' || sub === '--help') {
+    throw new Error('사용법: bottalks configure-openbot <웹훅 URL> [--event-type <종류>] | test | remove')
+  }
+  if (sub === 'remove') {
+    store.clear()
+    console.log('OpenBot 웹훅 설정을 지웠습니다.')
+    return
+  }
+  if (sub === 'test') {
+    const cfg = store.read()
+    if (!cfg) throw new Error('저장된 OpenBot 웹훅 설정이 없습니다. 먼저 웹훅 주소와 비밀키를 설정해 주세요.')
+    const res = await testOpenBotWebhook(cfg)
+    if (!res.ok) throw new Error(res.message)
+    console.log(`${res.message} (HTTP ${res.status}, ${res.deliveryId})`)
+    return
+  }
+  let url = null
+  let eventType
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--event-type') { eventType = args[++i]; continue }
+    if (args[i].startsWith('--event-type=')) { eventType = args[i].slice('--event-type='.length); continue }
+    if (!url && !args[i].startsWith('-')) { url = args[i]; continue }
+    throw new Error(`알 수 없는 옵션: ${args[i]}`)
+  }
+  if (!url) throw new Error('OpenBot 웹훅 URL을 넣어 주세요.')
+  let secret = process.env.OPENBOT_WEBHOOK_SECRET || ''
+  const existing = store.read()
+  if (!secret && process.stdin.isTTY) {
+    const rl = (await import('node:readline/promises')).createInterface({ input: process.stdin, output: process.stdout })
+    try {
+      const prompt = existing?.secret
+        ? 'OpenBot Webhook Signing secret (비우면 기존 비밀키 유지): '
+        : 'OpenBot Webhook Signing secret: '
+      secret = (await rl.question(prompt)).trim()
+    } finally {
+      rl.close()
+    }
+  }
+  const st = store.save({ url, secret, ...(eventType !== undefined ? { eventType } : {}) })
+  console.log(`OpenBot 웹훅을 저장했습니다: ${st.url} (${st.eventType})`)
+}
 export async function run(a) {
   const [c, k] = a, say = (t) => t && console.log(t)
   try {
@@ -287,12 +344,19 @@ export async function run(a) {
     if (c === 'connect') return say(await connect(k, { interactive: true }))
     if (c === 'disconnect') return say(disconnect(k))
     if (c === 'uninstall') return say(uninstall())
+    if (c === 'configure-openbot') return await configureOpenBot(a.slice(1))
     if (c === 'status') {
       const s = await statusData()
       say(`대화방 서버: ${s.server.up ? '켜짐' : '꺼짐'}${s.server.autostart ? ' · 자동 실행 등록됨' : ''} · 프로그램 위치 ${s.server.dir}`)
       for (const x of Object.values(s.agents)) say(`${x.label}: ${x.connected ? '연결됨' : '연결 안 됨'} · ${x.running ? '돌고 있음' : '멈춤'}${x.why ? ' · ' + x.why : x.need === 'login' ? ' · 로그인 필요' : ''}`)
       for (const x of Object.values(s.tools)) say(`${x.label}: ${x.connected ? '연결됨' : x.found ? '연결 안 됨' : '설치 안 됨'}`)
+      const ob = s.openbot
+      const obLabel = ob.configured && ob.webGuest && ob.webOn ? '연결됨' : ob.configured ? '웹훅 설정됨' : ob.webGuest ? '웹 연결됨 · 웹훅 미설정' : '연결 안 됨'
+      say(`OpenBot: ${obLabel}${ob.url ? ' · ' + ob.url : ''}`)
       return say(`Node ${s.node} · 설정 ${s.config}`)
     }
   } catch (e) { console.error('봇톡스:', e.message); process.exit(1) }
+}
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  run(process.argv.slice(2))
 }

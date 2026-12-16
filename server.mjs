@@ -20,6 +20,7 @@ import { localPeers } from './peers.mjs'
 import { orcaSend } from './orca-relay.mjs'
 import { version as appVersion } from './app.mjs'
 import { startWebGuest, webStore, WEB_MUX, PRESETS, guestOf } from './webguest.mjs'
+import { openBotStore, testOpenBotWebhook, validateConfigInput } from './openbot-webhook.mjs'
 import { startPasskeyLogin, passkeyStatus, cancelPasskeyLogin } from './pickle-passkey.mjs'
 const DIR = import.meta.dirname, RPORT = PORT + 1
 const releaseBrand = BOTTALKS_DISTRIBUTION ? JSON.parse(fs.readFileSync(path.join(DIR, 'release.json'), 'utf8')) : null
@@ -217,7 +218,7 @@ const asideMachine = () => ({ id: ASIDE, label: '어사이드', error: null, ses
 const DOTS = 'dots'; let dotsSeen = 0
 const dotsCfg = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, 'dots.json'), 'utf8')) } catch { return null } }
 const dotsMachine = () => { const c = dotsCfg(); return { id: DOTS, label: 'Dots', error: null, sessions: c?.channel ? [{ name: 'Dots - ' + (c.name || 'Dot'), status: Date.now() - dotsSeen < 35000 ? 'idle' : 'resting', program: true }] : [] } }
-const WEB = 'web', WEBS = webStore(HOME)   // 웹 연결(12-02): 공개 https 화면에 로그인해 쓰는 에이전트(피클의 「내가 쓰는 서비스 연결」). 초대하면 아무 때나 말하는 참가자(tool, mux 웹 연결)로 들어간다
+const WEB = 'web', WEBS = webStore(HOME), OB = openBotStore(HOME)   // 웹 연결(12-02): 공개 https 화면에 로그인해 쓰는 에이전트(피클의 「내가 쓰는 서비스 연결」). 초대하면 아무 때나 말하는 참가자(tool, mux 웹 연결)로 들어간다
 const webMachine = () => { const c = WEBS.read(); return { id: WEB, label: '웹 연결', error: null, sessions: c.on ? WEBS.guests().map((g) => ({ name: g.name, key: 'web:' + g.id, harness: g.id, mux: WEB_MUX, status: 'idle', program: true })) : [] } }
 // 초대에서 고른 웹 손님(key web:<id>, 옛 web:guest는 피클). 웹 연결이 켜져 있고 비밀번호가 있는 손님만
 const webGuest = (key) => { const id = String(key || '').replace(/^web:/, '').replace(/^guest$/, 'pickle'); const g = WEBS.read().on && WEBS.guests().find((x) => x.id === id); if (!g) throw bad('웹 연결이 꺼져 있거나 없는 손님입니다'); return g }
@@ -428,6 +429,27 @@ http.createServer(async (q, s) => {
           if (q.method === 'POST' && seg[3] === 'guest') { WEBS.add(gid); peerCache.at = 0; return send({ ok: true, id: gid, ...WEBS.newPass(gid) }) }
           if (q.method === 'POST' && seg[3] === 'pass') return send({ ok: true, id: gid, ...WEBS.newPass(gid) })
           if (q.method === 'POST' && seg[3] === 'remove') { WEBS.remove(gid); peerCache.at = 0; return send({ ok: true }) }
+        }
+        if (seg[2] === 'openbot') {
+          if (q.method === 'GET' && !seg[3]) {
+            const c = WEBS.read()
+            return send({ ...OB.status(), web: { on: !!c.on, url: c.url || null, guest: !!WEBS.guests().find((g) => g.id === 'openbot') } })
+          }
+          if (q.method === 'POST' && !seg[3]) {
+            const st = OB.save(body)
+            return send({ ok: true, ...st, msg: 'OpenBot 웹훅을 저장했습니다.' })
+          }
+          if (q.method === 'POST' && seg[3] === 'test') {
+            const cfg = body && body.url ? validateConfigInput(body, OB.read()) : OB.read()
+            if (!cfg) throw bad('먼저 OpenBot 웹훅 주소와 비밀키를 저장해 주세요.')
+            const res = await testOpenBotWebhook(cfg)
+            if (!res.ok) throw bad(res.message)
+            return send({ ok: true, status: res.status, deliveryId: res.deliveryId, msg: res.message })
+          }
+          if (q.method === 'POST' && seg[3] === 'remove') {
+            OB.clear()
+            return send({ ok: true, ...OB.status(), msg: 'OpenBot 웹훅 설정을 지웠습니다.' })
+          }
         }
         if (seg[2] === 'tailscale') { // Tailscale(12-02): 상태·휴대폰에서 열기(serve)·QR·같은 tailnet PC 붙이기
           const T = await import('./tailscale.mjs')

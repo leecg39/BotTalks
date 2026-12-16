@@ -96,7 +96,7 @@ async function main(a) {
     const r = spawnSync(process.execPath, [mj, 'call', tool, JSON.stringify(args)], { stdio: 'inherit', env: { ...process.env, AIGIT_CLIENT: process.env.AIGIT_CLIENT || 'terminal' } })
     process.exit(r.status ?? 1)
   }
-  if (['setup', 'connect', 'disconnect', 'status', 'uninstall'].includes(c)) { const { run } = await import('./setup.mjs'); return run(a) }
+  if (['setup', 'connect', 'disconnect', 'status', 'uninstall', 'configure-openbot'].includes(c)) { const { run } = await import('./setup.mjs'); return run(a) }
   if (c === 'open') { await up(); return openUrl(`http://127.0.0.1:${PORT}/#${ownerTok()}`) }
   if (c === 'desk') {
     for (let fails = 0; ;) {

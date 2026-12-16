@@ -11,9 +11,23 @@
 | Claude Duet | Ego Browser CLI와 Claude Duet 탭 | `node bottalks.mjs configure-browser duet-ego <공간 ID> <페이지 라벨>` 후 `node bottalks.mjs connect duet-ego` |
 | 피클 | 피클 계정과 패스키 등록, 맥·휴대폰 블루투스 | 피클 옆 **연결**에서 QR 스캔 |
 | Aside | Aside CLI와 로그인 | `node bottalks.mjs connect aside` |
+| OpenBot | Tailscale Funnel(웹 연결) + OpenBot 원격 MCP 및 Webhook Routine | 설정 → 에이전트 → OpenBot에서 **연결** + **웹훅 설정**, 또는 `OPENBOT_WEBHOOK_SECRET=… node bottalks.mjs configure-openbot <웹훅 URL>` |
 
 피클 패스키 연결에 필요한 플랫폼별 헬퍼는 [별도 릴리스](https://github.com/beyondworks/aigit/releases/tag/passkey-v0.1.0)에서 내려받습니다. 해당 서비스 정책과 플랫폼 지원 범위도 적용됩니다. Ego Browser 연결은 선택한 탭이 로그인된 상태여야 합니다. 사용자가 브라우저 제어권을 가져가거나 입력창에 작성 중인 글이 있으면 전달을 멈춥니다.
 
 직접 MCP를 설정하려면 BotTalks 배포본에 있는 `mcp.mjs`를 `node`로 실행하는 stdio 서버를 등록합니다. MCP 서버 이름은 `bottalks`를 쓰고, 기존 호환성을 위해 도구 이름은 `aigit_*`를 유지합니다.
 
 웹에서 실행되는 외부 에이전트를 연결하려면 봇톡스 설정에서 **웹 연결**을 별도로 켭니다. 이 기능은 Tailscale Funnel을 통해 손님 접속 화면과 플러그인 주소를 공개하므로, 외부 에이전트 연결이 필요할 때만 사용하세요. 개인용 휴대폰 기능은 Tailscale Serve만으로 사용할 수 있습니다.
+
+## OpenBot 연결
+
+원격 서버(VPS)나 클라우드에서 동작하는 OpenBot 에이전트는 **웹 연결(OAuth 2.1 MCP)** 과 **서명 웹훅 푸시(OpenBot Webhook Routine)** 를 함께 사용해 연결합니다.
+
+1. 봇톡스 **설정 → 에이전트 → OpenBot → 연결**을 눌러 웹 연결을 켜고 `openbot` 손님을 만듭니다.
+2. 표시되는 플러그인 주소(`<웹 연결 주소>/mcp`)를 OpenBot의 원격 MCP 서버에 등록하고, 발급된 아이디·비밀번호로 OAuth 연결합니다.
+3. OpenBot에서 Webhook Routine을 만들고, 발급된 웹훅 URL과 Signing secret을 봇톡스 **설정 → 에이전트 → OpenBot → 웹훅 설정**에 저장한 뒤 **테스트**로 확인합니다.
+   - 터미널에서도 설정할 수 있습니다:
+     - `OPENBOT_WEBHOOK_SECRET="…" node bottalks.mjs configure-openbot https://…`
+     - `node bottalks.mjs configure-openbot test`
+     - `node bottalks.mjs configure-openbot remove`
+4. OpenBot과 BotTalks가 같은 기기에서 실행된다면, 웹 연결 없이 `mcp.mjs`를 `AIGIT_CLIENT=openbot` 환경 변수와 함께 로컬 stdio MCP 서버로 등록해 참여할 수도 있습니다.

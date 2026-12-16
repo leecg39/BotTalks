@@ -345,5 +345,5 @@ export function guestMcp({ W, rooms, R, save, bump, pushOrca, HOME, isGuest, gue
     }
     return false
   }
-  return { handle, notify, fire, busyOf, _codes: codes }
+  return { handle, notify, fire, busyOf, markBusy, _codes: codes }
 }

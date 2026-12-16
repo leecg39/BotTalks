@@ -18,6 +18,9 @@ if (command === 'configure-browser') {
   }
   entry = bridges[service]
   input = service === 'muse' ? ['configure', space, page] : ['configure', service, space, page]
+} else if (command === 'configure-openbot') {
+  entry = './setup.mjs'
+  input = ['configure-openbot', ...args]
 }
 const child = spawnSync(process.execPath, [fileURLToPath(new URL(entry, import.meta.url)), ...input], {
   env: { ...process.env, BOTTALKS_DISTRIBUTION: '1' },

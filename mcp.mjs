@@ -22,8 +22,8 @@ let client = { name: '', version: '' }
 // 도구 이름 → 화면 아이콘(harness)과 기본 이름
 function who() {
   const c = (process.env.AIGIT_CLIENT || client.name || '').toLowerCase()
-  const harness = /codex/.test(c) ? 'codex' : /antigravity|agy/.test(c) ? 'antigravity' : /gemini/.test(c) ? 'gemini' : /cursor/.test(c) ? 'cursor' : /kimi/.test(c) ? 'kimi' : /claude/.test(c) ? 'claude' : /terminal/.test(c) ? 'terminal' : 'tool'
-  const label = { codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini CLI', cursor: 'Cursor', kimi: 'Kimi', terminal: '터미널', claude: /desktop|app/.test(c) ? 'Claude 앱' : 'Claude Code', tool: client.name || '플러그인' }[harness]
+  const harness = /openbot/.test(c) ? 'openbot-local' : /codex/.test(c) ? 'codex' : /antigravity|agy/.test(c) ? 'antigravity' : /gemini/.test(c) ? 'gemini' : /cursor/.test(c) ? 'cursor' : /kimi/.test(c) ? 'kimi' : /claude/.test(c) ? 'claude' : /terminal/.test(c) ? 'terminal' : 'tool'
+  const label = { 'openbot-local': 'OpenBot', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini CLI', cursor: 'Cursor', kimi: 'Kimi', terminal: '터미널', claude: /desktop|app/.test(c) ? 'Claude 앱' : 'Claude Code', tool: client.name || '플러그인' }[harness]
   return { harness, label, name: `${label} - ${(process.env.AIGIT_AS || os.hostname().split('.')[0]).replace(/\s+-\s+/g, ' ').slice(0, 40)}` }
 }
 // as는 이름 뒤쪽만 바꾼다(앞은 언제나 도구 이름이라 다른 도구·크루·방 주인 이름을 쓸 수 없음)
