@@ -22,6 +22,7 @@ import { classifySshError, normalizeRemotePeers, createRemoteAgentRunner, fetchR
 import { version as appVersion } from './app.mjs'
 import { startWebGuest, webStore, WEB_MUX, PRESETS, guestOf } from './webguest.mjs'
 import { openBotStore, testOpenBotWebhook, validateConfigInput } from './openbot-webhook.mjs'
+import { readGrokBotInfo, findGrokBotAvatar } from './grok-bot.mjs'
 import { startPasskeyLogin, passkeyStatus, cancelPasskeyLogin } from './pickle-passkey.mjs'
 const DIR = import.meta.dirname, RPORT = PORT + 1
 const releaseBrand = BOTTALKS_DISTRIBUTION ? JSON.parse(fs.readFileSync(path.join(DIR, 'release.json'), 'utf8')) : null
@@ -291,6 +292,44 @@ function missingOpenBotAvatarIds(items) {
   }
   return need
 }
+function syncGrokBotProfiles() {
+  try {
+    const info = readGrokBotInfo()
+    if (!info.installed || !info.agents.length) return
+    const pr = profiles()
+    let changed = false
+    for (const a of info.agents.slice(0, 30)) {
+      if (!a.avatarKey || !a.avatarSig) continue
+      const key = 'grok:' + a.id
+      const cur = pr[key]
+      if (cur && cur.sig === a.avatarSig && cur.avatar && fs.existsSync(path.join(MEDIA, cur.avatar))) continue
+      const av = findGrokBotAvatar(a.avatarKey)
+      if (!av) continue
+      try {
+        const buf = fs.readFileSync(av.filePath)
+        const ext = detectAvatarExt(buf)
+        if (!ext) continue
+        const fileName = createHash('sha256').update(buf).digest('hex').slice(0, 24) + '.' + ext
+        const target = path.join(MEDIA, fileName)
+        if (!fs.existsSync(target)) fs.writeFileSync(target, buf, { mode: 0o600 })
+        pr[key] = { avatar: fileName, sig: a.avatarSig, at: Date.now() }
+        changed = true
+      } catch {}
+    }
+    if (info.primary) {
+      const pAv = info.primary.avatarKey ? pr['grok:' + info.primary.id]?.avatar : null
+      const curG = pr.grok
+      if (!curG || curG.name !== info.primary.name || curG.avatar !== (pAv || curG.avatar || null)) {
+        pr.grok = { name: info.primary.name, ...(pAv ? { avatar: pAv } : curG?.avatar ? { avatar: curG.avatar } : {}), at: Date.now() }
+        changed = true
+      }
+    }
+    if (changed) {
+      fs.writeFileSync(PROF + '.tmp', JSON.stringify(pr), { mode: 0o600 })
+      fs.renameSync(PROF + '.tmp', PROF)
+    }
+  } catch {}
+}
 const remoteAvatarBusy = new Set()
 function syncRemoteOpenBotAvatars(m, sessions) {
   if (!m?.ssh || remoteAvatarBusy.has(m.id)) return
@@ -484,7 +523,7 @@ http.createServer(async (q, s) => {
     if (seg[1] === 'setup' && isOwner) { // 설정 패널: 방 주인 화면만. 터미널 aigit setup·connect와 같은 함수
       const S = await import('./setup.mjs'), name = String(body.name || '')
       try {
-        if (q.method === 'GET' && !seg[2]) return send(await S.statusData())
+        if (q.method === 'GET' && !seg[2]) { syncGrokBotProfiles(); return send(await S.statusData()) }
         if (seg[2] === 'star' && BOTTALKS_DISTRIBUTION) {
           if (q.method === 'GET') return send({ ask: false })
           throw bad('봇톡스 배포판에서는 사용할 수 없습니다', 404)
@@ -819,6 +858,7 @@ http.createServer(async (q, s) => {
   } catch (e) { send({ error: e.message, ...(e.code && typeof e.code === 'string' && /^[a-z_]+$/.test(e.code) ? { code: e.code } : {}) }, e.c || 400) }   // code: 화면이 고른 언어로 바꿔 보여 줄 오류(12-02)
 }).on('error', (e) => { console.error(e.message); process.exit(e.code === 'EADDRINUSE' ? 0 : 1) }).listen(PORT, '127.0.0.1', () => { if (readTok() !== OWNER) { fs.writeFileSync(TF + '.tmp', OWNER, { mode: 0o600 }); fs.renameSync(TF + '.tmp', TF) } for (const r of rooms.values()) if (r.status !== 'done') prepare(r); console.log(new Date().toISOString(), '에이전트톡', PORT); refreshPeers(); WG = startWebGuest({ PORT, HOME, rooms, R, save, bump, pushOrca: pushAll, owner: () => settings().owner || '방 주인', guestProfile, hasProfile: (gid) => !!profiles()['web:' + gid] })
   selfChatPush.start()
+  syncGrokBotProfiles()
   setInterval(runScheduledRooms, 2000).unref()
   if (CFG.office?.enabled !== false && !process.env.AGENTTALK_NO_OFFICE) office = startOfficeSync({ cfg: CFG.office || {}, rooms: () => [...rooms.values()].sort((a, b) => b.createdAt - a.createdAt), peers: () => Promise.all(machines.map(peersOf)), desk: () => desks.size > 0 || Date.now() - deskSeen < 35000,
     exec: async (p, body) => { const x = await fetch(`http://127.0.0.1:${PORT}${p}`, { method: 'POST', headers: { 'x-agenttalk': OWNER, 'content-type': 'application/json' }, body: JSON.stringify(body) }); const j = await x.json().catch(() => ({})); if (!x.ok) throw new Error(j.error || `HTTP ${x.status}`); return j } }) })

@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { DIR, HOME, settings, PORT, BOTTALKS_DISTRIBUTION } from './settings.mjs'
 import { openBotStore, testOpenBotWebhook } from './openbot-webhook.mjs'
 import { readOpenBotConnection } from './openbot-bridge.mjs'
+import { readGrokBotInfo } from './grok-bot.mjs'
 import { webStore } from './webguest.mjs'
 
 const NODE = process.execPath
@@ -136,6 +137,16 @@ export function openbotState() {
     localConnected: installed('openbot'),
     localRunning: running('openbot'),
     localWhy: local.ok ? null : local.why,
+  }
+}
+export function grokState() {
+  const web = webStore(HOME)
+  const c = web.read()
+  const info = readGrokBotInfo()
+  return {
+    ...info,
+    webOn: !!c.on,
+    webGuest: !!web.guests().find((g) => g.id === 'grok'),
   }
 }
 
@@ -362,6 +373,7 @@ export async function statusData() {
     }])),
     tools: Object.fromEntries(Object.keys(TOOLS).map((k) => [k, { label: TOOLS[k].label, ...toolState(k) }])),
     openbot: openbotState(),
+    grok: grokState(),
     node: process.versions.node, platform: process.platform, config: path.join(HOME, 'config.json'),
   }
 }

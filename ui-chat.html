@@ -31,7 +31,13 @@ body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.55 var(--sans);wo
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}button:disabled{cursor:default;opacity:.45}
 :focus-visible{outline:2px solid var(--ring);outline-offset:1px}
 svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.app{display:grid;grid-template-columns:260px minmax(0,1fr);height:100%}
+.app{display:grid;grid-template-columns:260px minmax(0,1fr) 0px;height:100%;transition:grid-template-columns .22s cubic-bezier(.22,1,.36,1)}.app.set-open{grid-template-columns:260px minmax(0,1fr) clamp(340px,32vw,440px)}
+.set-panel{min-width:0;min-height:0;overflow:hidden;display:flex;flex-direction:column;background:var(--bg);border-left:0 solid var(--line)}.app.set-open .set-panel{border-left-width:1px}
+.set-panel-inner{width:clamp(340px,32vw,440px);max-width:100%;height:100%;display:flex;flex-direction:column;min-height:0}
+.set-panel .dh{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);flex:none}
+.set-panel .dh b{font-size:14px;font-weight:600}
+.set-panel .pick.set{flex:1;overflow:auto;min-height:0;padding:8px 10px 18px}
+@media(prefers-reduced-motion:reduce){.app,.set-panel{transition:none}}
 .side{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 .sideh{display:flex;align-items:center;justify-content:space-between;padding:12px 12px 8px 16px}.sideh b{font-size:13px;font-weight:600}
 .ib{width:28px;height:28px;border-radius:calc(var(--r) - 2px);display:grid;place-items:center;color:var(--mutfg)}.ib:hover{background:var(--acc);color:var(--accfg)}
@@ -96,7 +102,8 @@ dialog[open]{display:flex;flex-direction:column}.dh{display:flex;align-items:cen
 .pop .row{cursor:default}.pop .row:hover{background:transparent}.pop button.row{width:100%;cursor:pointer;text-align:left}.pop button.row:hover{background:var(--acc)}.pop .row.danger{color:var(--err)}.pop .kick{margin-left:2px;display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:var(--mutfg);opacity:0;cursor:pointer;font:inherit;font-size:12px;white-space:nowrap}.pop .row:hover .kick,.pop .kick:focus-visible{opacity:.7}.pop .kick:hover{opacity:1;background:var(--acc)}.pop .addp{border-top:1px solid var(--line);border-radius:0 0 var(--r) var(--r);margin-top:4px;padding-top:8px;color:var(--mutfg)}.pop .addp:hover{color:inherit}.pop .addp .i{width:16px;height:16px;margin:0 2px}.pop .kick.sure{opacity:1;color:var(--err);padding:0 8px}@media (hover:none){.pop .kick{opacity:.7}}
 .ph{padding:6px 8px 4px;font-size:12px;color:var(--mutfg)}.ren{width:100%;font:inherit;font-weight:500;color:var(--fg);background:var(--bg);border:1px solid var(--ring);border-radius:4px;padding:0 4px;margin:-1px 0 0 -5px;height:20px;outline:0}.fold{display:flex;align-items:center;gap:4px;width:100%;padding:10px 10px 4px;font-size:12px;color:var(--mutfg)}.fold svg{width:14px;height:14px;transition:rotate .15s}.fold[aria-expanded=true] svg{rotate:90deg}.fold:hover{color:var(--fg)}.mf{display:flex;gap:6px;padding:4px 6px 6px;justify-content:flex-end}.mf .txt{flex:1;min-width:0}.btn.danger{background:var(--err);color:#fff;border-color:transparent}
 input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:calc(var(--r) - 2px);background:var(--bg);color:var(--fg);padding:0 10px;font:inherit}
-@media(max-width:680px){.app{grid-template-columns:minmax(0,1fr)}main{display:none}.inroom .side{display:none}.inroom main{display:flex}.back{display:grid}}
+@media(max-width:960px){.app,.app.set-open{grid-template-columns:260px minmax(0,1fr)}.set-panel{position:fixed;inset:0 0 0 auto;width:min(420px,100vw);z-index:25;border-left:1px solid var(--line);transform:translateX(100%);transition:transform .22s cubic-bezier(.22,1,.36,1);box-shadow:-12px 0 32px #00000038}.app.set-open .set-panel{transform:translateX(0)}.set-panel-inner{width:100%}}
+@media(max-width:680px){.app,.app.set-open{grid-template-columns:minmax(0,1fr)}main{display:none}.inroom .side{display:none}.inroom main{display:flex}.back{display:grid}}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}::-webkit-scrollbar-track{background:transparent}
 
 .lseg{display:flex;gap:6px}#gdlg{width:min(520px,calc(100vw - 24px))}.gbody{overflow:auto;padding:4px 18px 18px}.gsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:14px;line-height:1.6;word-break:keep-all}.gsteps li>span{display:block}.gsteps .btn{display:inline-flex;margin-top:8px;text-decoration:none;color:var(--fg)}.gcode .btn{flex:none}.gcode.gtext span{flex:1;min-width:0;font-size:13px;line-height:1.55}.gcode{display:flex;gap:8px;align-items:center;margin-top:8px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--mut)}.gcode code{flex:1;min-width:0;font-size:12px;overflow-wrap:anywhere;font-family:var(--mono,ui-monospace,Menlo,monospace)}.gnote{display:block;margin-top:16px;color:var(--mutfg);line-height:1.6;word-break:keep-all}.srow.ctr{gap:12px}.srow.ctr input{flex:1;min-width:0;accent-color:var(--fg);cursor:pointer}.ctrl{font-size:12px;color:var(--mutfg);white-space:nowrap}.toolhint{margin:-2px 8px 8px;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}#stardlg{width:min(400px,calc(100vw - 24px))}.star{display:grid;justify-items:center;gap:10px;padding:28px 26px 22px;text-align:center}.star svg{width:110px;height:auto;fill:currentColor;color:var(--fg);margin-bottom:8px}.star b{font-size:17px;font-weight:600}.star p{margin:0;color:var(--mutfg);font-size:13px;line-height:1.6;word-break:keep-all}.sbtns{display:flex;gap:8px;margin-top:10px}#stardlg{position:relative}#stardlg .sx{position:absolute;top:10px;right:10px}.pair{position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--wall,var(--bg));color:var(--fg)}.pair svg{width:120px;height:auto;fill:currentColor;margin-bottom:12px}.pair p{margin:0;font-size:17px;font-weight:600}.pair small{max-width:320px;color:var(--mutfg);font-size:14px;line-height:1.6;word-break:keep-all}.tsqr{display:flex;gap:14px;align-items:center;padding:4px 8px 12px 42px}.tsqr img{width:132px;height:132px;flex:none;background:#fff;border-radius:10px;padding:6px}.tsq{display:grid;gap:6px;min-width:0}.tsq small{color:var(--mutfg);font-size:12px}.tsq code{font:12px/1.4 var(--mono);word-break:break-all}.tsq .btn{justify-self:start}.pkqr{display:flex;gap:14px;align-items:flex-start;padding:12px;margin:4px 0 10px 0;border:1px solid var(--line);border-radius:12px;background:var(--mut)}.pkbox{width:148px;height:148px;flex:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;place-items:center;color:var(--mutfg)}.pkbox.hasqr{background:#fff;border-color:transparent;color:#52525b}.pkbox img{width:100%;height:100%;display:block}.pkbox .spin{width:22px;height:22px}.pkq{display:grid;gap:6px;min-width:0;align-content:start}.pkst{font-size:13px;font-weight:600;color:var(--fg);line-height:1.45;word-break:keep-all}.pkst.bad{color:#dc2626}@media(prefers-color-scheme:dark){html:not(.light) .pkst.bad{color:#f87171}}html.dark .pkst.bad{color:#f87171}.pkguide{margin:0;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}.pkbtns{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}.empty{justify-items:stretch}.hm{display:block;width:0;min-width:100%}.hm .logo{display:block;width:100%;height:auto;color:var(--fg);fill:currentColor}.empty{gap:20px}
@@ -107,7 +114,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 <body>
 <div class="app" id="app">
   <aside class="side">
-    <div class="sideh"><b class="brand" id="lt"><span class="brand-emblem" aria-hidden="true"></span><span id="brand-name">봇톡스</span></b><span class="hb"><button class="ib" id="gear" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="ib" id="new" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M12 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V12"/><path d="M18.4 3.6a2 2 0 0 1 2.9 2.9L13 14.8l-3.6.8.8-3.6z"/></svg></button></span></div>
+    <div class="sideh"><b class="brand" id="lt"><span class="brand-emblem" aria-hidden="true"></span><span id="brand-name">봇톡스(BotTalkS)</span></b><span class="hb"><button class="ib" id="room-schedule" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-9 3v3l2 1"/></svg></button><button class="ib" id="new" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M12 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V12"/><path d="M18.4 3.6a2 2 0 0 1 2.9 2.9L13 14.8l-3.6.8.8-3.6z"/></svg></button></span></div>
     <h2 class="room-heading" id="rooms-heading">대화</h2>
     <div class="self-entry">
       <button class="room" id="self-row" type="button" aria-pressed="false" hidden>
@@ -119,13 +126,11 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
     <div id="rooms" aria-labelledby="rooms-heading" role="region"><p class="sidef" id="rooms-loading" role="status">대화 목록 불러오는 중…</p></div>
   </aside>
   <main>
-    <header id="head" hidden>
+    <header id="head" class="idle">
       <button class="ib back" id="back" type="button"><svg class="i" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
       <div class="t"><h1 id="title"></h1></div>
-      <button class="ib" id="room-schedule" type="button" hidden>
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-9 3v3l2 1"/></svg>
-      </button>
-      <button class="who" id="who" type="button"><span class="stack" id="stack"></span><span id="cnt"></span></button>
+      <button class="ib" id="gear" type="button" aria-controls="sdlg" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="M14.5 4v16"/></svg></button>
+      <button class="who" id="who" type="button" hidden><span class="stack" id="stack"></span><span id="cnt"></span></button>
     </header>
     <div class="chat-transcript">
       <div class="log" id="log" tabindex="-1"><div class="empty" id="empty"><span class="hm" id="hm"></span><button class="btn pri" id="new2" type="button"></button></div></div>
@@ -148,20 +153,25 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
       </div>
     </form>
   </main>
-</div>
-<dialog id="sdlg" aria-labelledby="st">
-  <div class="dh"><b id="st"></b><button class="ib" id="sx" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
-  <div class="pick set">
-    <section class="theme-setting">
-      <h3 id="theme-label">화면 모드</h3>
-      <div class="theme-options" role="group" aria-labelledby="theme-label">
-        <button type="button" data-chat-theme="white"><span aria-hidden="true">☀️</span></button>
-        <button type="button" data-chat-theme="night"><span aria-hidden="true">🌙</span></button>
+  <aside class="set-panel" id="sdlg" aria-labelledby="st" aria-hidden="true" inert>
+    <div class="set-panel-inner">
+      <div class="dh">
+        <b id="st"></b>
+        <div class="dh-actions">
+          <div class="theme-options" id="theme-options" role="group" aria-label="화면 모드">
+            <button type="button" data-chat-theme="system"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
+            <button type="button" data-chat-theme="white"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
+            <button type="button" data-chat-theme="night"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+          </div>
+          <button class="ib" id="sx" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
       </div>
-    </section>
-    <div id="set"></div>
-  </div>
-</dialog>
+      <div class="pick set">
+        <div id="set"></div>
+      </div>
+    </div>
+  </aside>
+</div>
 <dialog id="dlg"><div class="dh"><b id="dt"></b><button class="ib" id="x" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div><div class="pick" id="pick"></div><div class="df"><small id="sel"></small><button class="btn pri" id="open" type="button" disabled></button></div></dialog>
 <div class="pop" id="pop" hidden></div>
 <dialog id="stardlg"></dialog>
@@ -251,8 +261,8 @@ const PANEL=!!(window.orca&&orca.plugin)
 // PWA(12-02): 브라우저로 열 때만. 열쇠가 있으면 설치 정보 주소에 실어 홈 화면 앱이 열쇠를 갖고 시작하게
 if(!PANEL){const m=document.createElement('link');m.rel='manifest';m.href='/manifest.webmanifest'+(T?'?k='+T:'');document.head.append(m);if('serviceWorker' in navigator&&(location.protocol==='https:'||/^(127\.0\.0\.1|localhost)$/.test(location.hostname)))navigator.serviceWorker.register('/sw.js').catch(()=>{})}
 let INSTALL_PROMPT=null
-window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();INSTALL_PROMPT=e;if($('sdlg')?.open)drawSet()})
-window.addEventListener('appinstalled',()=>{INSTALL_PROMPT=null;if($('sdlg')?.open)drawSet()})
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();INSTALL_PROMPT=e;if(setOpen())drawSet()})
+window.addEventListener('appinstalled',()=>{INSTALL_PROMPT=null;if(setOpen())drawSet()})
 async function triggerPwaInstall(){const p=INSTALL_PROMPT;if(!p)return;INSTALL_PROMPT=null;drawSet();try{await p.prompt();await p.userChoice}catch{}}
 async function api(p,b,{signal}={}){if(PANEL){const r=await orca.plugin.request('at',b===undefined?{path:p}:{path:p,body:b});if(!r.ok)throw Error(r.data&&(r.data.code&&S['e_'+r.data.code]||r.data.error)||S.disc);return r.data}
 const r=await fetch('/api/'+p,{method:b===undefined?'GET':'POST',headers:{'x-agenttalk':T,'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b),signal});const j=await r.json();if(!r.ok)throw Object.assign(Error(j.code&&S['e_'+j.code]||j.error),{status:r.status});return j}
@@ -285,18 +295,23 @@ function ctrSet(v){try{localStorage.setItem('aigit.contrast',String(v))}catch{}c
 const themeButtons = [...document.querySelectorAll('[data-chat-theme]')]
 function themeLabels() {
   const ko = LANG === 'ko'
-  $('theme-label').textContent = ko ? '화면 모드' : 'Appearance'
+  const active = ['white', 'night'].includes(preferredTheme) ? preferredTheme : 'system'
+  const group = $('theme-options')
+  if (group) group.setAttribute('aria-label', ko ? '화면 모드' : 'Appearance')
+  const map = ko
+    ? { system: '시스템 설정', white: '밝은 화면', night: '어두운 화면' }
+    : { system: 'System', white: 'Light mode', night: 'Dark mode' }
   for (const button of themeButtons) {
-    const night = button.dataset.chatTheme === 'night'
-    button.title = button.ariaLabel = ko ? (night ? '어두운 화면' : '밝은 화면') : (night ? 'Dark mode' : 'Light mode')
-    button.setAttribute('aria-pressed', String(button.dataset.chatTheme === chatRoot.dataset.theme))
+    const mode = button.dataset.chatTheme
+    button.title = button.ariaLabel = map[mode] || mode
+    button.setAttribute('aria-pressed', String(mode === active))
   }
 }
 function refreshChatTheme() {
   applyChatTheme()
   ctrApply()
   themeLabels()
-  if ($('sdlg').open) drawSet()
+  if (setOpen()) drawSet()
 }
 function chooseChatTheme(theme) {
   preferredTheme = theme
@@ -341,7 +356,7 @@ function hicon(h, name, machine, profileKey) {
     icon.append(img)
     return icon
   }
-  const baseH = typeof h === 'string' && h.startsWith('openbot:') ? 'openbot' : h
+  const baseH = typeof h === 'string' && /^(openbot|grok):/.test(h) ? h.split(':')[0] : h
   if (MONO[baseH]) {
     const icon = E('span', 'hi mono')
     icon.innerHTML = '<svg viewBox="' + (MONOVB[baseH] || '0 0 24 24') + '" fill="currentColor" aria-hidden="true"' + (MONOSZ[baseH] ? ' style="width:' + MONOSZ[baseH] + ';height:' + MONOSZ[baseH] + '"' : '') + '>' + MONO[baseH] + '</svg>'
@@ -430,7 +445,8 @@ function labels() {
   const brand = LANG === 'ko' ? appNameKo : appNameEn
   const sendLabel = LANG === 'ko' ? '전송' : 'Send'
   document.documentElement.lang = LANG
-  document.title = $('brand-name').textContent = $('hm').textContent = brand
+  document.title = $('brand-name').textContent = '봇톡스(BotTalkS)'
+  $('hm').textContent = brand
   $('rooms-heading').textContent = S.rooms
   const loading = $('rooms-loading')
   if (loading) loading.textContent = LANG === 'ko' ? '대화 목록 불러오는 중…' : 'Loading chats…'
@@ -488,21 +504,27 @@ function rename(w,r){popClose();const btn=w.querySelector('.room');const b=w.que
 const box=E('div',btn.className+' editing');box.append(...btn.childNodes);btn.replaceWith(box);const i=E('input','ren');i.value=r.title||r.topic||'';i.setAttribute('aria-label',S.rename);b.replaceWith(i);i.focus();i.select();let done=false
 const fin=save=>{if(done)return;done=true;EDIT=null;const t=i.value.trim();if(save&&t&&t!==(r.title||r.topic))api('rooms/'+r.id+'/rename',{title:t}).then(()=>{rl='';last='';tick()}).catch(x=>{rl='';tick()});else{rl='';rooms()}}
 i.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'&&!e.isComposing){e.preventDefault();fin(true)}else if(e.key==='Escape'){e.preventDefault();fin(false)}};i.onblur=()=>fin(true);i.onclick=e=>e.stopPropagation();i.ondblclick=e=>e.stopPropagation()}
-function pick(id){notesUI?.hide();$('log').hidden=false;$('who').hidden=false;cur=id;last='';rl='';$('app').classList.add('inroom');tick()}
-$('room-schedule').onclick = () => { if (R?.id === cur) roomScheduler?.open(cur, nm(R), LANG) }
-$('back').onclick=()=>{notesUI?.hide();$('log').hidden=false;cur=null;last='';rl='';$('app').classList.remove('inroom');$('head').hidden=true;$('say').hidden=true;$('log').replaceChildren(EMPTY);tick()}
+function pick(id){notesUI?.hide();$('log').hidden=false;$('head').classList.remove('idle');$('who').hidden=false;cur=id;last='';rl='';$('app').classList.add('inroom');tick()}
+$('room-schedule').onclick = () => {
+  if (!roomScheduler) return
+  if (R?.id === cur && R.kind === 'chat') { roomScheduler.open(cur, nm(R), LANG); return }
+  const first = LIST.find(r => !r.archived) || LIST[0]
+  if (first) { pick(first.id); roomScheduler.open(first.id, first.title || first.topic || '', LANG); return }
+  openNew()
+}
+$('back').onclick=()=>{notesUI?.hide();$('log').hidden=false;cur=null;last='';rl='';$('app').classList.remove('inroom');$('head').classList.add('idle');$('title').textContent=$('title').title='';$('who').hidden=true;$('say').hidden=true;$('log').replaceChildren(EMPTY);tick()}
 function popAt(el,nodes){const p=$('pop');p.replaceChildren(...nodes);p.hidden=false;const ev=el instanceof Event,r=ev?{bottom:el.clientY,right:el.clientX+p.offsetWidth,left:el.clientX}:el.getBoundingClientRect();p.style.top=Math.max(8,Math.min(r.bottom+4,innerHeight-p.offsetHeight-8))+'px';p.style.left=Math.max(8,Math.min(r.right-p.offsetWidth,innerWidth-p.offsetWidth-8))+'px';if(!ev){el.setAttribute('aria-expanded','true');p._el=el}else p._el=null}
 function popClose(){const p=$('pop');if(!p.hidden){p.hidden=true;p._el&&p._el.setAttribute('aria-expanded','false')}}
-addEventListener('click',e=>{if(!$('pop').contains(e.target))popClose()});addEventListener('contextmenu',e=>{if(!$('pop').contains(e.target)&&!e.target.closest('.room'))popClose()});addEventListener('keydown',e=>{if(e.key==='Escape')popClose()})
+addEventListener('click',e=>{if(!$('pop').contains(e.target))popClose()});addEventListener('contextmenu',e=>{if(!$('pop').contains(e.target)&&!e.target.closest('.room'))popClose()});addEventListener('keydown',e=>{if(e.key==='Escape'){popClose();if(setOpen()&&!document.querySelector('dialog[open]'))closeSet()}})
 function menu(at,r,w){const it=(t,cls,fn)=>{const b=E('button','row'+(cls?' '+cls:''),t);b.type='button';b.onclick=e=>{e.stopPropagation();fn()};return b}
 const del=()=>{const y=E('button','btn',S.cancel),n=E('button','btn danger',S.del),f=E('div','mf');y.type=n.type='button';y.onclick=()=>popClose();n.onclick=()=>{n.disabled=true;api('rooms/'+r.id+'/delete',{}).then(()=>{popClose();if(cur===r.id)$('back').onclick();rl='';tick()}).catch(x=>{n.disabled=false;alert(x.message)})};f.append(y,n);popAt(at,[E('div','ph',S.delQ),f])}
 popAt(at,[it(r.pin?S.unpin:S.pin,'',()=>{popClose();api('rooms/'+r.id+'/pin',{on:!r.pin}).then(()=>{rl='';rooms()})}),it(r.plugins?S.plugOff:S.plugOn,'',()=>{popClose();api('rooms/'+r.id+'/plugins',{on:!r.plugins}).then(()=>{rl='';rooms()})}),it(S.rename,'',()=>rename(w,r)),it(r.archived?S.unarchive:S.archive,'',()=>{popClose();api('rooms/'+r.id+'/archive',{on:!r.archived}).then(()=>{if(cur===r.id&&!r.archived)$('back').onclick();rl='';tick()})}),it(S.del,'danger',del)])}
 // ---- 방 그리기 ----
 async function room(){if(!cur)return;const id=cur,r=await api('rooms/'+id,undefined,{signal:AbortSignal.timeout(6000)});if(id!==cur)return;R=r
-$('room-schedule').hidden = r.kind !== 'chat' || !roomScheduler
+$('room-schedule').hidden = !roomScheduler
 const k=JSON.stringify([r.status,r.turn,r.typing,r.messages.length,r.messages.map(m=>m.chosen??'').join(','),r.people.map(p=>[p.state,p.error]),r.messages.filter(m=>m.kind==='card').map(m=>[m.card.state,m.card.note,m.card.screenshot,!!m.card.live])]);if(k===last)return;last=k
 const L=$('log'),stick=L.scrollHeight-L.scrollTop-L.clientHeight<80||!L.querySelector('.wrap')
-$('head').hidden=$('say').hidden=false;$('title').textContent=$('title').title=nm(r)
+$('head').classList.remove('idle');$('head').hidden=$('say').hidden=false;$('who').hidden=false;$('title').textContent=$('title').title=nm(r)
 const ppl = r.people.filter(p => p.state !== 'left')
 $('stack').replaceChildren(...ppl.slice(0, 4).map(p => participantIcon(p)))
 $('cnt').textContent = ppl.length
@@ -644,8 +666,11 @@ function chk(){const n=$('pick').querySelectorAll('.cb:checked:not(:disabled)').
 for(const dd of $('pick').querySelectorAll('.mux-dd')){const k=dd.querySelectorAll('.cb:checked:not(:disabled)').length,b=dd.querySelector('.mux-sel');if(b){b.hidden=!k;if(k)b.textContent=LANG==='ko'?`${k} 선택`:`${k} selected`}}}
 // 설정: 피클·뮤즈·Aside와 다른 도구를 눌러서 연결. 서버 /api/setup(방 주인만)
 let SET=null,SBUSY=null,SMSG=null,PK=null,PKT=null,PKK='',PKSEQ=0,DSTEP=0,DMS=null,OBSTEP=0,OBDRAFT=null,WEB=null,WEBNEW=null,UPD=null
-const TICON={claude:'claude',dots:'dots',openbot:'openbot',pickle:'pickle',muse:'muse',aside:'aside',codex:'codex',antigravity:'antigravity',gemini:'gemini',cursor:'cursor',kimi:'kimi'}
-async function openSet(){popClose();$('st').textContent=S.setT;$('sdlg').showModal();if(!SET)$('set').replaceChildren(E('div','ph',S.loading));loadTs();loadWeb();loadUpd();await loadSet()}
+const TICON={claude:'claude',dots:'dots',grok:'grok',openbot:'openbot',pickle:'pickle',muse:'muse',aside:'aside',codex:'codex',antigravity:'antigravity',gemini:'gemini',cursor:'cursor',kimi:'kimi'}
+const setOpen=()=>Boolean($('app')?.classList.contains('set-open'))
+function closeSet(){if(!setOpen())return;$('app').classList.remove('set-open');$('sdlg').setAttribute('aria-hidden','true');$('sdlg').inert=true;$('gear').setAttribute('aria-expanded','false');$('gear').classList.remove('on');OBSTEP=0;OBDRAFT=null;if(PK&&PK.active)pkCancel();else{PKSEQ++;pkStop();PK=null;PKK=''}}
+async function openSet(){popClose();$('st').textContent=S.setT;$('sdlg').inert=false;$('app').classList.add('set-open');$('sdlg').setAttribute('aria-hidden','false');$('gear').setAttribute('aria-expanded','true');$('gear').classList.add('on');if(!SET)$('set').replaceChildren(E('div','ph',S.loading));loadTs();loadWeb();loadUpd();await loadSet()}
+function toggleSet(){if(setOpen())closeSet();else openSet()}
 // Tailscale(12-02): 휴대폰에서 열기(serve, 내 tailnet 안에서만)·QR, 같은 tailnet PC를 SSH로 붙이기
 let TS=null,TSQR=null
 async function loadTs(){try{TS=await api('setup/tailscale');TSQR=TS.serve&&TS.serve.on?await api('setup/tailscale/qr'):null}catch(x){TS={error:x.message}}drawSet()}
@@ -682,12 +707,13 @@ async function act(path,body,key){SBUSY=key;SMSG=null;drawSet();try{const r=awai
 function pkStop(){if(PKT){clearTimeout(PKT);PKT=null}}
 function pkSchedule(seq){pkStop();PKT=setTimeout(()=>pkPoll(seq),700)}
 async function pkCancel(){const needReload=PK&&PK.errorCode==='connect_failed';PKSEQ++;pkStop();PK=null;PKK='';drawSet();try{await api('setup/pickle/passkey/cancel',{})}catch{}if(needReload)loadSet()}
-async function pkStart(){const seq=++PKSEQ;pkStop();SMSG=null;PK={active:true,state:'preparing',qr:null,error:null,errorCode:null};PKK='';drawSet();try{const r=await api('setup/pickle/passkey/start',{});if(seq!==PKSEQ||!$('sdlg').open){api('setup/pickle/passkey/cancel',{}).catch(()=>{});return}PK=r;PKK='';drawSet();if(r.active)pkSchedule(seq)}catch(x){if(seq!==PKSEQ)return;PK={active:false,state:'error',qr:null,error:x.message,errorCode:'unknown'};drawSet()}}
+async function pkStart(){const seq=++PKSEQ;pkStop();SMSG=null;PK={active:true,state:'preparing',qr:null,error:null,errorCode:null};PKK='';drawSet();try{const r=await api('setup/pickle/passkey/start',{});if(seq!==PKSEQ||!setOpen()){api('setup/pickle/passkey/cancel',{}).catch(()=>{});return}PK=r;PKK='';drawSet();if(r.active)pkSchedule(seq)}catch(x){if(seq!==PKSEQ)return;PK={active:false,state:'error',qr:null,error:x.message,errorCode:'unknown'};drawSet()}}
 async function pkPoll(seq){if(seq!==PKSEQ||!PK)return pkStop();try{const r=await api('setup/pickle/passkey/status');if(seq!==PKSEQ||!PK)return;if(PK.id&&r.id&&r.id!==PK.id)return;if(r.done){PKSEQ++;pkStop();PK=null;PKK='';SMSG={t:r.msg||S.pkDone,k:'pickle'};const mine=SMSG;setTimeout(()=>{if(SMSG===mine){SMSG=null;drawSet()}},5000);await loadSet();return}const k=[r.state,r.active,!!r.qr,r.errorCode,r.error].join('|');PK=r;if(k!==PKK){PKK=k;drawSet()}if(r.active)pkSchedule(seq);else pkStop()}catch(x){if(seq!==PKSEQ)return;pkStop();PK={active:false,state:'error',qr:null,error:x.message,errorCode:'network'};drawSet()}}
 function pkBox(){const isErr=PK.state==='error';const showQr=!isErr&&!!PK.qr;const q=E('div','pkqr'),b=E('div','pkbox'+(showQr?' hasqr':''));if(showQr){const im=E('img');im.alt='Pickle Passkey QR';im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(PK.qr);b.append(im)}else if(isErr){b.append(E('small','',S.bad))}else{b.append(E('span','spin'))}const tx=E('div','pkq');const stText=isErr?(PK.errorCode&&S.pkErr[PK.errorCode])||PK.error||S.bad:(S.pkSt[PK.state]||S.pkSt.preparing);tx.append(E('div','pkst'+(isErr?' bad':''),stText),E('p','pkguide',S.pkGuide));if(isErr){const bt=E('div','pkbtns');bt.append(cbtn(S.pkRetry,1,pkStart));tx.append(bt)}q.append(b,tx);return q}
 function srow(k,name,sub,right){const r=E('div','srow');r.append(hicon(TICON[k]||k,name));const t=E('span','tx');t.append(E('b','',name));if(sub)t.append(E('small','',sub));r.append(t);if(right)r.append(right);return r}
 async function dotsWeb(){if(!WEB||!WEB.on)await webAct('on',{on:true});if(WEB&&WEB.on)await webAct('guest',{id:'dots'});const el=document.getElementById('websec');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
 async function openbotWeb(){if(!WEB||!WEB.on)await webAct('on',{on:true});if(WEB&&WEB.on)await webAct('guest',{id:'openbot'});await loadSet();const el=document.getElementById('websec');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
+async function grokWeb(){if(!WEB||!WEB.on)await webAct('on',{on:true});if(WEB&&WEB.on)await webAct('guest',{id:'grok'});await loadSet();const el=document.getElementById('websec');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
 async function openbotAct(path,body,{close=false}={}){SBUSY='openbot';SMSG=null;drawSet();try{const r=await api('setup/openbot'+(path?'/'+path:''),body);if(close){OBSTEP=0;OBDRAFT=null}SMSG={t:r.msg||'',k:'openbot'};const mine=SMSG;setTimeout(()=>{if(SMSG===mine){SMSG=null;drawSet()}},5000);await loadSet()}catch(x){SMSG={bad:1,t:x.message,k:'openbot'}}SBUSY=null;drawSet()}
 function cbtn(label,pri,fn,dis){const b=E('button','btn'+(pri?' pri':''),label);b.type='button';b.disabled=!!dis;b.onclick=fn;return b}
 function drawSet(){if(!SET){if(SMSG){const m=E('div','smsg bad',SMSG.t);$('set').replaceChildren(m)}return}const out=[],busy=k=>SBUSY===k?E('span','spin'):null
@@ -732,6 +758,37 @@ f.append(u,sc,et,acts)
 f.onsubmit=e=>{e.preventDefault();keepDraft();openbotAct('',{url:u.value.trim(),secret:sc.value,eventType:et.value.trim()},{close:true})}
 ag.append(f);setTimeout(()=>u.focus(),0)}
 if(SMSG&&SMSG.k==='openbot')ag.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))}
+{const gr=SET.grok||{},wg=WEB&&WEB.guests&&WEB.guests.find(g=>g.id==='grok'),webOn=!!(WEB&&WEB.on)
+const gLabel=LANG==='ko'?'그록봇':'GrokBot'
+const nm=gr.primary&&gr.primary.name?`${gr.primary.name} (${gLabel})`:gLabel
+let sub=null
+if(gr.installed){
+  const parts=[gr.appVersion?`Grok Bot v${gr.appVersion}`:'Grok Bot']
+  if(gr.running)parts.push(LANG==='ko'?'실행 중':'Running')
+  else parts.push(LANG==='ko'?'앱 꺼짐':'App off')
+  if(gr.installed&&!gr.signedIn)parts.push(LANG==='ko'?'로그인 필요':'Sign-in needed')
+  if(gr.agentCount)parts.push(LANG==='ko'?`에이전트 ${gr.agentCount}개`:`${gr.agentCount} agents`)
+  sub=parts.join(' · ')
+}else{
+  sub=LANG==='ko'?'웹 연결(MCP)로 연결해 새 글이 올 때만 답합니다':'Connect via Web MCP to wake on new messages'
+}
+let right
+if(SBUSY==='grok'||SBUSY==='web')right=busy('grok')
+else if(wg&&webOn){const w=E('span','on');w.append(E('span','dot ok'),S.connected,cbtn(S.webHow,0,()=>openGuide('grok')),cbtn(S.disconnect,0,()=>webAct('remove',{id:'grok'})));right=w}
+else if(wg){const w=E('span','on');w.append(E('span','dot busy'),LANG==='ko'?'웹 연결 필요':'Web access needed',cbtn(S.webHow,0,()=>openGuide('grok')),cbtn(S.connect,1,grokWeb));right=w}
+else{const w=E('span','on');if(webOn)w.append(cbtn(S.webHow,0,()=>openGuide('grok')));w.append(cbtn(S.connect,1,grokWeb));right=w}
+ag.append(srow('grok',nm,sub,right))
+if(Array.isArray(gr.agents)&&gr.agents.length){
+  const list=E('div','grok-roster')
+  for(const a of gr.agents){
+    const chip=E('span','grok-chip')
+    if(a.description)chip.title=a.description
+    chip.append(hicon('grok:'+a.id,a.name,null,'grok:'+a.id),E('span','',a.name))
+    list.append(chip)
+  }
+  ag.append(list)
+}
+if(SMSG&&SMSG.k==='grok')ag.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))}
 out.push(ag)
 const tl=E('div','sec');tl.append(E('h3','',S.tools));{const th=E('div','toolhint');th.textContent=S.toolsHint;tl.append(th)}
 for(const [k,t] of Object.entries(SET.tools)){let right;if(SBUSY===k)right=busy(k);else if(t.connected){const w=E('span','on');w.append(E('span','dot ok'),S.connected,cbtn(S.disconnect,0,()=>act('disconnect',{name:k},k)));right=w}else if(t.found)right=cbtn(S.connect,1,()=>act('connect',{name:k},k))
@@ -750,7 +807,7 @@ out.push(webSec(busy));
 const sv=E('div','sec');sv.append(E('h3','',S.server));const on=SET.server.autostart;sv.append(srow('aigit',(LANG==='ko'?'봇톡스':'BotTalks')+(SET.server.version?' '+SET.server.version:''),on?S.autoOn:S.autoOff,SBUSY==='server'?busy('server'):on?(()=>{const w=E('span','on');w.append(E('span','dot ok'),S.srvOn);return w})():cbtn(S.turnOn,1,()=>act('autostart',{},'server'))));if(SMSG&&SMSG.k==='server')sv.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t));sv.append(updRow(busy));if(SMSG&&SMSG.k==='upd')sv.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t));out.push(sv)
 if(SMSG&&!SMSG.k&&SMSG.t)out.push(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))
 $('set').replaceChildren(...out)}
-$('gear').onclick=openSet;$('sx').onclick=()=>$('sdlg').close();$('sdlg').addEventListener('close',()=>{OBSTEP=0;OBDRAFT=null;if(PK&&PK.active)pkCancel();else{PKSEQ++;pkStop();PK=null;PKK=''}});window.addEventListener('pagehide',()=>{if(PK&&PK.active&&!PANEL)try{fetch('/api/setup/pickle/passkey/cancel',{method:'POST',headers:{'x-agenttalk':T,'content-type':'application/json'},body:'{}',keepalive:true})}catch{}})
+$('gear').onclick=toggleSet;$('sx').onclick=closeSet;window.addEventListener('pagehide',()=>{if(PK&&PK.active&&!PANEL)try{fetch('/api/setup/pickle/passkey/cancel',{method:'POST',headers:{'x-agenttalk':T,'content-type':'application/json'},body:'{}',keepalive:true})}catch{}})
 $('new').onclick=$('new2').onclick=openNew;$('x').onclick=()=>$('dlg').close()
 $('open').onclick=async()=>{const who=[...$('pick').querySelectorAll('.cb:checked:not(:disabled)')].map(c=>({machine:c.dataset.m,key:c.dataset.k}));$('open').disabled=true;try{if(ADD){await api('rooms/'+ADD+'/add',{who});$('dlg').close();last='';await room()}else{const r=await api('rooms',{kind:'chat',who});$('dlg').close();pick(r.id)}}catch(x){$('sel').textContent=x.message;$('open').disabled=false}}
 // ---- 갱신 ----
@@ -765,8 +822,8 @@ if ((T || PANEL) && typeof createSelfChat === 'function') {
     last = rl = ''
     $('app').classList.add('inroom')
     $('title').textContent = $('title').title = name
+    $('head').classList.remove('idle')
     $('head').hidden = false
-    $('room-schedule').hidden = true
     $('log').hidden = $('say').hidden = $('who').hidden = true
     tick()
   } })
