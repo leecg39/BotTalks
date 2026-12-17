@@ -26,7 +26,7 @@ import { readGrokBotInfo, findGrokBotAvatar } from './grok-bot.mjs'
 import { startPasskeyLogin, passkeyStatus, cancelPasskeyLogin } from './pickle-passkey.mjs'
 const DIR = import.meta.dirname, RPORT = PORT + 1
 const releaseBrand = BOTTALKS_DISTRIBUTION ? JSON.parse(fs.readFileSync(path.join(DIR, 'release.json'), 'utf8')) : null
-const appName = releaseBrand?.displayName || '봇톡스'
+const appName = releaseBrand?.displayName || '봇톡스(BotTalkS)'
 const appNameEn = releaseBrand?.displayNameEn || 'BotTalks'
 const htmlName = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;')
 fs.mkdirSync(path.join(HOME, 'rooms'), { recursive: true, mode: 0o700 })
@@ -131,7 +131,7 @@ async function peerList() { // PC별로: 이 PC = Claude 세션 + 오르카 + �
   const [base, orca] = await Promise.all([peerCache.list ? Promise.resolve(peerCache.list) : refreshPeers(), orcaSessions()])
   if (Date.now() - peerCache.at > 12000) refreshPeers()
   const l = base.map((m) => ({ ...m, sessions: [...m.sessions] }))
-  l[0].sessions = [...orca, ...l[0].sessions, ...pickleMachine().sessions.map((x) => ({ ...x, key: 'pickle:' + x.name, mux: '피클', harness: 'pickle', machine: PICKLE })), ...museMachine().sessions.map((x) => ({ ...x, key: 'muse:' + x.name, mux: '뮤즈', harness: 'muse', machine: MUSE })), ...toolMachine().sessions.map((x) => ({ ...x, key: 'tool:' + x.tool, mux: '도구', harness: x.harness, machine: TOOL })), ...asideMachine().sessions.map((x) => ({ ...x, key: 'aside:' + x.sessionId, mux: '어사이드', harness: 'aside', machine: ASIDE })), ...openbotMachine().sessions.map((x) => ({ ...x, key: 'openbot:' + x.sessionId, mux: 'OpenBot', harness: 'openbot', machine: OPENBOT })), ...dotsMachine().sessions.map((x) => ({ ...x, key: 'dots:' + x.name, mux: 'Dots', harness: 'dots', machine: DOTS })), ...browserSessions(), ...webMachine().sessions.map((x) => ({ ...x, machine: WEB }))]
+  l[0].sessions = [...orca, ...l[0].sessions, ...pickleMachine().sessions.map((x) => ({ ...x, key: 'pickle:' + x.name, mux: '피클', harness: 'pickle', machine: PICKLE })), ...museMachine().sessions.map((x) => ({ ...x, key: 'muse:' + x.name, mux: '뮤즈', harness: 'muse', machine: MUSE })), ...toolMachine().sessions.map((x) => ({ ...x, key: 'tool:' + x.tool, mux: '도구', harness: x.harness, machine: TOOL })), ...asideMachine().sessions.map((x) => ({ ...x, key: 'aside:' + x.sessionId, mux: '어사이드', harness: 'aside', machine: ASIDE })), ...openbotMachine().sessions.map((x) => ({ ...x, key: 'openbot:' + x.sessionId, mux: 'OpenBot', harness: 'openbot', machine: OPENBOT })), ...grokMachine().sessions, ...dotsMachine().sessions.map((x) => ({ ...x, key: 'dots:' + x.name, mux: 'Dots', harness: 'dots', machine: DOTS })), ...browserSessions(), ...webMachine().sessions.map((x) => ({ ...x, machine: WEB }))]
   return l
 }
 const tunnels = new Map(), tried = new Map()
@@ -236,9 +236,55 @@ const DOTS = 'dots'; let dotsSeen = 0
 const dotsCfg = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, 'dots.json'), 'utf8')) } catch { return null } }
 const dotsMachine = () => { const c = dotsCfg(); return { id: DOTS, label: 'Dots', error: null, sessions: c?.channel ? [{ name: 'Dots - ' + (c.name || 'Dot'), status: Date.now() - dotsSeen < 35000 ? 'idle' : 'resting', program: true }] : [] } }
 const WEB = 'web', WEBS = webStore(HOME), OB = openBotStore(HOME)   // 웹 연결(12-02): 공개 https 화면에 로그인해 쓰는 에이전트(피클의 「내가 쓰는 서비스 연결」). 초대하면 아무 때나 말하는 참가자(tool, mux 웹 연결)로 들어간다
-const webMachine = () => { const c = WEBS.read(); return { id: WEB, label: '웹 연결', error: null, sessions: c.on ? WEBS.guests().map((g) => ({ name: g.name, key: 'web:' + g.id, harness: g.id, mux: WEB_MUX, status: 'idle', program: true })) : [] } }
-// 초대에서 고른 웹 손님(key web:<id>, 옛 web:guest는 피클). 웹 연결이 켜져 있고 비밀번호가 있는 손님만
+const webMachine = () => { const c = WEBS.read(); return { id: WEB, label: '웹 연결', error: null, sessions: c.on ? WEBS.guests().filter((g) => g.id !== 'grok').map((g) => ({ name: g.name, key: 'web:' + g.id, harness: g.id, mux: WEB_MUX, status: 'idle', program: true })) : [] } }
+function grokMachine() {
+  syncGrokBotProfiles()
+  const c = WEBS.read()
+  const grokGuest = c.on ? WEBS.guests().find((g) => g.id === 'grok') : null
+  const info = readGrokBotInfo()
+  if (info.installed && info.agents.length) {
+    return {
+      id: WEB,
+      label: 'GrokBot',
+      error: null,
+      sessions: info.agents.map((a) => ({
+        name: a.name,
+        key: 'web:grok:' + a.id,
+        agentId: a.id,
+        harness: 'grok',
+        mux: 'GrokBot',
+        status: grokGuest ? 'idle' : 'off',
+        ...(grokGuest ? {} : { needWeb: true }),
+        program: true,
+        machine: WEB,
+      })),
+    }
+  }
+  if (grokGuest) {
+    return {
+      id: WEB,
+      label: 'GrokBot',
+      error: null,
+      sessions: [{ name: grokGuest.name, key: 'web:grok', harness: 'grok', mux: 'GrokBot', status: 'idle', program: true, machine: WEB }],
+    }
+  }
+  return { id: WEB, label: 'GrokBot', error: null, sessions: [] }
+}
+// 초대에서 고른 웹 손님(key web:<id>, 옛 web:guest는 피클, GrokBot 개별 에이전트는 web:grok:<agentId>). 웹 연결이 켜져 있고 비밀번호가 있는 손님만
 const webGuest = (key) => { const id = String(key || '').replace(/^web:/, '').replace(/^guest$/, 'pickle'); const g = WEBS.read().on && WEBS.guests().find((x) => x.id === id); if (!g) throw bad('웹 연결이 꺼져 있거나 없는 손님입니다'); return g }
+function resolveWebPick(key) {
+  const raw = String(key || '').replace(/^web:/, '')
+  if (raw.startsWith('grok:')) {
+    const agentId = raw.slice('grok:'.length).trim()
+    const g = webGuest('web:grok')
+    const info = readGrokBotInfo()
+    const agent = info.agents.find((a) => a.id === agentId)
+    if (!agent) throw bad('없는 GrokBot 에이전트입니다')
+    return { g, name: agent.name, agentId: agent.id }
+  }
+  const g = webGuest(key)
+  return { g, name: g.name, agentId: null }
+}
 const TOOL = 'toolrun'; let toolSeen = 0, toolList = []   // 도구 다리(12-02): Claude Code·Codex·Gemini를 초대 목록에 띄우고 차례마다 그 도구를 돌린다
 const toolMachine = () => ({ id: TOOL, label: '도구', error: null, sessions: Date.now() - toolSeen < 60000 ? toolList.map((x) => ({ name: x.name, tool: x.tool, harness: x.harness, status: 'idle', program: true })) : [] })
 const browserSeen = new Map()
@@ -379,7 +425,7 @@ function guestProfile(gid, rawName, img) {
   if (img) { const png = img[0] === 0x89 && img[1] === 0x50, jpg = img[0] === 0xff && img[1] === 0xd8; if (!png && !jpg) throw new Error('PNG나 JPG 사진만 됩니다'); avatar = createHash('sha256').update(img).digest('hex').slice(0, 24) + (png ? '.png' : '.jpg'); fs.writeFileSync(path.join(MEDIA, avatar), img, { mode: 0o600 }) }
   pr[key] = { name, avatar, at: Date.now() }; fs.writeFileSync(PROF + '.tmp', JSON.stringify(pr), { mode: 0o600 }); fs.renameSync(PROF + '.tmp', PROF)
   g.name = name; WEBS.write(n)
-  for (const r of rooms.values()) { let ch = false; for (const p of r.people) if (guestOf(p) === gid && p.name !== name) { p.name = name; ch = true } if (ch) { save(r); bump(r) } }
+  for (const r of rooms.values()) { let ch = false; for (const p of r.people) if (guestOf(p) === gid && !p.sessionId && p.name !== name) { p.name = name; ch = true } if (ch) { save(r); bump(r) } }
   peerCache.at = 0; return { name, avatar: !!avatar }
 }
 // 자동 업데이트(12-04): Claude Code 플러그인은 바깥 마켓플레이스를 스스로 올리지 않아 옛 판(0.4.x)에 머문 사용자가 웹 연결을 못 봤다.
@@ -471,8 +517,8 @@ http.createServer(async (q, s) => {
         name: appName, short_name: '봇톡스', id: '/', start_url: same(k, OWNER) ? `/?k=${OWNER}` : '/',
         scope: '/', display: 'standalone', background_color: '#171b25', theme_color: '#171b25',
         icons: [
-          { src: '/assets/bottalksiconsmall.png?v=3', sizes: '192x192', type: 'image/png', purpose: 'any' },
-          { src: '/assets/bottalksicon.png?v=3', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+          { src: '/assets/bottalksiconsmall.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/assets/bottalksicon.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
         ],
       }))
     }
@@ -716,7 +762,7 @@ http.createServer(async (q, s) => {
       // 손으로 옮기지 않은 방(새 방 등)은 그 무리 맨 위에 마지막 메시지 시각 순
       const ord = readOrder(), idx = (r) => ord.indexOf(r.id), lastAt = (r) => r.messages.filter((m) => m.kind !== 'note').at(-1)?.at || r.createdAt
       const cmp = (a, b) => (!!b.pin - !!a.pin) || ((idx(a) < 0) !== (idx(b) < 0) ? (idx(a) < 0 ? -1 : 1) : idx(a) >= 0 ? idx(a) - idx(b) : lastAt(b) - lastAt(a))
-      if (q.method === 'GET') return send({ desk: desks.size > 0 || Date.now() - deskSeen < 35000, profiles: profiles(), rooms: [...rooms.values()].filter((r) => isOwner || plugOK(r)).sort(cmp).map((r) => ({ id: r.id, topic: r.topic, title: r.title || null, archived: !!r.archived, pin: !!r.pin, plugins: plugOK(r), lastAt: lastAt(r), unread: isOwner ? unreadOf(r) : 0, status: r.status, createdAt: r.createdAt, count: r.people.filter((p) => p.state !== 'left').length || r.people.length, hs: (r.people.some((p) => p.state !== 'left') ? r.people.filter((p) => p.state !== 'left') : r.people).map((p) => { const obId = p.remote?.kind === 'openbot' ? p.remote.agentId : (p.machine === OPENBOT ? p.sessionId : null); return obId ? 'openbot:' + obId : (p.harness || (PROGRAMS.has(p.machine) ? p.machine : 'claude')) }) })) }) // hs: 목록 앞 로고(12-01)
+      if (q.method === 'GET') return send({ desk: desks.size > 0 || Date.now() - deskSeen < 35000, profiles: profiles(), rooms: [...rooms.values()].filter((r) => isOwner || plugOK(r)).sort(cmp).map((r) => ({ id: r.id, topic: r.topic, title: r.title || null, archived: !!r.archived, pin: !!r.pin, plugins: plugOK(r), lastAt: lastAt(r), unread: isOwner ? unreadOf(r) : 0, status: r.status, createdAt: r.createdAt, count: r.people.filter((p) => p.state !== 'left').length || r.people.length, hs: (r.people.some((p) => p.state !== 'left') ? r.people.filter((p) => p.state !== 'left') : r.people).map((p) => { const obId = p.remote?.kind === 'openbot' ? p.remote.agentId : (p.machine === OPENBOT ? p.sessionId : null); if (obId) return 'openbot:' + obId; if (p.harness === 'grok' && p.sessionId) return 'grok:' + p.sessionId; return p.harness || (PROGRAMS.has(p.machine) ? p.machine : 'claude') }) })) }) // hs: 목록 앞 로고(12-01)
       if (body.kind === 'chat') { // 새 대화: 에이전트만 골라 연다(1~10명). who = [{machine, key}]
         const want = Array.isArray(body.who) ? body.who : []
         if (want.length < 1 || want.length > 10) throw bad('에이전트를 1~10명 골라 주세요')
@@ -724,8 +770,12 @@ http.createServer(async (q, s) => {
         for (const w of want) {
         if (w.machine === WEB) { // 웹 연결 참가자: 방 주인 화면에서만. 차례를 막지 않는 참가자로 넣는다
           if (!isOwner) throw bad('웹 연결 참가자는 방 주인 화면에서만 초대할 수 있습니다', 403)
-          const g = webGuest(w.key)
-          const name = toolName(g.name, picked); if (!picked.some((y) => y.key === 'tool:' + name)) picked.push({ key: 'tool:' + name, name, machine: 'tool', sessionId: null, appId: null, bridge: null, orca: null, harness: g.id, mux: WEB_MUX }); continue }
+          const { g, name: rawName, agentId } = resolveWebPick(w.key)
+          let name = rawName
+          if (agentId && picked.some((o) => o.name === name || sh(o.name) === sh(name))) name = `${rawName} (GrokBot)`
+          name = toolName(name, picked)
+          const pKey = agentId ? `web:${g.id}:${agentId}` : 'tool:' + name
+          if (!picked.some((y) => y.key === pKey)) picked.push({ key: pKey, name, machine: 'tool', sessionId: agentId || null, appId: null, bridge: null, orca: null, harness: g.id, mux: WEB_MUX }); continue }
         if (w.machine === 'tool') { // 플러그인 참가자(Claude Code·Codex·agy 등의 에이지트 MCP). 이름은 부르는 쪽이 정함
           const name = toolName(w.name, picked, { plugin: true })
           if (!picked.some((y) => y.key === 'tool:' + name)) picked.push({ key: 'tool:' + name, name, machine: 'tool', sessionId: null, appId: null, bridge: null, orca: null, harness: PLUG_HARNESS(w.harness), mux: '플러그인' }); continue }
@@ -733,7 +783,10 @@ http.createServer(async (q, s) => {
           if (x.machine !== 'local' && x.machine !== ORCA && !PROGRAMS.has(x.machine) && !x.remote && !x.bridgeSessionId) throw bad(`${x.name}: 원격 제어가 꺼져 있어 초대가 닿지 않습니다`)
           if (!picked.some((y) => y.machine === x.machine && y.key === x.key)) picked.push({ key: x.key, name: x.name, machine: x.machine, sessionId: x.sessionId || null, appId: x.machine === 'local' ? x.appId || null : null, bridge: x.machine === 'local' ? null : x.bridgeSessionId || null, orca: x.orca || null, remote: x.remote || null, harness: x.harness, mux: x.mux })
         }
-        for (const x of picked) if (x.machine === 'tool') toolName(x.name, picked, { plugin: x.mux !== WEB_MUX })   // 뒤에 온 크루·웹 손님 이름과도 겹치지 않게
+        for (const x of picked) {
+          if (x.machine === 'tool' && x.mux === WEB_MUX && x.harness === 'grok' && x.sessionId && picked.some((o) => o !== x && (o.name === x.name || sh(o.name) === sh(x.name)))) x.name = `${x.name} (GrokBot)`
+          if (x.machine === 'tool') toolName(x.name, picked, { plugin: x.mux !== WEB_MUX })   // 뒤에 온 크루·웹 손님 이름과도 겹치지 않게
+        }
         if (isPlugin && picked.some((x) => x.machine === ASIDE)) throw bad('어사이드는 브라우저를 직접 움직여서 방 주인 화면에서만 초대할 수 있습니다', 403)   // 검수 높음 2
         if (isPlugin && !picked.some((x) => x.machine === 'tool')) throw bad('플러그인으로 여는 방에는 나(플러그인 참가자)가 있어야 합니다', 403)
         const r = R.newChat({ who: picked }); r.people.forEach((p, i) => { p.appId = picked[i].appId }); if (isPlugin) r.via = 'plugin'; const tt = String(body.title || '').trim().slice(0, 200); if (tt) r.title = tt; rooms.set(r.id, r); save(r)   // 방 이름은 만들 때 함께(플러그인은 rename 못 함, 재검수 중간 1)
@@ -790,7 +843,19 @@ http.createServer(async (q, s) => {
       if (r.people.filter((p) => p.state !== 'left').length + want.length > 12) throw bad('한 방에는 12명까지입니다')
       const all = (await peerList()).flatMap((m) => m.sessions), added = []
       for (const w of want) {
-        if (w.machine === WEB) { if (!isOwner) throw bad('웹 연결 참가자는 방 주인 화면에서만 초대할 수 있습니다', 403); const g = webGuest(w.key); const back = r.people.find((x) => guestOf(x) === g.id); const clash = r.people.find((x) => x.state !== 'left' && guestOf(x) !== g.id && (x.name === (back?.name || g.name) || sh(x.name) === sh(g.name))); if (clash) throw bad(`방에 같은 이름의 다른 참가자가 있어 손님을 넣지 못합니다: ${g.name}`); const p = R.chatAdd(r, { key: 'tool:' + (back?.name || g.name), name: back?.name || g.name, machine: 'tool', harness: g.id, mux: WEB_MUX }, (x) => guestOf(x) === g.id); if (p) added.push(p); continue }
+        if (w.machine === WEB) {
+          if (!isOwner) throw bad('웹 연결 참가자는 방 주인 화면에서만 초대할 수 있습니다', 403)
+          const { g, name: rawName, agentId } = resolveWebPick(w.key)
+          const sameSlot = (x) => guestOf(x) === g.id && (agentId ? x.sessionId === agentId : !x.sessionId)
+          const back = r.people.find(sameSlot)
+          let targetName = back?.name || rawName
+          const hasClash = (nm) => r.people.some((x) => x.state !== 'left' && !sameSlot(x) && (x.name === nm || sh(x.name) === sh(nm)))
+          if (agentId && hasClash(targetName)) targetName = `${rawName} (GrokBot)`
+          if (hasClash(targetName)) throw bad(`방에 같은 이름의 다른 참가자가 있어 손님을 넣지 못합니다: ${targetName}`)
+          const p = R.chatAdd(r, { key: agentId ? `web:${g.id}:${agentId}` : 'tool:' + targetName, name: targetName, sessionId: agentId || null, machine: 'tool', harness: g.id, mux: WEB_MUX }, sameSlot)
+          if (p) added.push(p)
+          continue
+        }
         if (w.machine === 'tool') { const name = toolName(w.name, r.people, { plugin: true }); const p = R.chatAdd(r, { key: 'tool:' + name, name, machine: 'tool', harness: PLUG_HARNESS(w.harness), mux: '플러그인' }, (x) => x.mux !== WEB_MUX); if (p) added.push(p); continue }
         const x = all.find((y) => y.machine === w.machine && y.key === w.key); if (!x) throw bad('보관했거나 없는 세션입니다')
         if (x.machine !== 'local' && x.machine !== ORCA && !PROGRAMS.has(x.machine) && !x.remote && !x.bridgeSessionId) throw bad(`${x.name}: 원격 제어가 꺼져 있어 초대가 닿지 않습니다`)

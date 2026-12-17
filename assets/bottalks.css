@@ -118,14 +118,14 @@ html.bottalks[data-theme="night"] {
   font-weight: 400;
 }
 .bottalks .schedule-form textarea { resize: vertical; }
-.bottalks .sideh { min-height: 76px; padding: 16px 14px 16px 16px; gap: 8px; }
+.bottalks .sideh { min-height: 76px; padding: 14px 14px 14px 14px; gap: 8px; }
 .bottalks .sideh .brand { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: clamp(15px, 1.25vw, 18px); font-weight: 800; letter-spacing: -.04em; white-space: nowrap; }
 .bottalks #brand-name { overflow: hidden; text-overflow: ellipsis; }
 .bottalks .brand-emblem {
-  width: 28px;
-  height: 28px;
+  width: 42px;
+  height: 42px;
   flex: none;
-  background: url('./bottalkslogo.svg') center / contain no-repeat;
+  background: url('./bottalksiconsmall.png?v=4') center / contain no-repeat;
 }
 @media (max-height: 440px) {
   .bottalks .side { overflow-y: auto; }
@@ -167,26 +167,6 @@ html.bottalks[data-theme="night"] {
   color: var(--fg);
   box-shadow: var(--shadow);
 }
-.bottalks .grok-roster {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 2px 8px 10px 38px;
-}
-.bottalks .grok-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px 3px 4px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--sec);
-  color: var(--fg);
-  font-size: 12px;
-  max-width: 100%;
-}
-.bottalks .grok-chip .hi { width: 18px; height: 18px; }
-.bottalks .grok-chip > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bottalks #rooms { padding: 4px 11px 12px; }
 .bottalks .room { min-height: 62px; gap: 12px; border-radius: 13px; padding: 9px 46px 9px 12px; }
 .bottalks .room.on { background: var(--acc); color: var(--accfg); }

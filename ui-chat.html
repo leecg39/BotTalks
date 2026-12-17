@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#fff"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="봇톡스"><meta name="apple-mobile-web-app-status-bar-style" content="default"><link rel="apple-touch-icon" href="/assets/bottalksapple.png?v=3">
-<link rel="icon" type="image/png" href="/assets/bottalksiconsmall.png?v=3">
+<meta name="theme-color" content="#fff"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="봇톡스(BotTalkS)"><meta name="apple-mobile-web-app-status-bar-style" content="default"><link rel="apple-touch-icon" href="/assets/bottalksapple.png?v=4">
+<link rel="icon" type="image/png" href="/assets/bottalksiconsmall.png?v=4">
 <title>%BOTTALKS_NAME_KO%</title>
 <script>
 const chatRoot = document.documentElement
@@ -109,7 +109,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 .lseg{display:flex;gap:6px}#gdlg{width:min(520px,calc(100vw - 24px))}.gbody{overflow:auto;padding:4px 18px 18px}.gsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:14px;line-height:1.6;word-break:keep-all}.gsteps li>span{display:block}.gsteps .btn{display:inline-flex;margin-top:8px;text-decoration:none;color:var(--fg)}.gcode .btn{flex:none}.gcode.gtext span{flex:1;min-width:0;font-size:13px;line-height:1.55}.gcode{display:flex;gap:8px;align-items:center;margin-top:8px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--mut)}.gcode code{flex:1;min-width:0;font-size:12px;overflow-wrap:anywhere;font-family:var(--mono,ui-monospace,Menlo,monospace)}.gnote{display:block;margin-top:16px;color:var(--mutfg);line-height:1.6;word-break:keep-all}.srow.ctr{gap:12px}.srow.ctr input{flex:1;min-width:0;accent-color:var(--fg);cursor:pointer}.ctrl{font-size:12px;color:var(--mutfg);white-space:nowrap}.toolhint{margin:-2px 8px 8px;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}#stardlg{width:min(400px,calc(100vw - 24px))}.star{display:grid;justify-items:center;gap:10px;padding:28px 26px 22px;text-align:center}.star svg{width:110px;height:auto;fill:currentColor;color:var(--fg);margin-bottom:8px}.star b{font-size:17px;font-weight:600}.star p{margin:0;color:var(--mutfg);font-size:13px;line-height:1.6;word-break:keep-all}.sbtns{display:flex;gap:8px;margin-top:10px}#stardlg{position:relative}#stardlg .sx{position:absolute;top:10px;right:10px}.pair{position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--wall,var(--bg));color:var(--fg)}.pair svg{width:120px;height:auto;fill:currentColor;margin-bottom:12px}.pair p{margin:0;font-size:17px;font-weight:600}.pair small{max-width:320px;color:var(--mutfg);font-size:14px;line-height:1.6;word-break:keep-all}.tsqr{display:flex;gap:14px;align-items:center;padding:4px 8px 12px 42px}.tsqr img{width:132px;height:132px;flex:none;background:#fff;border-radius:10px;padding:6px}.tsq{display:grid;gap:6px;min-width:0}.tsq small{color:var(--mutfg);font-size:12px}.tsq code{font:12px/1.4 var(--mono);word-break:break-all}.tsq .btn{justify-self:start}.pkqr{display:flex;gap:14px;align-items:flex-start;padding:12px;margin:4px 0 10px 0;border:1px solid var(--line);border-radius:12px;background:var(--mut)}.pkbox{width:148px;height:148px;flex:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;place-items:center;color:var(--mutfg)}.pkbox.hasqr{background:#fff;border-color:transparent;color:#52525b}.pkbox img{width:100%;height:100%;display:block}.pkbox .spin{width:22px;height:22px}.pkq{display:grid;gap:6px;min-width:0;align-content:start}.pkst{font-size:13px;font-weight:600;color:var(--fg);line-height:1.45;word-break:keep-all}.pkst.bad{color:#dc2626}@media(prefers-color-scheme:dark){html:not(.light) .pkst.bad{color:#f87171}}html.dark .pkst.bad{color:#f87171}.pkguide{margin:0;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}.pkbtns{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}.empty{justify-items:stretch}.hm{display:block;width:0;min-width:100%}.hm .logo{display:block;width:100%;height:auto;color:var(--fg);fill:currentColor}.empty{gap:20px}
 @media(hover:none){.more{opacity:1}}
 </style>
-<link rel="stylesheet" href="assets/bottalks.css">
+<link rel="stylesheet" href="assets/bottalks.css?v=9">
 </head>
 <body>
 <div class="app" id="app">
@@ -159,7 +159,6 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
         <b id="st"></b>
         <div class="dh-actions">
           <div class="theme-options" id="theme-options" role="group" aria-label="화면 모드">
-            <button type="button" data-chat-theme="system"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
             <button type="button" data-chat-theme="white"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
             <button type="button" data-chat-theme="night"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
           </div>
@@ -259,7 +258,7 @@ let T='';try{T=localStorage.t||''}catch{}
 {const qk=new URLSearchParams(location.search).get('k')||'';const hk=location.hash.slice(1);const k=/^[0-9a-f]{48}$/.test(hk)?hk:/^[0-9a-f]{48}$/.test(qk)?qk:'';if(k){T=k;try{localStorage.t=T}catch{}}if(k||qk){const u=new URL(location.href);u.searchParams.delete('k');u.hash='';history.replaceState(0,'',u.pathname+u.search)}}
 const PANEL=!!(window.orca&&orca.plugin)
 // PWA(12-02): 브라우저로 열 때만. 열쇠가 있으면 설치 정보 주소에 실어 홈 화면 앱이 열쇠를 갖고 시작하게
-if(!PANEL){const m=document.createElement('link');m.rel='manifest';m.href='/manifest.webmanifest'+(T?'?k='+T:'');document.head.append(m);if('serviceWorker' in navigator&&(location.protocol==='https:'||/^(127\.0\.0\.1|localhost)$/.test(location.hostname)))navigator.serviceWorker.register('/sw.js').catch(()=>{})}
+if(!PANEL){const m=document.createElement('link');m.rel='manifest';m.href='/manifest.webmanifest'+(T?'?k='+T:'');document.head.append(m);if('serviceWorker' in navigator&&(location.protocol==='https:'||/^(127\.0\.0\.1|localhost)$/.test(location.hostname))){const hadSW=!!navigator.serviceWorker.controller;let swReloaded=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadSW&&!swReloaded){swReloaded=true;location.reload()}});navigator.serviceWorker.register('/sw.js').then(reg=>{reg.update().catch(()=>{});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reg.update().catch(()=>{})})}).catch(()=>{})}}
 let INSTALL_PROMPT=null
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();INSTALL_PROMPT=e;if(setOpen())drawSet()})
 window.addEventListener('appinstalled',()=>{INSTALL_PROMPT=null;if(setOpen())drawSet()})
@@ -295,12 +294,12 @@ function ctrSet(v){try{localStorage.setItem('aigit.contrast',String(v))}catch{}c
 const themeButtons = [...document.querySelectorAll('[data-chat-theme]')]
 function themeLabels() {
   const ko = LANG === 'ko'
-  const active = ['white', 'night'].includes(preferredTheme) ? preferredTheme : 'system'
+  const active = chatRoot.dataset.theme === 'night' ? 'night' : 'white'
   const group = $('theme-options')
   if (group) group.setAttribute('aria-label', ko ? '화면 모드' : 'Appearance')
   const map = ko
-    ? { system: '시스템 설정', white: '밝은 화면', night: '어두운 화면' }
-    : { system: 'System', white: 'Light mode', night: 'Dark mode' }
+    ? { white: '밝은 화면', night: '어두운 화면' }
+    : { white: 'Light mode', night: 'Dark mode' }
   for (const button of themeButtons) {
     const mode = button.dataset.chatTheme
     button.title = button.ariaLabel = map[mode] || mode
@@ -344,10 +343,14 @@ function profileKeyOf(p) {
     const aid = p.sessionId || (typeof p.key === 'string' ? p.key.replace(/^openbot:/, '') : '')
     if (aid) return 'openbot:' + aid
   }
+  if (p.harness === 'grok') {
+    const aid = p.agentId || p.sessionId || (typeof p.key === 'string' && p.key.startsWith('web:grok:') ? p.key.slice('web:grok:'.length) : '')
+    if (aid) return 'grok:' + aid
+  }
   return null
 }
 function hicon(h, name, machine, profileKey) {
-  const avatar = (profileKey && PROF[profileKey]?.avatar) || PROF[machine]?.avatar || PROF[h]?.avatar || (!profileKey && PROF['web:' + h]?.avatar)
+  const avatar = profileKey === '__brand__' ? null : ((profileKey && PROF[profileKey]?.avatar) || PROF[machine]?.avatar || (!profileKey && PROF[h]?.avatar) || (!profileKey && PROF['web:' + h]?.avatar))
   if (avatar) {
     const icon = E('span', 'hi av')
     const img = E('img')
@@ -374,7 +377,7 @@ function hicon(h, name, machine, profileKey) {
 }
 
 function participantIcon(person, name = person.name) {
-  const known = ['pickle', 'muse', 'aside', 'dots', 'openbot']
+  const known = ['pickle', 'muse', 'aside', 'dots', 'openbot', 'grok']
   const harness = person.harness || (person.machine === 'dots-ego' ? 'dots' : known.includes(person.machine) ? person.machine : 'claude')
   return hicon(harness, name, person.machine, profileKeyOf(person))
 }
@@ -441,12 +444,10 @@ const EMPTY=$('empty')   // 방을 열면 DOM에서 빠지므로 처음에 붙�
 let cur=null,last='',rl='',D=false,R=null,notesUI
 const roomScheduler = window.createRoomScheduler?.(api)
 function labels() {
-  const { appNameKo, appNameEn } = document.documentElement.dataset
-  const brand = LANG === 'ko' ? appNameKo : appNameEn
+  const brand = '봇톡스(BotTalkS)'
   const sendLabel = LANG === 'ko' ? '전송' : 'Send'
   document.documentElement.lang = LANG
-  document.title = $('brand-name').textContent = '봇톡스(BotTalkS)'
-  $('hm').textContent = brand
+  document.title = $('brand-name').textContent = $('hm').textContent = brand
   $('rooms-heading').textContent = S.rooms
   const loading = $('rooms-loading')
   if (loading) loading.textContent = LANG === 'ko' ? '대화 목록 불러오는 중…' : 'Loading chats…'
@@ -641,12 +642,12 @@ loadPeers()   // 열기 전에 미리 받아 둔다(누르면 바로 보이게)
 let ADD=null,PICK_OPEN=new Set()   // 이미 연 대화에 더하기(12-01): 그 방 id. 새 대화면 null. PICK_OPEN: 펼쳐둔 앱 드롭다운
 function pickMode(id){ADD=id;PICK_OPEN.clear();$('dt').textContent=id?S.addT:S.pickT;$('open').textContent=id?S.add:S.open}
 function openAdd(){if(!R)return;pickMode(R.id);popClose();$('dlg').showModal();if(P)drawPick();else $('pick').replaceChildren(E('div','ph','…'));chk();loadPeers()}
-const inRoom=s=>ADD&&R&&R.id===ADD&&R.people.some(p=>p.state!=='left'&&((s.orca&&p.orca===s.orca)||(s.remote&&p.remote&&p.machine===s.machine&&p.remote.kind===s.remote.kind&&(p.remote.agentId||p.remote.tool)===(s.remote.agentId||s.remote.tool))||(p.machine===s.machine&&p.name===s.name)))
+const inRoom=s=>ADD&&R&&R.id===ADD&&R.people.some(p=>p.state!=='left'&&((s.orca&&p.orca===s.orca)||(s.remote&&p.remote&&p.machine===s.machine&&p.remote.kind===s.remote.kind&&(p.remote.agentId||p.remote.tool)===(s.remote.agentId||s.remote.tool))||(s.machine==='web'&&p.machine==='tool'&&p.mux==='웹 연결'&&p.harness===s.harness&&(s.agentId?p.sessionId===s.agentId:!p.sessionId))||(p.machine===s.machine&&p.name===s.name)))
 async function openNew(){pickMode(null);popClose();$('dlg').showModal();if(P)drawPick();else $('pick').replaceChildren(E('div','ph','…'));chk();loadPeers()}
 function drawPick(){const was=new Set([...$('pick').querySelectorAll('.cb:checked')].map(c=>c.dataset.m+'|'+c.dataset.k))
-const makeRow=s=>{const r=E('label','row'),c=E('input','cb'),needDesk=s.machine==='local'&&s.mux!=='Orca'&&!D;c.type='checkbox';c.dataset.m=s.machine;c.dataset.k=s.key;c.onchange=chk;if(needDesk){c.disabled=true;r.classList.add('dis')}
+const makeRow=s=>{const r=E('label','row'),c=E('input','cb'),needDesk=s.machine==='local'&&s.mux!=='Orca'&&!D,needWeb=!!s.needWeb;c.type='checkbox';c.dataset.m=s.machine;c.dataset.k=s.key;c.onchange=chk;if(needDesk||needWeb){c.disabled=true;r.classList.add('dis')}
 const here=inRoom(s);if(here){c.checked=true;c.disabled=true;r.classList.add('dis')}
-if(was.has(s.machine+'|'+s.key)&&!c.disabled)c.checked=true;r.append(c,dot(s.status),hicon(s.harness,s.name,s.machine,profileKeyOf(s)),E('span','n',PROF[s.machine]&&PROF[s.machine].name?`${PROF[s.machine].name} (${s.mux})`:s.name),E('small','',here?S.inRoom:needDesk?S.needDesk:STL(ST(s.status))));return r}
+if(was.has(s.machine+'|'+s.key)&&!c.disabled)c.checked=true;r.append(c,dot(s.status),hicon(s.harness,s.name,s.machine,profileKeyOf(s)),E('span','n',PROF[s.machine]&&PROF[s.machine].name?`${PROF[s.machine].name} (${s.mux})`:s.name),E('small','',here?S.inRoom:needDesk?S.needDesk:needWeb?(LANG==='ko'?'설정에서 연결 필요':'Connect in Settings'):STL(ST(s.status))));return r}
 const out=[];for(const m of P){const pc=E('div','pc'),h=E('h2');h.append(dot(m.error?'error':'idle'),m.label);pc.append(h);if(m.error){pc.append(E('div','ph',m.error||S.noconn));out.push(pc);continue}
 const g={};for(const s of m.sessions)(g[s.mux]=g[s.mux]||[]).push(s)
 for(const [mux,l] of Object.entries(g)){
@@ -655,7 +656,7 @@ for(const [mux,l] of Object.entries(g)){
   hd.type='button';hd.setAttribute('aria-expanded',String(PICK_OPEN.has(gk)))
   selB.hidden=true;meta.append(selB,cnt)
   const chev=document.createElementNS('http://www.w3.org/2000/svg','svg');chev.setAttribute('viewBox','0 0 24 24');chev.setAttribute('class','i mux-chev');chev.innerHTML='<path d="m6 9 6 6 6-6"/>'
-  const s0=l[0];hd.append(hicon(s0.harness,mux,s0.machine),E('span','mux-title',mux),meta,chev)
+  const s0=l[0];hd.append(hicon(s0.harness,mux,s0.machine,mux==='GrokBot'?'__brand__':null),E('span','mux-title',mux),meta,chev)
   hd.onclick=()=>{const open=dd.classList.toggle('open');hd.setAttribute('aria-expanded',String(open));if(open)PICK_OPEN.add(gk);else PICK_OPEN.delete(gk)}
   for(const s of l)list.append(makeRow(s))
   dd.append(hd,list);pc.append(dd)
@@ -713,7 +714,7 @@ function pkBox(){const isErr=PK.state==='error';const showQr=!isErr&&!!PK.qr;con
 function srow(k,name,sub,right){const r=E('div','srow');r.append(hicon(TICON[k]||k,name));const t=E('span','tx');t.append(E('b','',name));if(sub)t.append(E('small','',sub));r.append(t);if(right)r.append(right);return r}
 async function dotsWeb(){if(!WEB||!WEB.on)await webAct('on',{on:true});if(WEB&&WEB.on)await webAct('guest',{id:'dots'});const el=document.getElementById('websec');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
 async function openbotWeb(){if(!WEB||!WEB.on)await webAct('on',{on:true});if(WEB&&WEB.on)await webAct('guest',{id:'openbot'});await loadSet();const el=document.getElementById('websec');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
-async function grokWeb(){if(!WEB||!WEB.on)await webAct('on',{on:true});if(WEB&&WEB.on)await webAct('guest',{id:'grok'});await loadSet();const el=document.getElementById('websec');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
+async function grokWeb(){if(!WEB||!WEB.on)await webAct('on',{on:true});if(WEB&&WEB.on)await webAct('guest',{id:'grok'});await loadSet();loadPeers();const el=document.getElementById('websec');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
 async function openbotAct(path,body,{close=false}={}){SBUSY='openbot';SMSG=null;drawSet();try{const r=await api('setup/openbot'+(path?'/'+path:''),body);if(close){OBSTEP=0;OBDRAFT=null}SMSG={t:r.msg||'',k:'openbot'};const mine=SMSG;setTimeout(()=>{if(SMSG===mine){SMSG=null;drawSet()}},5000);await loadSet()}catch(x){SMSG={bad:1,t:x.message,k:'openbot'}}SBUSY=null;drawSet()}
 function cbtn(label,pri,fn,dis){const b=E('button','btn'+(pri?' pri':''),label);b.type='button';b.disabled=!!dis;b.onclick=fn;return b}
 function drawSet(){if(!SET){if(SMSG){const m=E('div','smsg bad',SMSG.t);$('set').replaceChildren(m)}return}const out=[],busy=k=>SBUSY===k?E('span','spin'):null
@@ -737,11 +738,11 @@ if(SMSG&&SMSG.k===k)ag.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))}
 {const ob=SET.openbot||{},wg=WEB&&WEB.guests&&WEB.guests.find(g=>g.id==='openbot'),webOn=!!(WEB&&WEB.on);let right,sub=null
 if(SBUSY==='openbot')right=busy('openbot')
 else if(OBSTEP)right=cbtn(S.cancel,0,()=>{OBSTEP=0;OBDRAFT=null;SMSG=null;drawSet()})
-else if(ob.localConnected){const w=E('span','on');w.append(E('span','dot '+(ob.localRunning?'ok':'busy')),S.obLocalOn,cbtn(ob.configured?S.obEditHook:S.obHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.disconnect,0,()=>act('disconnect',{name:'openbot'},'openbot')));right=w;sub=ob.url||null}
+else if(ob.localConnected){const w=E('span','on');w.append(E('span','dot '+(ob.localRunning?'ok':'busy')),S.obLocalOn,cbtn(ob.configured?S.obEditHook:S.obHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.disconnect,0,()=>act('disconnect',{name:'openbot'},'openbot')));right=w}
 else if(ob.localReady){const w=E('span','on');w.append(cbtn(S.obWebConnect,0,openbotWeb),cbtn(S.obHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.connect,1,()=>act('connect',{name:'openbot'},'openbot')));right=w;sub=S.obLocalSub}
-else if(wg&&ob.configured){const w=E('span','on');w.append(E('span','dot '+(webOn?'ok':'busy')),S.obConnected,cbtn(S.webHow,0,()=>openGuide('openbot')),cbtn(S.obEditHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.obTest,0,()=>openbotAct('test',{})));right=w;sub=ob.url||null}
+else if(wg&&ob.configured){const w=E('span','on');w.append(E('span','dot '+(webOn?'ok':'busy')),S.obConnected,cbtn(S.webHow,0,()=>openGuide('openbot')),cbtn(S.obEditHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.obTest,0,()=>openbotAct('test',{})));right=w}
 else if(wg){const w=E('span','on');w.append(E('span','dot busy'),S.obWebOnly,cbtn(S.obHook,1,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.webHow,0,()=>openGuide('openbot')));right=w}
-else if(ob.configured){const w=E('span','on');w.append(E('span','dot busy'),S.obHookOnly,cbtn(S.obEditHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.connect,1,openbotWeb));right=w;sub=ob.url||null}
+else if(ob.configured){const w=E('span','on');w.append(E('span','dot busy'),S.obHookOnly,cbtn(S.obEditHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.connect,1,openbotWeb));right=w}
 else{const w=E('span','on');w.append(cbtn(S.obHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.connect,1,openbotWeb));right=w;sub=ob.localWhy||S.obSub}
 ag.append(srow('openbot','OpenBot',sub,right))
 if(OBSTEP===1){const f=E('form','obform'),u=E('input','txt'),sc=E('input','txt'),et=E('input','txt'),acts=E('div','obacts')
@@ -778,16 +779,6 @@ else if(wg&&webOn){const w=E('span','on');w.append(E('span','dot ok'),S.connecte
 else if(wg){const w=E('span','on');w.append(E('span','dot busy'),LANG==='ko'?'웹 연결 필요':'Web access needed',cbtn(S.webHow,0,()=>openGuide('grok')),cbtn(S.connect,1,grokWeb));right=w}
 else{const w=E('span','on');if(webOn)w.append(cbtn(S.webHow,0,()=>openGuide('grok')));w.append(cbtn(S.connect,1,grokWeb));right=w}
 ag.append(srow('grok',nm,sub,right))
-if(Array.isArray(gr.agents)&&gr.agents.length){
-  const list=E('div','grok-roster')
-  for(const a of gr.agents){
-    const chip=E('span','grok-chip')
-    if(a.description)chip.title=a.description
-    chip.append(hicon('grok:'+a.id,a.name,null,'grok:'+a.id),E('span','',a.name))
-    list.append(chip)
-  }
-  ag.append(list)
-}
 if(SMSG&&SMSG.k==='grok')ag.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))}
 out.push(ag)
 const tl=E('div','sec');tl.append(E('h3','',S.tools));{const th=E('div','toolhint');th.textContent=S.toolsHint;tl.append(th)}

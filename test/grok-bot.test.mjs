@@ -111,6 +111,47 @@ test('서버 /api/setup 및 /api/rooms: GrokBot 상태와 프로필 아바타를
     assert.equal(roomsRes.profiles.grok.name, '안나')
     assert.match(roomsRes.profiles.grok.avatar, /^[0-9a-f]{24}\.png$/)
     assert.equal(roomsRes.profiles['grok:g-anna'].avatar, roomsRes.profiles.grok.avatar)
+
+    // 웹 연결 전: /api/peers?v=2에 GrokBot 그룹으로 보이되 needWeb: true로 표시
+    const peersBefore = await (await fetch(`http://127.0.0.1:${PORT}/api/peers?v=2`, { headers: { 'x-agenttalk': own } })).json()
+    const grokBefore = peersBefore.machines[0].sessions.filter((s) => s.mux === 'GrokBot')
+    assert.equal(grokBefore.length, 1)
+    assert.equal(grokBefore[0].name, '안나')
+    assert.equal(grokBefore[0].key, 'web:grok:g-anna')
+    assert.equal(grokBefore[0].needWeb, true)
+
+    // 웹 연결 + grok 손님 등록 후: needWeb 없이 선택 가능하며 '웹 연결'에는 중복되지 않음
+    fs.writeFileSync(path.join(H, 'web.json'), JSON.stringify({
+      on: true,
+      url: 'https://example.ts.net/',
+      guests: [
+        { id: 'grok', name: '안나', user: 'grok', salt: 'aa'.repeat(16), hash: 'bb'.repeat(32), sessions: [] },
+        { id: 'pickle', name: '피클 (웹)', user: 'aigit', salt: 'cc'.repeat(16), hash: 'dd'.repeat(32), sessions: [] },
+      ],
+    }))
+    const peersAfter = await (await fetch(`http://127.0.0.1:${PORT}/api/peers?v=2`, { headers: { 'x-agenttalk': own } })).json()
+    const grokAfter = peersAfter.machines[0].sessions.filter((s) => s.mux === 'GrokBot')
+    const webOnly = peersAfter.machines[0].sessions.filter((s) => s.mux === '웹 연결')
+    assert.equal(grokAfter.length, 1)
+    assert.equal(grokAfter[0].needWeb, undefined)
+    assert.equal(grokAfter[0].status, 'idle')
+    assert.equal(webOnly.some((s) => s.harness === 'grok'), false)
+
+    // 새 대화 생성: GrokBot 에이전트를 골라 방을 열 수 있고, 방 목록 hs에 grok:<agentId>가 포함된다
+    const created = await (await fetch(`http://127.0.0.1:${PORT}/api/rooms`, {
+      method: 'POST',
+      headers: { 'x-agenttalk': own, 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'chat', who: [{ machine: 'web', key: 'web:grok:g-anna' }] }),
+    })).json()
+    assert.equal(created.people.length, 1)
+    assert.equal(created.people[0].name, '안나')
+    assert.equal(created.people[0].harness, 'grok')
+    assert.equal(created.people[0].sessionId, 'g-anna')
+    assert.equal(created.people[0].mux, '웹 연결')
+
+    const roomsAfter = await (await fetch(`http://127.0.0.1:${PORT}/api/rooms`, { headers: { 'x-agenttalk': own } })).json()
+    const createdSummary = roomsAfter.rooms.find((r) => r.id === created.id)
+    assert.deepEqual(createdSummary.hs, ['grok:g-anna'])
   } finally {
     srv.kill('SIGTERM')
     await new Promise((r) => setTimeout(r, 250))

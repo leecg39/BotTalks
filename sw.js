@@ -1,8 +1,8 @@
 // Cache the app shell. API requests always go to the server, including background note uploads.
 importScripts('/assets/selfchatoutbox.js', '/assets/selfchatmedia.js')
 
-const C = 'bottalks-v4'
-const shell = ['/', '/assets/bottalks.css', '/assets/bottalkslogo.svg', '/assets/selfchatoutbox.js', '/assets/selfchatpush.js', '/assets/selfchatmedia.js', '/assets/selfchatcomposer.js', '/assets/selfchatpreview.js', '/assets/selfchat.js', '/assets/bottalksiconsmall.png?v=3', '/assets/roomscheduler.js', '/assets/chatscroll.js', '/assets/agentation.js']
+const C = 'bottalks-v13'
+const shell = ['/', '/assets/bottalks.css?v=9', '/assets/bottalkslogo.svg', '/assets/selfchatoutbox.js', '/assets/selfchatpush.js', '/assets/selfchatmedia.js', '/assets/selfchatcomposer.js', '/assets/selfchatpreview.js', '/assets/selfchat.js', '/assets/bottalksiconsmall.png?v=4', '/assets/roomscheduler.js', '/assets/chatscroll.js', '/assets/agentation.js']
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(C).then(cache => cache.addAll(shell)).then(() => self.skipWaiting()))
 })
@@ -19,8 +19,9 @@ self.addEventListener('fetch', event => {
     const cache = await caches.open(C)
     const cached = await cache.match(key)
     try {
-      const response = await fetch(event.request, {
+      const response = await fetch(event.request.url, {
         cache: 'no-cache',
+        credentials: 'same-origin',
         signal: cached ? AbortSignal.timeout(key === '/' ? 8000 : 4000) : undefined,
       })
       if (!response.ok) return cached || response
@@ -71,7 +72,7 @@ self.addEventListener('push', event => {
       await self.registration.sync?.register(selfChatOutbox.syncTag).catch(() => {})
     }
     await self.registration.showNotification(ko ? '봇톡스' : 'BotTalks', {
-      body, icon: '/assets/bottalksiconsmall.png?v=3', tag: 'bottalks-note-sync', silent: true,
+      body, icon: '/assets/bottalksiconsmall.png?v=4', tag: 'bottalks-note-sync', silent: true,
     })
   })())
 })
