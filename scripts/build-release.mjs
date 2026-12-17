@@ -22,7 +22,7 @@ const files = [
   'aigit', 'aigit.cmd', 'agenttalk', 'aigit.mjs', 'bottalks.mjs', 'bottalks.cmd', 'app.mjs',
   'aside-bridge.mjs', 'dots-bridge.mjs', 'guestmcp.mjs', 'mcp.mjs', 'muse-bridge.mjs',
   'office-sync.mjs', 'openbot-bridge.mjs', 'openbot-webhook.mjs', 'orca-relay.mjs', 'peers.mjs', 'peers.py', 'pickle-bridge.mjs',
-  'pickle-passkey.mjs', 'room.mjs', 'room-scheduler.mjs', 'server.mjs', 'mobile-presence.mjs', 'self-chat.mjs', 'self-chat-link.mjs',
+  'pickle-passkey.mjs', 'remote-agents.mjs', 'room.mjs', 'room-scheduler.mjs', 'server.mjs', 'mobile-presence.mjs', 'self-chat.mjs', 'self-chat-link.mjs',
   'self-chat-push.mjs', 'settings.mjs', 'setup.mjs', 'star.mjs', 'sw.js', 'tailscale.mjs',
   'tool-bridge.mjs', 'update.mjs', 'webguest.mjs', 'ui.html', 'ui-chat.html',
   'remote/agenttalk', 'skills/aigit/SKILL.md',

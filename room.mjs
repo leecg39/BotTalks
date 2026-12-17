@@ -155,20 +155,21 @@ export const HOPS = 6
 export const isChat = (r) => r.kind === 'chat'
 export function newChat({ who }) {
   const r = { id: rid(4), kind: 'chat', topic: who.map((w) => w.name.split(' - ')[0]).join(', '), goal: '', status: 'talking', createdAt: Date.now(), round: 0, turn: null, turnAt: 0, queue: [], hops: 0, had: [], tried: [], calls: [], messages: [],
-    people: who.map((w) => ({ id: rid(3), token: rid(16), name: w.name, sessionId: w.sessionId, machine: w.machine, bridge: w.bridge || null, orca: w.orca || null, harness: w.harness || null, mux: w.mux || null, state: w.orca || w.machine === 'tool' ? 'joined' : 'invited', seen: 0, given: 0, strikes: 0, error: null })) }
+    people: who.map((w) => ({ id: rid(3), token: rid(16), name: w.name, sessionId: w.sessionId, machine: w.machine, bridge: w.bridge || null, orca: w.orca || null, remote: w.remote || null, harness: w.harness || null, mux: w.mux || null, state: w.orca || w.remote || w.machine === 'tool' ? 'joined' : 'invited', seen: 0, given: 0, strikes: 0, error: null })) }
   return r
 }
 const live = (p) => p && ['joined', 'invited'].includes(p.state)
 // 플러그인 참가자(machine 'tool', 12-01): Claude Code·Codex·agy 등에서 에이지트 MCP로 들어온 에이전트. 차례를 받지 않고(기다리게 하지 않음) 아무 때나 말한다
 const turnable = (r) => (id) => { const p = person(r, id); return p && p.machine !== 'tool' }
+const sameRemote = (a, b) => !!(a && b && a.kind === b.kind && (a.agentId || a.tool) === (b.agentId || b.tool))
 // 이미 연 대화에 참가자 더하기. 나갔던 사람이면 그 자리를 되살린다.
 // 새로 온 사람은 첫 차례에 최근 글 20개까지만 받는다(방 처음부터 쏟지 않음)
 export function chatAdd(r, w, ok) {   // ok: 되살릴 수 있는 기존 참가자 거르개(검수 중간: 웹 손님/플러그인이 서로의 자리를 되살리지 못하게)
-  let p = r.people.find((x) => (!ok || ok(x)) && ((w.orca && x.orca === w.orca) || (x.machine === w.machine && x.name === w.name)))
+  let p = r.people.find((x) => (!ok || ok(x)) && ((w.orca && x.orca === w.orca) || (w.remote && x.machine === w.machine && sameRemote(x.remote, w.remote)) || (x.machine === w.machine && x.name === w.name)))
   if (p && live(p)) return null
   const back = !!p
-  if (!p) { p = { id: rid(3), token: rid(16), name: w.name, sessionId: w.sessionId, machine: w.machine, bridge: w.bridge || null, orca: w.orca || null, harness: w.harness || null, mux: w.mux || null, seen: Math.max(0, r.messages.length - 20), given: 0, strikes: 0 }; r.people.push(p) }
-  Object.assign(p, { state: w.orca || w.machine === 'tool' ? 'joined' : 'invited', error: null, handed: false, leased: 0, parked: false, appId: w.appId ?? p.appId })
+  if (!p) { p = { id: rid(3), token: rid(16), name: w.name, sessionId: w.sessionId, machine: w.machine, bridge: w.bridge || null, orca: w.orca || null, remote: w.remote || null, harness: w.harness || null, mux: w.mux || null, seen: Math.max(0, r.messages.length - 20), given: 0, strikes: 0 }; r.people.push(p) }
+  Object.assign(p, { state: w.orca || w.remote || w.machine === 'tool' ? 'joined' : 'invited', remote: w.remote ?? p.remote ?? null, error: null, handed: false, leased: 0, parked: false, appId: w.appId ?? p.appId })
   if (back) p.seen = Math.max(p.seen || 0, r.messages.length - 20)
   if (r.status === 'done') { r.status = 'talking'; r.endedAt = null }
   post(r, '안내', `${p.name} ${back ? '다시 들어옴' : '추가함'}`, 'note')

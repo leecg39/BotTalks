@@ -39,3 +39,17 @@
      - `node bottalks.mjs configure-openbot test`
      - `node bottalks.mjs configure-openbot remove`
 4. OpenBot과 BotTalks가 같은 기기에서 실행된다면, 웹 연결 없이 `mcp.mjs`를 `AIGIT_CLIENT=openbot` 환경 변수와 함께 로컬 stdio MCP 서버로 등록해 참여할 수도 있습니다.
+
+## Tailscale 「다른 PC」 원격 서버 에이전트 연결
+
+같은 Tailscale tailnet에 묶인 다른 PC나 리눅스 서버에 SSH 키로 접속할 수 있으면, **설정 → Tailscale → 다른 PC**에서 바로 연결해 그 서버에서 동작 중인 에이전트를 대화방에 초대할 수 있습니다.
+
+- **자동 탐색되는 원격 에이전트**:
+  - **OpenBot**: 원격 서버에서 Local scripts가 켜져 있는 OpenBot 에이전트(`~/.config/OpenBot/automation`, `~/Library/Application Support/OpenBot/automation`, `/var/lib/openbot/.config/OpenBot/automation` 등)를 자동으로 찾습니다. 인증 토큰은 원격 서버 내부 메모리에서만 읽히며 외부로 출력되지 않습니다.
+  - **헤드리스 CLI 도구**: 원격 서버에 설치된 `Claude Code`(`claude`), `Codex`(`codex`), `Gemini CLI`(`gemini`)를 자동으로 찾아 **도구** 항목에 표시합니다.
+  - **Claude 세션**: 기존처럼 원격 제어가 켜진 Claude 세션도 함께 표시됩니다.
+- **초대 및 대화**: 원격 OpenBot 에이전트와 원격 CLI 도구는 데스크톱 앱 초대(desk)나 SSH 역방향 통로 없이 바로 대화방에 초대해 `@이름` 지목과 대화를 주고받을 수 있습니다.
+- **연결 해제**: 더 이상 쓰지 않거나 오프라인인 PC는 **설정 → Tailscale → 다른 PC**에서 **빼기**를 눌러 목록에서 제거할 수 있습니다.
+- **권한 오류 해결 (`--operator`)**: `tailscale serve`(휴대폰 열기) 또는 `tailscale funnel`(웹 연결)을 켤 때 `Access denied` / `serve config denied` 권한 오류가 나오면, 해당 기기에서 관리자 권한으로 한 번만 실행해 주세요.
+  - macOS / Linux: `sudo tailscale set --operator=<사용자이름>`
+  - Windows (관리자 PowerShell): `tailscale set --operator=<사용자이름>`

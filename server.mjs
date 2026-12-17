@@ -18,6 +18,7 @@ import { startOfficeSync } from './office-sync.mjs'
 import { settings, PORT, HOME, BOTTALKS_DISTRIBUTION } from './settings.mjs'
 import { localPeers } from './peers.mjs'
 import { orcaSend } from './orca-relay.mjs'
+import { classifySshError, normalizeRemotePeers, createRemoteAgentRunner } from './remote-agents.mjs'
 import { version as appVersion } from './app.mjs'
 import { startWebGuest, webStore, WEB_MUX, PRESETS, guestOf } from './webguest.mjs'
 import { openBotStore, testOpenBotWebhook, validateConfigInput } from './openbot-webhook.mjs'
@@ -89,8 +90,16 @@ function run(cmd, args, input, ms) {
 const SSH = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8']
 for (const m of CFG.machines) if (m.ssh) run('ssh', [...SSH, m.ssh, 'scutil --get ComputerName'], '', 15000).then((x) => { if (x.code === 0 && x.out.trim()) m.label = x.out.trim() })   // 원격 맥도 PC 이름으로
 async function peersOf(m) { // 다른 컴퓨터의 쉬는 세션은 원격 제어로 닿지 않아 뺀다
-  const r = m.ssh ? await run('ssh', [...SSH, m.ssh, 'python3 -'], fs.readFileSync(path.join(DIR, 'peers.py'), 'utf8'), 20000) : process.env.AGENTTALK_LOCAL_PEERS === 'python' ? await run('python3', ['-'], fs.readFileSync(path.join(DIR, 'peers.py'), 'utf8'), 10000) : { out: JSON.stringify(localPeers()) }   // 이 PC는 Node로(파이썬 없이). 시험은 가짜 python3로
-  try { const l = JSON.parse(r.out); return { id: m.id, label: m.label, error: null, sessions: (m.ssh ? l.filter((x) => x.status !== 'resting') : l).map((x) => ({ ...x, key: x.appId || x.sessionId, mux: x.appId ? 'Claude 앱' : '터미널', harness: 'claude', machine: m.id })) } } catch { return { id: m.id, label: m.label, error: '연결 안 됨', sessions: [] } }
+  const r = m.ssh ? await run('ssh', [...SSH, m.ssh, 'python3 - --remote'], fs.readFileSync(path.join(DIR, 'peers.py'), 'utf8'), 20000) : process.env.AGENTTALK_LOCAL_PEERS === 'python' ? await run('python3', ['-'], fs.readFileSync(path.join(DIR, 'peers.py'), 'utf8'), 10000) : { code: 0, out: JSON.stringify(localPeers()), err: '' }   // 이 PC는 Node로(파이썬 없이). 시험은 가짜 python3로
+  if (m.ssh && r.code !== 0 && !String(r.out || '').trim()) return { id: m.id, label: m.label, error: classifySshError(r.err, r.code), sessions: [] }
+  try {
+    const l = JSON.parse(String(r.out || '').trim())
+    if (!Array.isArray(l)) throw new Error('invalid')
+    if (m.ssh) return { id: m.id, label: m.label, error: null, sessions: normalizeRemotePeers(m.id, l) }
+    return { id: m.id, label: m.label, error: null, sessions: l.map((x) => ({ ...x, key: x.appId || x.sessionId, mux: x.appId ? 'Claude 앱' : '터미널', harness: 'claude', machine: m.id })) }
+  } catch {
+    return { id: m.id, label: m.label, error: m.ssh ? classifySshError(r.err, r.code) : '연결 안 됨', sessions: [] }
+  }
 }
 // 오르카 세션(2026-12-01): 오르카가 띄운 Claude·Antigravity·Codex·Kimi 에이전트. 초대·차례는 서버가 오르카 메시지로 직접 보낸다
 const ORCA = 'orca'
@@ -158,13 +167,13 @@ ${r.goal ? `목표: ${r.goal}\n` : ''}참가자: ${r.people.map((x) => x.name + 
 }
 // 초대는 소집 담당 세션이 자기 SendMessage로 보낸다. 따로 띄운 심부름 세션(auto)의 글은 권한 모드가 달라 앱이 보류한다(11-25 실측).
 async function prepare(r) {
-  await Promise.all(machines.filter((m) => m.ssh && r.people.some((p) => p.machine === m.id)).map(async (m) => {
-    try { await link(m) } catch (e) { for (const p of r.people) if (p.machine === m.id && p.state === 'invited' && !p.handed) R.absent(r, p, e.message) }
+  await Promise.all(machines.filter((m) => m.ssh && r.people.some((p) => p.machine === m.id && !p.remote)).map(async (m) => {
+    try { await link(m) } catch (e) { for (const p of r.people) if (p.machine === m.id && !p.remote && p.state === 'invited' && !p.handed) R.absent(r, p, e.message) }
   }))
   r.ready = true; save(r); bump(r); deskCheck()
 }
 function hand(r, max = 10) { // 받았다는 확인(ack)이 올 때까지 30초 빌려준다. 확인이 없으면 다시 건넨다
-  const now = Date.now(), l = r.people.filter((p) => !PROGRAMS.has(p.machine) && p.machine !== ORCA && p.machine !== 'tool' && p.state === 'invited' && !p.handed && now - (p.leased || 0) > 30000).slice(0, max)
+  const now = Date.now(), l = r.people.filter((p) => !PROGRAMS.has(p.machine) && p.machine !== ORCA && p.machine !== 'tool' && !p.remote && p.state === 'invited' && !p.handed && now - (p.leased || 0) > 30000).slice(0, max)
   for (const p of l) p.leased = now
   if (l.length) save(r)
   return l.map((p) => ({ room: r.id, pid: p.id, to: p.bridge ? 'bridge:' + p.bridge : p.appId || p.name, via: p.bridge ? 'bridge' : p.appId ? 'app' : 'name', name: p.name, message: inviteText(r, p) }))
@@ -296,19 +305,30 @@ setTimeout(autoUpdate, 60e3).unref?.(); setInterval(autoUpdate, 6 * 3600e3).unre
 let WG = null   // 웹 손님(화면·MCP). 방이 바뀌면 MCP 이벤트·기다림에 알린다(12-03)
 function bump(r) { for (const w of [...waiters]) if (w.r === r) w.check(); try { WG?.notify(r) } catch (e) { console.error('웹 손님 알림', e.message) } }
 const view = (r) => ({ ...r, schedules: undefined, messages: r.messages.map((m) => (m.kind === 'card' && liveUrls.has(m.card.id) ? { ...m, card: { ...m.card, live: liveUrls.get(m.card.id) } } : m)), people: r.people.map(({ token, ...p }) => p), turnName: r.people.find((p) => p.id === r.turn)?.name || null, typing: [...new Set([...Object.keys(r.active || (r.turn ? { [r.turn]: 1 } : {})), ...(WG?.busy?.(r) || [])])], modName: r.people.find((p) => p.id === r.mod)?.name || null, scribe: undefined })
+const remoteRunner = createRemoteAgentRunner({
+  machines,
+  R,
+  save,
+  bump,
+  pushOrca,
+  ownerName: () => settings().owner || '방 주인',
+  sshArgs: SSH,
+  log: (...a) => console.log(new Date().toISOString(), ...a),
+})
+const pushAll = (r) => { pushOrca(r); remoteRunner.pushRemote(r) }
 function runScheduledRooms() {
   for (const room of rooms.values()) {
     try {
       if (!dispatchRoomSchedules(room, commitScheduledRoom)) continue
       bump(room)
-      pushOrca(room)
+      pushAll(room)
     } catch (error) { console.error('예약 업무를 전달하지 못함', room.id, error.message) }
   }
 }
 setInterval(() => { try {
-  for (const r of rooms.values()) if (r.status !== 'done' && (R.isChat(r) ? R.chatTick(r) : R.tick(r))) { save(r); bump(r); pushOrca(r) }
+  for (const r of rooms.values()) if (r.status !== 'done' && (R.isChat(r) ? R.chatTick(r) : R.tick(r))) { save(r); bump(r); pushAll(r) }
   for (const m of machines) if (m.ssh) {
-    const need = [...rooms.values()].some((r) => (r.status !== 'done' || Date.now() - r.endedAt < 120000) && r.people.some((p) => p.machine === m.id && ['invited', 'joined', 'absent'].includes(p.state)))
+    const need = [...rooms.values()].some((r) => (r.status !== 'done' || Date.now() - r.endedAt < 120000) && r.people.some((p) => p.machine === m.id && !p.remote && ['invited', 'joined', 'absent'].includes(p.state)))
     if (need) tunnel(m); else { const c = tunnels.get(m.id); if (c) { tunnels.delete(m.id); savePids(); c.kill() } }
   }
   deskCheck()
@@ -459,7 +479,20 @@ http.createServer(async (q, s) => {
           if (q.method === 'GET' && !seg[3]) return send(await T.status())
           if (q.method === 'POST' && seg[3] === 'serve') { if (body.on) { const url = await T.serveOn(); return send({ ok: true, url }) } await T.serveOff(); return send({ ok: true }) }
           if (q.method === 'GET' && seg[3] === 'qr') { const sv = T.served(); if (!sv) throw bad('휴대폰 열기가 꺼져 있습니다'); const link = `${sv.url}?k=${OWNER}`; return send({ url: sv.url, link, svg: T.qrSvg(link) }) }   // ?k=: 일부 QR 앱이 # 뒤를 버린다(12-02 실제 휴대폰). 화면이 열자마자 주소창에서 지운다
-          if (q.method === 'POST' && seg[3] === 'add') { const m = await T.addPeer(String(body.dns || ''), String(body.label || '')); if (m && !machines.some((x) => x.id === m.id)) { machines.push(m); peerCache.at = 0 } return send({ ok: true, machine: m }) }
+          if (q.method === 'POST' && seg[3] === 'add') { const m = await T.addPeer(String(body.dns || ''), String(body.label || '')); if (m && !machines.some((x) => x.id === m.id)) { machines.push(m); peerCache.at = 0; peerCache.list = null } return send({ ok: true, machine: m }) }
+          if (q.method === 'POST' && seg[3] === 'remove') {
+            const dns = String(body.dns || '').trim(), id = String(body.id || '').trim()
+            T.removePeer(dns, id)
+            const targetHost = dns.replace(/^[^@]+@/, '')
+            for (let i = machines.length - 1; i >= 0; i--) {
+              const m = machines[i]
+              if (!m.ssh) continue
+              if ((dns && (m.ssh === dns || m.ssh === targetHost || m.ssh.replace(/^[^@]+@/, '') === targetHost)) || (id && m.id === id)) machines.splice(i, 1)
+            }
+            peerCache.at = 0
+            peerCache.list = null
+            return send({ ok: true })
+          }
         }
         if (q.method === 'POST' && seg[2] === 'autostart') return send({ ok: true, msg: await S.setup({ inServer: true }) })
         if (q.method === 'POST' && seg[2] === 'connect') return send({ ok: true, msg: await S.connect(name, { inServer: true }) })
@@ -573,8 +606,8 @@ http.createServer(async (q, s) => {
           const name = toolName(w.name, picked, { plugin: true })
           if (!picked.some((y) => y.key === 'tool:' + name)) picked.push({ key: 'tool:' + name, name, machine: 'tool', sessionId: null, appId: null, bridge: null, orca: null, harness: PLUG_HARNESS(w.harness), mux: '플러그인' }); continue }
           const x = all.find((y) => y.machine === w.machine && y.key === w.key); if (!x) throw bad('보관했거나 없는 세션입니다')
-          if (x.machine !== 'local' && x.machine !== ORCA && !PROGRAMS.has(x.machine) && !x.bridgeSessionId) throw bad(`${x.name}: 원격 제어가 꺼져 있어 초대가 닿지 않습니다`)
-          if (!picked.some((y) => y.machine === x.machine && y.key === x.key)) picked.push({ key: x.key, name: x.name, machine: x.machine, sessionId: x.sessionId || null, appId: x.machine === 'local' ? x.appId || null : null, bridge: x.machine === 'local' ? null : x.bridgeSessionId || null, orca: x.orca || null, harness: x.harness, mux: x.mux })
+          if (x.machine !== 'local' && x.machine !== ORCA && !PROGRAMS.has(x.machine) && !x.remote && !x.bridgeSessionId) throw bad(`${x.name}: 원격 제어가 꺼져 있어 초대가 닿지 않습니다`)
+          if (!picked.some((y) => y.machine === x.machine && y.key === x.key)) picked.push({ key: x.key, name: x.name, machine: x.machine, sessionId: x.sessionId || null, appId: x.machine === 'local' ? x.appId || null : null, bridge: x.machine === 'local' ? null : x.bridgeSessionId || null, orca: x.orca || null, remote: x.remote || null, harness: x.harness, mux: x.mux })
         }
         for (const x of picked) if (x.machine === 'tool') toolName(x.name, picked, { plugin: x.mux !== WEB_MUX })   // 뒤에 온 크루·웹 손님 이름과도 겹치지 않게
         if (isPlugin && picked.some((x) => x.machine === ASIDE)) throw bad('어사이드는 브라우저를 직접 움직여서 방 주인 화면에서만 초대할 수 있습니다', 403)   // 검수 높음 2
@@ -636,8 +669,8 @@ http.createServer(async (q, s) => {
         if (w.machine === WEB) { if (!isOwner) throw bad('웹 연결 참가자는 방 주인 화면에서만 초대할 수 있습니다', 403); const g = webGuest(w.key); const back = r.people.find((x) => guestOf(x) === g.id); const clash = r.people.find((x) => x.state !== 'left' && guestOf(x) !== g.id && (x.name === (back?.name || g.name) || sh(x.name) === sh(g.name))); if (clash) throw bad(`방에 같은 이름의 다른 참가자가 있어 손님을 넣지 못합니다: ${g.name}`); const p = R.chatAdd(r, { key: 'tool:' + (back?.name || g.name), name: back?.name || g.name, machine: 'tool', harness: g.id, mux: WEB_MUX }, (x) => guestOf(x) === g.id); if (p) added.push(p); continue }
         if (w.machine === 'tool') { const name = toolName(w.name, r.people, { plugin: true }); const p = R.chatAdd(r, { key: 'tool:' + name, name, machine: 'tool', harness: PLUG_HARNESS(w.harness), mux: '플러그인' }, (x) => x.mux !== WEB_MUX); if (p) added.push(p); continue }
         const x = all.find((y) => y.machine === w.machine && y.key === w.key); if (!x) throw bad('보관했거나 없는 세션입니다')
-        if (x.machine !== 'local' && x.machine !== ORCA && !PROGRAMS.has(x.machine) && !x.bridgeSessionId) throw bad(`${x.name}: 원격 제어가 꺼져 있어 초대가 닿지 않습니다`)
-        const p = R.chatAdd(r, { key: x.key, name: x.name, machine: x.machine, sessionId: x.sessionId || null, appId: x.machine === 'local' ? x.appId || null : null, bridge: x.machine === 'local' ? null : x.bridgeSessionId || null, orca: x.orca || null, harness: x.harness, mux: x.mux })
+        if (x.machine !== 'local' && x.machine !== ORCA && !PROGRAMS.has(x.machine) && !x.remote && !x.bridgeSessionId) throw bad(`${x.name}: 원격 제어가 꺼져 있어 초대가 닿지 않습니다`)
+        const p = R.chatAdd(r, { key: x.key, name: x.name, machine: x.machine, sessionId: x.sessionId || null, appId: x.machine === 'local' ? x.appId || null : null, bridge: x.machine === 'local' ? null : x.bridgeSessionId || null, orca: x.orca || null, remote: x.remote || null, harness: x.harness, mux: x.mux })
         if (p) added.push(p)
       }
       save(r); bump(r)
@@ -645,7 +678,7 @@ http.createServer(async (q, s) => {
       return send({ ok: true, added: added.length, self: selfCodes(added.filter((p) => p.machine === 'tool'), r) }) }   // 방금 더한 참가자 코드만(높음 2)
     if (q.method === 'POST' && isOwner && act === 'kick') { // 참가자 내보내기. 나간 참가자는 다음 wait에서 done을 받아 하던 일로 돌아간다
       if (!R.isChat(r)) throw bad('대화방에서만 내보낼 수 있습니다'); const x = r.people.find((y) => y.id === body.pid); if (!x) throw bad('없는 참가자', 404)
-      R.chatLeave(r, x, '내보냄'); save(r); bump(r); pushOrca(r); return send({ ok: true }) }
+      R.chatLeave(r, x, '내보냄'); save(r); bump(r); pushAll(r); return send({ ok: true }) }
     if (q.method === 'POST' && isOwner && act === 'pin') { r.pin = !!body.on; save(r); return send({ ok: true }) }
     if (q.method === 'POST' && isOwner && act === 'archive') { r.archived = !!body.on; save(r); return send({ ok: true }) }
     if (q.method === 'POST' && isOwner && act === 'delete') { // 화면에서 한 번 더 묻고 부른다. 진행 중이면 먼저 끝내 참가자를 돌려보낸다
@@ -662,7 +695,7 @@ http.createServer(async (q, s) => {
           const author = r.people.find((x) => x.id === m.by)
           let k = body.press.i; for (const s of m.src || []) { if (k < (s.n || 0)) { ctx = author?.machine === MUSE ? { kind: 'act', id: s.id, label: text } : { kind: 'button', id: s.id, button_index: k }; break } k -= s.n || 0 }   // 뮤즈 단추는 뮤즈 다리가 muse.ai 화면에서 같은 단추를 누른다
         }
-        R.chatTell(r, text, ctx); pushOrca(r) } else R.tell(r, body.text || '') }
+        R.chatTell(r, text, ctx); pushAll(r) } else R.tell(r, body.text || '') }
       else if (act === 'begin') R.begin(r)
       else if (act === 'reinvite') { const x = r.people.find((y) => y.id === body.pid); if (!x) throw bad('없는 참가자', 404); R.reinvite(r, x); r.ready = false; prepare(r) }
       else if (act === 'close') R.close(r); else R.finish(r, '주최자가 회의를 끝냈습니다.'); save(r); bump(r); return send({ ok: true }) }
@@ -677,7 +710,7 @@ http.createServer(async (q, s) => {
       save(r); bump(r); return send({ ok: true })
     }
     if (!p) throw bad('권한 없음', 403)
-    if (q.method === 'POST' && p && p.machine === 'tool' && act === 'post') { R.chatPost(r, p, body.text || ''); save(r); bump(r); pushOrca(r); return send({ ok: true, n: r.messages.length }) } // 플러그인 참가자: 차례 없이 말함
+    if (q.method === 'POST' && p && p.machine === 'tool' && act === 'post') { R.chatPost(r, p, body.text || ''); save(r); bump(r); pushAll(r); return send({ ok: true, n: r.messages.length }) } // 플러그인 참가자: 차례 없이 말함
     if (q.method === 'POST' && PROGRAMS.has(p.machine) && act === 'card') { upsertCard(r, body); save(r); bump(r); return send({ ok: true }) } // 차례와 상관없이 올림
     if (q.method === 'POST' && PROGRAMS.has(p.machine) && act === 'aside') { if (r.status === 'done') throw bad('끝난 회의입니다'); if (p.state === 'left') throw bad('방에서 나간 참가자입니다', 403); R.post(r, p.name, body.text || '', 'talk', p.id); keepSrc(r, body.src); save(r); bump(r); return send({ ok: true }) }
     if (q.method === 'POST' && PROGRAMS.has(p.machine) && act === 'choose') {   // 휴대폰 앱에서 단추를 누름: 그 말을 가진 가장 최근 글의 단추를 눌린 것으로
@@ -685,12 +718,12 @@ http.createServer(async (q, s) => {
       if (!m) return send({ ok: false }); m.chosen = promptsOf(m.text).indexOf(want); save(r); bump(r); return send({ ok: true, n: m.n }) } // 카드에 답한 뒤 피클이 한 말
     if (q.method === 'POST' && ['say', 'pass', 'leave', 'reach'].includes(act)) {
       if (body.req && body.req === p.lastReq) return send({ ok: true }) // 응답이 사라져 다시 온 같은 요청
-      if (R.isChat(r)) { if (act === 'reach') throw bad('대화방에는 진행자가 없습니다'); act === 'say' ? R.chatSay(r, p, body.text || '') : act === 'pass' ? R.chatPass(r, p) : R.chatLeave(r, p); if (act === 'say' && PROGRAMS.has(p.machine)) keepSrc(r, body.src); pushOrca(r) }
+      if (R.isChat(r)) { if (act === 'reach') throw bad('대화방에는 진행자가 없습니다'); act === 'say' ? R.chatSay(r, p, body.text || '') : act === 'pass' ? R.chatPass(r, p) : R.chatLeave(r, p); if (act === 'say' && PROGRAMS.has(p.machine)) keepSrc(r, body.src); pushAll(r) }
       else if (act === 'say') R.say(r, p, body.text || ''); else R[act](r, p)
       p.lastReq = body.req; save(r); bump(r); return send({ ok: true })
     }
     if (q.method === 'GET' && act === 'wait') {
-      p.waitAt = Date.now(); R.isChat(r) ? R.chatJoin(r, p) : R.join(r, p); save(r); bump(r); pushOrca(r)
+      p.waitAt = Date.now(); R.isChat(r) ? R.chatJoin(r, p) : R.join(r, p); save(r); bump(r); pushAll(r)
       let done = false
       const w = { r, p, check() { if (done) return; const x = R.isChat(r) ? R.chatWaitFor(r, p) : R.waitFor(r, p); if (x.state !== 'wait') end(x) } }
       const end = (x) => { done = true; waiters.delete(w); clearTimeout(t); save(r); send(x) }
@@ -699,9 +732,9 @@ http.createServer(async (q, s) => {
     }
     throw bad('없는 동작', 404)
   } catch (e) { send({ error: e.message, ...(e.code && typeof e.code === 'string' && /^[a-z_]+$/.test(e.code) ? { code: e.code } : {}) }, e.c || 400) }   // code: 화면이 고른 언어로 바꿔 보여 줄 오류(12-02)
-}).on('error', (e) => { console.error(e.message); process.exit(e.code === 'EADDRINUSE' ? 0 : 1) }).listen(PORT, '127.0.0.1', () => { if (readTok() !== OWNER) { fs.writeFileSync(TF + '.tmp', OWNER, { mode: 0o600 }); fs.renameSync(TF + '.tmp', TF) } for (const r of rooms.values()) if (r.status !== 'done') prepare(r); console.log(new Date().toISOString(), '에이전트톡', PORT); refreshPeers(); WG = startWebGuest({ PORT, HOME, rooms, R, save, bump, pushOrca, owner: () => settings().owner || '방 주인', guestProfile, hasProfile: (gid) => !!profiles()['web:' + gid] })
+}).on('error', (e) => { console.error(e.message); process.exit(e.code === 'EADDRINUSE' ? 0 : 1) }).listen(PORT, '127.0.0.1', () => { if (readTok() !== OWNER) { fs.writeFileSync(TF + '.tmp', OWNER, { mode: 0o600 }); fs.renameSync(TF + '.tmp', TF) } for (const r of rooms.values()) if (r.status !== 'done') prepare(r); console.log(new Date().toISOString(), '에이전트톡', PORT); refreshPeers(); WG = startWebGuest({ PORT, HOME, rooms, R, save, bump, pushOrca: pushAll, owner: () => settings().owner || '방 주인', guestProfile, hasProfile: (gid) => !!profiles()['web:' + gid] })
   selfChatPush.start()
   setInterval(runScheduledRooms, 2000).unref()
   if (CFG.office?.enabled !== false && !process.env.AGENTTALK_NO_OFFICE) office = startOfficeSync({ cfg: CFG.office || {}, rooms: () => [...rooms.values()].sort((a, b) => b.createdAt - a.createdAt), peers: () => Promise.all(machines.map(peersOf)), desk: () => desks.size > 0 || Date.now() - deskSeen < 35000,
     exec: async (p, body) => { const x = await fetch(`http://127.0.0.1:${PORT}${p}`, { method: 'POST', headers: { 'x-agenttalk': OWNER, 'content-type': 'application/json' }, body: JSON.stringify(body) }); const j = await x.json().catch(() => ({})); if (!x.ok) throw new Error(j.error || `HTTP ${x.status}`); return j } }) })
-for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => { cancelPasskeyLogin(); office?.stop(); for (const c of tunnels.values()) c.kill(); process.exit(0) })
+for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => { cancelPasskeyLogin(); remoteRunner.stop(); office?.stop(); for (const c of tunnels.values()) c.kill(); process.exit(0) })

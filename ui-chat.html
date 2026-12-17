@@ -546,7 +546,7 @@ for (const m of r.messages) {
 }
 const ty=(r.typing||(r.turn?[r.turn]:[])).map(id=>by[id]).filter(Boolean);if(ty.length){const t=E('div','typing'),ds=E('span','dots'),st=E('span','tstack');ds.append(E('i'),E('i'),E('i'));st.append(...ty.slice(0,3).map(p=>hicon(p.harness||(['pickle','muse','aside','dots','openbot'].includes(p.machine)?p.machine:'claude'),p.name)));const nm=ty.slice(0,2).map(p=>pn(p.name,p.machine)).join(', ')+(ty.length>2?(LANG==='ko'?` 외 ${ty.length-2}명`:` +${ty.length-2}`):'');t.append(st,E('span','',S.typing(nm)),ds);w.append(t)}   // 여럿이 동시에 답하는 중(12-02)
 L.replaceChildren(w);if(stick)L.scrollTop=L.scrollHeight}
-function whoPop(){if(!R)return;const chat=R.kind==='chat'&&R.status!=='done';popAt($('who'),[E('div','ph',S.members),...R.people.map(p=>{const d=E('div','row'),st=p.state==='joined'?(R.turn===p.id?'working':'idle'):p.state;d.append(dot(st),profileIcon(p),E('span','n',p.name));const s=E('small','',p.error||({invited:S.invited,left:S.left,absent:S.absent})[p.state]||STL(ST(st)));d.append(s)
+function whoPop(){if(!R)return;const chat=R.kind==='chat'&&R.status!=='done';popAt($('who'),[E('div','ph',S.members),...R.people.map(p=>{const d=E('div','row'),st=p.state==='joined'?(R.turn===p.id?'working':'idle'):p.state;d.append(dot(st),profileIcon(p),E('span','n',p.name));const stText=p.error||({invited:S.invited,left:S.left,absent:S.absent})[p.state]||STL(ST(st));const s=E('small','',p.remote&&p.machine?`${p.machine} · ${stText}`:stText);d.append(s)
  if(chat&&p.state!=='left'){const x=E('button','kick');x.type='button';x.title=x.ariaLabel=S.kick;x.innerHTML='<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
   x.onclick=ev=>{ev.stopPropagation();if(!x.classList.contains('sure')){x.classList.add('sure');x.textContent=S.kick;popAt($('who'),[...$('pop').childNodes]);setTimeout(()=>{if(x.isConnected&&x.classList.contains('sure')){x.classList.remove('sure');whoPop()}},3000);return}
    x.disabled=true;api(`rooms/${R.id}/kick`,{pid:p.id}).then(room).then(whoPop).catch(er=>{x.disabled=false;x.textContent=er.message})};d.append(x)}
@@ -605,13 +605,13 @@ loadPeers()   // 열기 전에 미리 받아 둔다(누르면 바로 보이게)
 let ADD=null,PICK_OPEN=new Set()   // 이미 연 대화에 더하기(12-01): 그 방 id. 새 대화면 null. PICK_OPEN: 펼쳐둔 앱 드롭다운
 function pickMode(id){ADD=id;PICK_OPEN.clear();$('dt').textContent=id?S.addT:S.pickT;$('open').textContent=id?S.add:S.open}
 function openAdd(){if(!R)return;pickMode(R.id);popClose();$('dlg').showModal();if(P)drawPick();else $('pick').replaceChildren(E('div','ph','…'));chk();loadPeers()}
-const inRoom=s=>ADD&&R&&R.id===ADD&&R.people.some(p=>p.state!=='left'&&((s.orca&&p.orca===s.orca)||(p.machine===s.machine&&p.name===s.name)))
+const inRoom=s=>ADD&&R&&R.id===ADD&&R.people.some(p=>p.state!=='left'&&((s.orca&&p.orca===s.orca)||(s.remote&&p.remote&&p.machine===s.machine&&p.remote.kind===s.remote.kind&&(p.remote.agentId||p.remote.tool)===(s.remote.agentId||s.remote.tool))||(p.machine===s.machine&&p.name===s.name)))
 async function openNew(){pickMode(null);popClose();$('dlg').showModal();if(P)drawPick();else $('pick').replaceChildren(E('div','ph','…'));chk();loadPeers()}
 function drawPick(){const was=new Set([...$('pick').querySelectorAll('.cb:checked')].map(c=>c.dataset.m+'|'+c.dataset.k))
 const makeRow=s=>{const r=E('label','row'),c=E('input','cb'),needDesk=s.machine==='local'&&s.mux!=='Orca'&&!D;c.type='checkbox';c.dataset.m=s.machine;c.dataset.k=s.key;c.onchange=chk;if(needDesk){c.disabled=true;r.classList.add('dis')}
 const here=inRoom(s);if(here){c.checked=true;c.disabled=true;r.classList.add('dis')}
 if(was.has(s.machine+'|'+s.key)&&!c.disabled)c.checked=true;r.append(c,dot(s.status),hicon(s.harness,s.name,s.machine),E('span','n',PROF[s.machine]&&PROF[s.machine].name?`${PROF[s.machine].name} (${s.mux})`:s.name),E('small','',here?S.inRoom:needDesk?S.needDesk:STL(ST(s.status))));return r}
-const out=[];for(const m of P){const pc=E('div','pc'),h=E('h2');h.append(dot(m.error?'error':'idle'),m.label);pc.append(h);if(m.error){pc.append(E('div','ph',S.noconn));out.push(pc);continue}
+const out=[];for(const m of P){const pc=E('div','pc'),h=E('h2');h.append(dot(m.error?'error':'idle'),m.label);pc.append(h);if(m.error){pc.append(E('div','ph',m.error||S.noconn));out.push(pc);continue}
 const g={};for(const s of m.sessions)(g[s.mux]=g[s.mux]||[]).push(s)
 for(const [mux,l] of Object.entries(g)){
   if(l.length<=1){pc.append(E('div','mux',mux),...l.map(makeRow));continue}
@@ -635,7 +635,7 @@ async function openSet(){popClose();$('st').textContent=S.setT;$('sdlg').showMod
 // Tailscale(12-02): 휴대폰에서 열기(serve, 내 tailnet 안에서만)·QR, 같은 tailnet PC를 SSH로 붙이기
 let TS=null,TSQR=null
 async function loadTs(){try{TS=await api('setup/tailscale');TSQR=TS.serve&&TS.serve.on?await api('setup/tailscale/qr'):null}catch(x){TS={error:x.message}}drawSet()}
-async function tsAct(path,body,key){SBUSY=key;SMSG=null;drawSet();try{await api('setup/tailscale/'+path,body)}catch(x){SMSG={bad:1,t:x.message,k:key}}SBUSY=null;await loadTs()}
+async function tsAct(path,body,key){SBUSY=key;SMSG=null;drawSet();try{await api('setup/tailscale/'+path,body);if(path==='add'||path==='remove')loadPeers()}catch(x){SMSG={bad:1,t:x.message,k:key}}SBUSY=null;await loadTs()}
 async function loadUpd(){UPD=null;drawSet();try{UPD=await api('setup/update')}catch(x){UPD={error:x.message}}drawSet()}
 async function doUpd(){SBUSY='upd';SMSG={t:S.updDoing,k:'upd'};drawSet();try{const r=await api('setup/update',{});SMSG={t:S.updDone(r.from&&r.from.version,r.to&&r.to.version),k:'upd'};drawSet();for(let i=0;i<40;i++){await new Promise(k=>setTimeout(k,1500));try{const h=await api('hello');if(h.version===(r.to&&r.to.version)){location.reload();return}}catch{}}location.reload()}catch(x){SMSG={bad:1,t:x.message,k:'upd'};SBUSY=null;drawSet()}}
 function updRow(busy){const d=x=>{try{const t=new Date(x);return `${t.getMonth()+1}/${t.getDate()}`}catch{return ''}};let sub,right=null
@@ -657,7 +657,7 @@ if(!TS.running){sec.append(srow('tailscale','Tailscale',S.tsOff,cbtn(S.recheck,0
 const on=TS.serve&&TS.serve.on;sec.append(srow('phone',S.tsPhone,S.tsPhoneSub,busy('ts')||cbtn(on?S.tsOffB:S.tsOn,!on,()=>tsAct('serve',{on:!on},'ts'))))
 if(on&&TSQR){const q=E('div','tsqr'),im=E('img');im.alt='QR';im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(TSQR.svg);const tx=E('div','tsq'),u=E('code','',TSQR.url),c=cbtn(S.tsCopy,0,async()=>{try{await navigator.clipboard.writeText(TSQR.link||TSQR.url)}catch{}c.textContent=S.tsCopied;setTimeout(()=>c.textContent=S.tsCopy,1500)});tx.append(E('small','',S.tsScan),u,c);q.append(im,tx);sec.append(q)}
 if(SMSG&&SMSG.k==='ts')sec.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))
-if(TS.peers&&TS.peers.length){sec.append(E('h3','',S.tsPcs));for(const p of TS.peers){const k='tsp:'+p.dns,st=E('span','on');if(p.added){st.append(E('span','dot ok'),S.tsAdded)}const right=busy(k)||(p.added?st:cbtn(S.tsAdd,1,()=>tsAct('add',{dns:p.dns,label:p.name},k),!p.online));sec.append(srow('pc',p.name,p.online?p.os:S.tsOffline+' · '+p.os,right));if(SMSG&&SMSG.k===k)sec.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))}}
+if(TS.peers&&TS.peers.length){sec.append(E('h3','',S.tsPcs));for(const p of TS.peers){const k='tsp:'+p.dns,st=E('span','on');if(p.added){st.append(E('span','dot ok'),S.tsAdded,cbtn(S.disconnect,0,()=>tsAct('remove',{dns:p.dns},k)))}const right=busy(k)||(p.added?st:cbtn(S.tsAdd,1,()=>tsAct('add',{dns:p.dns,label:p.name},k),!p.online));sec.append(srow('pc',p.name,p.online?p.os:S.tsOffline+' · '+p.os,right));if(SMSG&&SMSG.k===k)sec.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))}}
 return sec}
 async function loadSet(){try{SET=await api('setup')}catch(x){SMSG={bad:1,t:x.message}}drawSet()}
 async function act(path,body,key){SBUSY=key;SMSG=null;drawSet();try{const r=await api('setup/'+path,body);SMSG={t:r.msg||'',k:key};const mine=SMSG;setTimeout(()=>{if(SMSG===mine){SMSG=null;drawSet()}},5000);await loadSet()}catch(x){SMSG={bad:1,t:x.message,k:key}}SBUSY=null;drawSet()}

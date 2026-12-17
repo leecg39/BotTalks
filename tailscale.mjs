@@ -3,6 +3,7 @@
 //     접속 주소와 방 주인 열쇠를 QR로 보여 주고, 끄면 serve 설정을 지운다.
 //  2) 같은 tailnet의 다른 PC를 SSH로 붙이기: 접속 시험이 되면 설정(machines)에 넣는다.
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -31,11 +32,28 @@ const ts = async (args, ms) => { const c = await cli(); return c ? run(c, args, 
 const stateFile = path.join(HOME, 'tailscale.json')   // 켠 serve 주소(서버가 Host 확인에 쓴다)
 export const served = () => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')) } catch { return null } }
 
+export function formatTailscalePermissionError(raw, fallbackPrefix) {
+  const text = String(raw || '').trim()
+  if (/Access denied|serve config denied|Write access requires|--operator=/i.test(text)) {
+    const m = /--operator=([A-Za-z0-9._-]+)/.exec(text)
+    let user = m ? m[1] : ''
+    if (!user) {
+      try { user = os.userInfo().username || '' } catch {}
+    }
+    const targetUser = user || (process.platform === 'win32' ? '%USERNAME%' : '$USER')
+    if (process.platform === 'win32') {
+      return `Tailscale 권한이 필요합니다. 관리자 PowerShell에서 \`tailscale set --operator=${targetUser}\`를 한 번 실행한 뒤 다시 시도해 주세요.`
+    }
+    return `Tailscale 권한이 필요합니다. 터미널에서 \`sudo tailscale set --operator=${targetUser}\`를 한 번 실행한 뒤 다시 시도해 주세요.`
+  }
+  return `${fallbackPrefix}: ${text.slice(0, 300)}`
+}
+
 export async function status() {
   const c = await cli(); if (!c) return { installed: false }
   const r = await ts(['status', '--json'], 8000); let j; try { j = JSON.parse(r.out) } catch { return { installed: true, running: false, error: (r.err || '').trim().slice(0, 200) } }
   const host = (p) => String(p.DNSName || '').replace(/\.$/, '')
-  const mine = new Set(); for (const m of settings().machines) if (m.ssh) { mine.add(m.ssh); const g = await run('ssh', ['-G', m.ssh], 4000); const h = /^hostname (.+)$/m.exec(g.out); if (h) mine.add(h[1].trim()) }   // ssh 별칭(예: mac-one)은 실제 주소로 풀어 비교
+  const mine = new Set(); for (const m of settings().machines) if (m.ssh) { mine.add(m.ssh); mine.add(m.ssh.replace(/^[^@]+@/, '')); const g = await run('ssh', ['-G', m.ssh], 4000); const h = /^hostname (.+)$/m.exec(g.out); if (h) mine.add(h[1].trim()) }   // ssh 별칭(예: mac-one)은 실제 주소로 풀어 비교
   const peers = Object.values(j.Peer || {}).filter((p) => ['macOS', 'linux', 'windows'].includes(p.OS)).map((p) => ({ name: p.HostName, dns: host(p), os: p.OS, online: !!p.Online, added: mine.has(host(p)) || mine.has(p.HostName) || (p.TailscaleIPs || []).some((ip) => mine.has(ip)) }))
   const sv = served()
   return { installed: true, running: j.BackendState === 'Running', state: j.BackendState, self: { name: j.Self?.HostName, dns: host(j.Self || {}) }, serve: sv ? { on: true, url: sv.url } : { on: false }, peers }
@@ -45,8 +63,12 @@ export async function serveOn() {
   const st = await status(); if (!st.installed) throw new Error('Tailscale이 설치되어 있지 않습니다'); if (!st.running) throw new Error('Tailscale이 꺼져 있습니다. Tailscale 앱에서 먼저 연결해 주세요')
   let r = await ts(['serve', '--bg', `--https=${HTTPS}`, `http://127.0.0.1:${PORT}`], 30000), url = `https://${st.self.dns}:${HTTPS}/`
   if (r.code !== 0) {   // tailnet에 HTTPS 인증서가 꺼져 있으면 http로(tailnet 안 통신은 WireGuard로 암호화된다)
+    const firstRaw = (r.err || r.out || '').trim()
+    if (/Access denied|serve config denied|Write access requires|--operator=/i.test(firstRaw)) {
+      throw new Error(formatTailscalePermissionError(firstRaw, 'Tailscale serve를 켜지 못했습니다'))
+    }
     r = await ts(['serve', '--bg', `--http=${HTTP}`, `http://127.0.0.1:${PORT}`], 30000); url = `http://${st.self.dns}:${HTTP}/`
-    if (r.code !== 0) throw new Error(`Tailscale serve를 켜지 못했습니다: ${(r.err || r.out).trim().slice(0, 300)}`)
+    if (r.code !== 0) throw new Error(formatTailscalePermissionError(r.err || r.out, 'Tailscale serve를 켜지 못했습니다'))
   }
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 }); fs.writeFileSync(stateFile, JSON.stringify({ url, host: new URL(url).host, at: Date.now() }), { mode: 0o600 })
   return url
@@ -67,18 +89,43 @@ export function qrSvg(text) {
 
 // 같은 tailnet의 PC를 SSH로 붙인다: 접속 시험(BatchMode, 비밀번호 묻지 않음)이 되면 설정에 넣는다
 export async function addPeer(dns, label) {
-  if (!/^[a-z0-9.-]+$/i.test(dns || '')) throw new Error('기기 주소가 올바르지 않습니다')
+  dns = String(dns || '').trim()
+  if (!/^(?:[a-z0-9][a-z0-9._-]*@)?[a-z0-9][a-z0-9.-]*$/i.test(dns)) throw new Error('기기 주소가 올바르지 않습니다')
   const t = await run('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', dns, 'echo ok'], 15000)
   if (t.code !== 0 || !/ok/.test(t.out)) throw new Error(`SSH로 들어가지 못했습니다. 그 PC에서 원격 로그인(SSH)을 켜고, 이 PC의 SSH 키를 등록해 주세요. (${(t.err || '').trim().split('\n').pop().slice(0, 160)})`)
   const f = path.join(HOME, 'config.json'); let c = {}
   try { c = JSON.parse(fs.readFileSync(f, 'utf8')) } catch (e) { if (fs.existsSync(f)) throw new Error('설정 파일을 읽지 못해 건드리지 않았습니다') }
   c.machines = Array.isArray(c.machines) ? c.machines : []
   if (c.machines.some((m) => m.ssh === dns)) return null
-  const id = (String(dns.split('.')[0]).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'pc').slice(0, 24)
-  const m = { id: c.machines.some((x) => x.id === id) ? `${id}-${c.machines.length + 1}` : id, label: label || dns.split('.')[0], ssh: dns }
+  const hostPart = dns.includes('@') ? dns.split('@')[1] : dns
+  const id = (String(hostPart.split('.')[0]).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'pc').slice(0, 24)
+  const m = { id: c.machines.some((x) => x.id === id) ? `${id}-${c.machines.length + 1}` : id, label: label || hostPart.split('.')[0], ssh: dns }
   c.machines.push(m); fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
   fs.writeFileSync(f + '.tmp', JSON.stringify(c, null, 2), { mode: 0o600 }); fs.renameSync(f + '.tmp', f)
   return m
+}
+
+export function removePeer(dns, id) {
+  const f = path.join(HOME, 'config.json')
+  if (!fs.existsSync(f)) return false
+  let c = {}
+  try { c = JSON.parse(fs.readFileSync(f, 'utf8')) } catch { throw new Error('설정 파일을 읽지 못해 건드리지 않았습니다') }
+  if (!Array.isArray(c.machines) || !c.machines.length) return false
+  const targetDns = String(dns || '').trim()
+  const targetHost = targetDns.replace(/^[^@]+@/, '')
+  const targetId = String(id || '').trim()
+  const before = c.machines.length
+  c.machines = c.machines.filter((m) => {
+    if (!m) return false
+    if (targetDns && (m.ssh === targetDns || m.ssh === targetHost || (m.ssh && m.ssh.replace(/^[^@]+@/, '') === targetHost))) return false
+    if (targetId && m.id === targetId) return false
+    return true
+  })
+  if (c.machines.length === before) return false
+  fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(f + '.tmp', JSON.stringify(c, null, 2), { mode: 0o600 })
+  fs.renameSync(f + '.tmp', f)
+  return true
 }
 
 // 웹 연결(12-02): 피클 같은 클라우드 에이전트가 들어올 공개 https 주소. Tailscale Funnel로 「손님 화면 포트」만 공개한다(방 주인 화면·API 포트는 공개하지 않음)
@@ -92,7 +139,7 @@ export async function funnelState() {
 export async function funnelOn(localPort) {
   const f = await funnelState(); if (!f.available) throw new Error(f.why)
   const r = await ts(['funnel', '--bg', `--https=${FUNNEL}`, `http://127.0.0.1:${localPort}`], 30000)
-  if (r.code !== 0) throw new Error(`공개 주소를 열지 못했습니다: ${(r.err || r.out).trim().slice(0, 300)}`)
+  if (r.code !== 0) throw new Error(formatTailscalePermissionError(r.err || r.out, '공개 주소를 열지 못했습니다'))
   return f.url
 }
 export async function funnelOff() { await ts(['funnel', `--https=${FUNNEL}`, 'off'], 15000); await ts(['funnel', `--https=${OLD_FUNNEL}`, 'off'], 15000) }   // 우리가 연 공개 포트만 닫는다
