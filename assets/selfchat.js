@@ -21,6 +21,7 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
       source: '원본 메모', writing: '초안', saved: '초안을 저장했어요.', copied: '복사했어요.',
       copyDraft: '초안 복사', copyPrompt: 'AI 요청문 복사', close: '닫기', loading: '메모를 불러오는 중…',
       waiting: '이 기기에 저장됨 · 동기화 대기', offline: '맥 연결 대기 중 · 새 메모는 이 기기에 저장돼요.',
+      offlineQueued: count => '맥 연결 대기 중 · 대기 중인 메모 ' + count + '개가 연결되면 자동 전송돼요.',
       memoryError: '이 기기에도 맥에도 저장하지 못했어요. 입력한 메모는 입력창에 남겨뒀어요.',
       paste: '클립보드 복사를 완료하지 못했습니다.',
       prompt: name => name + '용 콘텐츠 초안을 써 줘. 원본 메모와 작업 중인 초안을 참고하고, 확인되지 않은 수치·사실·후기는 만들지 마. 편집할 수 있게 제목 또는 훅과 본문을 나눠 줘.',
@@ -32,6 +33,7 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
       source: 'Original note', writing: 'Draft', saved: 'Draft saved.', copied: 'Copied.',
       copyDraft: 'Copy draft', copyPrompt: 'Copy AI prompt', close: 'Close', loading: 'Loading notes…',
       waiting: 'Saved to this device · Waiting to sync', offline: 'Waiting for the Mac. New notes are saved on this device.',
+      offlineQueued: count => 'Waiting for the Mac · ' + count + (count === 1 ? ' queued note will sync automatically when reconnected.' : ' queued notes will sync automatically when reconnected.'),
       memoryError: 'Could not save to this device or the Mac. Your note is still in the input field.',
       paste: 'Could not copy to the clipboard.',
       prompt: name => 'Write a draft for ' + name + '. Use the original note and working draft. Do not invent facts, figures or testimonials. Separate the headline or hook from the body.',
@@ -51,10 +53,21 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
   let version = -1
   let notes = []
   let refreshInFlight = false
+  let pendingForceRefresh = false
   const outbox = owner && typeof selfChatOutbox !== 'undefined' ? selfChatOutbox : null
   const verifiedKey = 'bottalks.notes.owner'
+  const cacheKey = 'bottalks.notes.cache'
   let verified = false
   try { verified = Boolean(owner && localStorage.getItem(verifiedKey) === owner) } catch {}
+  if (verified) {
+    try {
+      const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null')
+      if (cached && cached.owner === owner && Number.isInteger(cached.version) && cached.version >= -1 && Array.isArray(cached.notes)) {
+        version = cached.version
+        notes = cached.notes
+      }
+    } catch {}
+  }
   $('self-row').hidden = !verified
   let pending = []
   let pendingNote
@@ -111,10 +124,22 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
     if (stick) log.scrollTop = log.scrollHeight
   }
 
+  function saveCache() {
+    if (!owner) return
+    try {
+      localStorage.setItem(cacheKey, JSON.stringify({ owner, version, notes }))
+    } catch {
+      try {
+        localStorage.setItem(cacheKey, JSON.stringify({ owner, version: -1, notes: notes.slice(-200) }))
+      } catch {}
+    }
+  }
+
   function receive(response) {
     if (!response.notes || response.version <= version) return
     version = response.version
     notes = response.notes
+    saveCache()
     if (active) render()
   }
 
@@ -125,7 +150,8 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
   const submit = note => selfChatMedia.submit(note, request)
 
   function showStatus() {
-    const message = saveError || (outbox && reachable === false ? L().offline : '')
+    const offlineText = pending.length ? L().offlineQueued(pending.length) : L().offline
+    const message = saveError || (outbox && reachable === false ? offlineText : '')
     if (noteStatus.textContent !== message) noteStatus.textContent = message
   }
 
@@ -151,8 +177,13 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
 
   async function refresh(force = false) {
     if (force) retryAt = 0
-    if (refreshInFlight || Date.now() < retryAt) return
+    if (refreshInFlight) {
+      if (force) pendingForceRefresh = true
+      return
+    }
+    if (Date.now() < retryAt) return
     refreshInFlight = true
+    pendingForceRefresh = false
     try {
       if (!verified) {
         await request('self-chat?status=1')
@@ -173,13 +204,20 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
       if (changed && active) render()
       if (error.status === 403 && owner) {
         verified = false
-        try { localStorage.removeItem(verifiedKey) } catch {}
+        try {
+          localStorage.removeItem(verifiedKey)
+          localStorage.removeItem(cacheKey)
+        } catch {}
         if (!active) $('self-row').hidden = true
       }
     } finally {
       await loadPending().catch(() => {})
       refreshInFlight = false
       showStatus()
+      if (pendingForceRefresh) {
+        pendingForceRefresh = false
+        refresh(true)
+      }
     }
   }
 
@@ -189,7 +227,7 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
     else if (pending.length) scheduleBackgroundSync()
   })
   if (outbox) navigator.serviceWorker?.addEventListener('message', event => {
-    if (event.data?.type === outbox.syncTag) refresh()
+    if (event.data?.type === outbox.syncTag) refresh(true)
   })
 
   function visibility(show) {
@@ -205,6 +243,7 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
     render()
     log.scrollTop = log.scrollHeight
     if (outbox && matchMedia('(display-mode: standalone)').matches) navigator.storage?.persist?.().catch(() => {})
+    loadPending().catch(() => {})
     refresh(true)
   }
 
@@ -336,6 +375,7 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
     $('draft-prompt').textContent = l.copyPrompt
     for (const button of formatButtons) button.textContent = formats[button.dataset.format][language()][0]
     if (active) $('title').textContent = $('title').title = l.room
+    showStatus()
   }
 
   labels()

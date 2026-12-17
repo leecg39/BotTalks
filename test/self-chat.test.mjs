@@ -59,7 +59,9 @@ test('self chat is owner-only, survives restarts and keeps the original separate
     assert.equal((await request('', token)).status, 403)
     assert.equal((await request('/notes', token, note)).status, 403)
     assert.equal((await request('/push', token)).status, 403)
+    assert.equal((await request('/push/wake', token, {})).status, 403)
   }
+  assert.deepEqual(await (await request('/push/wake', owner, {})).json(), { ok: true, count: 0 })
   const created = await request('/notes', owner, note)
   assert.equal(created.headers.get('cache-control'), 'no-store')
   const first = await created.json()

@@ -56,7 +56,8 @@ export async function status() {
   const mine = new Set(); for (const m of settings().machines) if (m.ssh) { mine.add(m.ssh); mine.add(m.ssh.replace(/^[^@]+@/, '')); const g = await run('ssh', ['-G', m.ssh], 4000); const h = /^hostname (.+)$/m.exec(g.out); if (h) mine.add(h[1].trim()) }   // ssh 별칭(예: mac-one)은 실제 주소로 풀어 비교
   const peers = Object.values(j.Peer || {}).filter((p) => ['macOS', 'linux', 'windows'].includes(p.OS)).map((p) => ({ name: p.HostName, dns: host(p), os: p.OS, online: !!p.Online, added: mine.has(host(p)) || mine.has(p.HostName) || (p.TailscaleIPs || []).some((ip) => mine.has(ip)) }))
   const sv = served()
-  return { installed: true, running: j.BackendState === 'Running', state: j.BackendState, self: { name: j.Self?.HostName, dns: host(j.Self || {}) }, serve: sv ? { on: true, url: sv.url } : { on: false }, peers }
+  const svHttps = Boolean(sv && typeof sv.url === 'string' && sv.url.startsWith('https://'))
+  return { installed: true, running: j.BackendState === 'Running', state: j.BackendState, self: { name: j.Self?.HostName, dns: host(j.Self || {}) }, serve: sv ? { on: true, url: sv.url, https: svHttps } : { on: false, https: false }, peers }
 }
 
 export async function serveOn() {

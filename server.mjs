@@ -401,7 +401,10 @@ http.createServer(async (q, s) => {
     if (q.method === 'POST') { const bs = []; let n = 0; for await (const d of q) { bs.push(d); n += d.length; if (n > 200000) throw bad('글이 너무 깁니다', 413) } const b = Buffer.concat(bs).toString('utf8'); try { body = JSON.parse(b || '{}') } catch { throw bad('잘못된 요청') } }
     if (seg[1] === 'self-chat') {
       if (!isOwner) throw bad('권한 없음', 403)
-      if (seg[2] === 'push') return send(selfChatPush.route(q.method, seg.slice(3), body))
+      if (seg[2] === 'push') {
+        if (q.method === 'POST' && seg.length === 4 && seg[3] === 'wake') return send(selfChatPush.route('POST', ['wake'], body))
+        return send(selfChatPush.route(q.method, seg.slice(3), body))
+      }
       if (q.method === 'POST' && seg.length === 3 && seg[2] === 'link-preview') {
         return send({ preview: await selfChatLinks.preview(body?.url) })
       }
@@ -477,7 +480,17 @@ http.createServer(async (q, s) => {
         if (seg[2] === 'tailscale') { // Tailscale(12-02): 상태·휴대폰에서 열기(serve)·QR·같은 tailnet PC 붙이기
           const T = await import('./tailscale.mjs')
           if (q.method === 'GET' && !seg[3]) return send(await T.status())
-          if (q.method === 'POST' && seg[3] === 'serve') { if (body.on) { const url = await T.serveOn(); return send({ ok: true, url }) } await T.serveOff(); return send({ ok: true }) }
+          if (q.method === 'POST' && seg[3] === 'serve') {
+            if (body.on) {
+              const url = await T.serveOn()
+              TSH.at = 0
+              selfChatPush.wake().catch(() => {})
+              return send({ ok: true, url })
+            }
+            await T.serveOff()
+            TSH.at = 0
+            return send({ ok: true })
+          }
           if (q.method === 'GET' && seg[3] === 'qr') { const sv = T.served(); if (!sv) throw bad('휴대폰 열기가 꺼져 있습니다'); const link = `${sv.url}?k=${OWNER}`; return send({ url: sv.url, link, svg: T.qrSvg(link) }) }   // ?k=: 일부 QR 앱이 # 뒤를 버린다(12-02 실제 휴대폰). 화면이 열자마자 주소창에서 지운다
           if (q.method === 'POST' && seg[3] === 'add') { const m = await T.addPeer(String(body.dns || ''), String(body.label || '')); if (m && !machines.some((x) => x.id === m.id)) { machines.push(m); peerCache.at = 0; peerCache.list = null } return send({ ok: true, machine: m }) }
           if (q.method === 'POST' && seg[3] === 'remove') {

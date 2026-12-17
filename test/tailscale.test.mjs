@@ -31,17 +31,28 @@ const T = await import('../tailscale.mjs')
 
 test('상태: 이 기기·PC만 목록(휴대폰 제외), serve 꺼짐', async () => {
   const s = await T.status()
-  assert.equal(s.running, true); assert.equal(s.self.dns, 'me.tail.ts.net'); assert.equal(s.serve.on, false)
+  assert.equal(s.running, true); assert.equal(s.self.dns, 'me.tail.ts.net'); assert.equal(s.serve.on, false); assert.equal(s.serve.https, false)
   assert.deepEqual(s.peers.map((p) => p.name), ['box'])
 })
 test('휴대폰에서 열기: https로 켜고, 끄면 우리 포트만 끔', async () => {
   const url = await T.serveOn(); assert.equal(url, 'https://me.tail.ts.net:48610/')
-  assert.equal(T.served().host, 'me.tail.ts.net:48610'); assert.equal((await T.status()).serve.on, true)
+  assert.equal(T.served().host, 'me.tail.ts.net:48610')
+  const st = await T.status()
+  assert.equal(st.serve.on, true); assert.equal(st.serve.https, true)
   await T.serveOff(); assert.equal(T.served(), null)
   const calls = fs.readFileSync(log, 'utf8'); assert.match(calls, /serve --https=48610 off/); assert.doesNotMatch(calls, /serve reset/)
 })
 test('tailnet에 https가 꺼져 있으면 http로', async () => {
-  process.env.FAIL_HTTPS = '1'; try { assert.equal(await T.serveOn(), 'http://me.tail.ts.net:48620/') } finally { delete process.env.FAIL_HTTPS; await T.serveOff() }
+  process.env.FAIL_HTTPS = '1'
+  try {
+    assert.equal(await T.serveOn(), 'http://me.tail.ts.net:48620/')
+    const st = await T.status()
+    assert.equal(st.serve.on, true)
+    assert.equal(st.serve.https, false)
+  } finally {
+    delete process.env.FAIL_HTTPS
+    await T.serveOff()
+  }
 })
 test('권한 오류 시 --operator=user01 해결 안내를 돌려준다', async () => {
   process.env.FAIL_PERM = '1'
