@@ -1,4 +1,5 @@
 import { BROWSER_AGENTS } from './integrations/browser-agents.mjs'
+import { ensureBrowserWorkspace } from './integrations/ego-workspace.mjs'
 // 에이지트 설치·연결(12-01 배포판). 터미널 명령(aigit setup …)과 화면(설정 패널, 서버의 /api/setup)이 같은 함수를 쓴다.
 //   aigit setup               서버를 로그인할 때 자동으로 뜨게 등록하고 지금 띄운다(설정 파일이 없으면 만든다)
 //   aigit connect <이름>       muse | aside | pickle | dots — 준비물을 확인하고(로그인 등) 그 다리를 자동 실행에 등록한다
@@ -25,6 +26,50 @@ const envArgs = (flag, client) => Object.entries(toolEnv(client)).flatMap(([name
 const WIN = process.platform === 'win32', MAC = process.platform === 'darwin'
 // Windows에서 Claude Code·Codex·Gemini 등을 찾는 폴더: PATH에 더해 네이티브 설치(.local\bin)·npm 전역·winget 심(WindowsApps)·Programs. 날짜 2026-12-02: 윈도우에서 claude·codex가 「설치 안 됨」으로 떠 연결이 안 되던 것 고침
 const WIN_DIRS = () => [path.join(os.homedir(), '.local', 'bin'), path.join(process.env.APPDATA || '', 'npm'), path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps'), path.join(process.env.LOCALAPPDATA || '', 'Programs', 'claude'), path.join(process.env.LOCALAPPDATA || '', 'Programs', 'codex')].filter(Boolean)
+function npmPrefixBins() {
+  const home = os.homedir(), dirs = []
+  if (process.env.npm_config_prefix) dirs.push(path.join(process.env.npm_config_prefix, 'bin'))
+  try {
+    for (const line of fs.readFileSync(path.join(home, '.npmrc'), 'utf8').split(/\r?\n/)) {
+      const m = /^\s*prefix\s*=\s*(.+?)\s*$/.exec(line)
+      if (!m) continue
+      let p = m[1].replace(/^['"]|['"]$/g, '')
+      if (p === '~') p = home
+      else if (p.startsWith('~/')) p = path.join(home, p.slice(2))
+      if (p) dirs.push(path.join(p, 'bin'))
+    }
+  } catch {}
+  return dirs
+}
+// macOS/Linux launchd·systemd는 사용자 셸 PATH를 받지 않으므로 흔한 사용자·패키지 관리자 bin 경로를 함께 살핀다
+function unixDirs() {
+  const home = os.homedir(), nvmDirs = []
+  try {
+    const base = path.join(home, '.nvm/versions/node')
+    for (const name of fs.readdirSync(base).sort().reverse()) nvmDirs.push(path.join(base, name, 'bin'))
+  } catch {}
+  return [
+    path.join(home, '.local/bin'),
+    path.join(home, 'bin'),
+    ...npmPrefixBins(),
+    path.join(home, '.npm-global/bin'),
+    path.join(home, '.npm/bin'),
+    path.join(home, '.npm-packages/bin'),
+    ...(MAC ? [path.join(home, 'Library/pnpm')] : []),
+    path.join(home, '.local/share/pnpm'),
+    path.join(home, '.bun/bin'),
+    path.join(home, '.volta/bin'),
+    path.join(home, '.asdf/shims'),
+    path.join(home, '.local/share/mise/shims'),
+    path.join(home, '.kimi-code/bin'),
+    path.join(home, 'homebrew/bin'),
+    path.join(home, '.nvm/current/bin'),
+    ...nvmDirs,
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+  ]
+}
 export const SERVICES = {
   server: { file: 'server.mjs', args: [], label: '대화방 서버' },
   muse: { file: 'muse-bridge.mjs', args: ['run'], label: '뮤즈' },
@@ -42,8 +87,8 @@ const label = (k) => prefix() + (k === 'server' ? 'server' : k + '-bridge')
 
 // ---- 준비물 ----
 function which(cmd) {
-  const extra = WIN ? WIN_DIRS() : [path.join(os.homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']
-  for (const d of [...(process.env.PATH || '').split(path.delimiter), ...extra].filter(Boolean)) {
+  const extra = WIN ? WIN_DIRS() : unixDirs()
+  for (const d of [...new Set([...(process.env.PATH || '').split(path.delimiter), ...extra].filter(Boolean))]) {
     for (const f of WIN ? [cmd + '.exe', cmd + '.cmd', cmd + '.bat'] : [cmd]) { const p = path.join(d, f); try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p } catch {} }
   }
   return null
@@ -64,10 +109,13 @@ export function asideState() {
 function browserState(service) {
   const bin = process.env.EGO_BROWSER_BIN || which('ego-browser')
   if (!bin) return { ok: false, need: 'install', why: 'Ego Browser CLI가 필요합니다.' }
-  if (!fs.existsSync(path.join(HOME, service + '-ego.json'))) {
-    return { ok: false, need: 'login', why: 'Ego Browser의 채팅 탭을 먼저 지정해 주세요.' }
+  const configured = fs.existsSync(path.join(HOME, service + '-ego.json'))
+  return {
+    ok: true,
+    bin,
+    configured,
+    why: configured ? null : '연결을 누르면 Ego Browser에서 자동으로 탭을 열고 연결합니다.',
   }
-  return { ok: true, bin }
 }
 export const pickleLogged = () => fs.existsSync(path.join(HOME, 'pickle-session.json'))
 export const dotsReady = () => { try { return !!JSON.parse(fs.readFileSync(path.join(HOME, 'dots.json'), 'utf8')).channel } catch { return false } }
@@ -92,7 +140,14 @@ export function openbotState() {
 }
 
 // ---- 자동 실행 등록 ----
-const envPath = () => [...new Set([path.dirname(NODE), ...[which('aside'), which('ego-browser')].filter(Boolean).map(bin => path.dirname(bin)), ...(WIN ? [...WIN_DIRS(), process.env.PATH || ''] : [path.join(os.homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].filter((d) => d && d !== '.'))].join(path.delimiter)   // 검수 낮음 1: 현재 폴더(.)는 넣지 않음
+const envPath = () => {
+  const bins = ['aside', 'ego-browser', ...Object.values(TOOLS).map((t) => t.bin).filter(Boolean)]
+  const foundDirs = bins.map((c) => which(c)).filter(Boolean).map((bin) => path.dirname(bin))
+  const base = WIN
+    ? [...WIN_DIRS(), process.env.PATH || '']
+    : [path.join(os.homedir(), '.local/bin'), path.join(os.homedir(), 'bin'), ...npmPrefixBins(), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
+  return [...new Set([path.dirname(NODE), ...foundDirs, ...base].filter((d) => d && d !== '.'))].join(path.delimiter)   // 검수 낮음 1: 현재 폴더(.)는 넣지 않음
+}
 function extraEnv() {
   const env = Object.fromEntries(['AGENTTALK_HOME', 'AGENTTALK_PORT', 'ASIDE_BIN', 'EGO_BROWSER_BIN', 'OPENBOT_AUTOMATION_DIR', 'BOTTALKS_DISTRIBUTION'].filter((name) => process.env[name]).map((name) => [name, process.env[name]]))
   // Login services can inherit a different home directory from the installer.
@@ -173,7 +228,7 @@ export function restartAll() {
   else spawn(c[0], c.slice(1), { detached: true, stdio: 'ignore' }).unref()
 }
 export function restartBridges() {
-  for (const k of ['muse', 'aside', 'openbot', 'pickle', 'dots', 'toolbridge']) {
+  for (const k of ['ego-workspace', 'muse', 'aside', 'openbot', 'pickle', 'dots', 'toolbridge']) {
     if (!installed(k)) continue
     if (MAC) spawnSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${label(k)}`], { stdio: 'ignore' })
     else if (WIN) { remove(k, { keepFile: true }); spawnSync('wscript', [vbsPath(k)], { stdio: 'ignore', windowsHide: true }) }
@@ -253,7 +308,12 @@ export async function connect(k, { inServer = false, interactive = false } = {})
     return msg }
   if (!SERVICES[k] || k === 'server') throw new Error(`연결할 수 있는 것: muse, aside, openbot, pickle, ${Object.keys(TOOLS).join(', ')}`)
   const pre = installed('server') ? '' : await setup({ inServer })
-  if (k === 'muse' || Object.hasOwn(BROWSER_AGENTS, k)) { const state = browserState(k); if (!state.ok) throw new Error(state.why) }
+  if (k === 'muse' || Object.hasOwn(BROWSER_AGENTS, k)) {
+    const state = browserState(k)
+    if (!state.ok) throw new Error(state.why)
+    await ensureBrowserWorkspace(k, { binPath: state.bin })
+    if (MAC) ensureBridge('ego-workspace')
+  }
   if (k === 'aside') { const aside = asideState(); if (!aside.ok) throw new Error(aside.why) }
   if (k === 'openbot') { const ob = openbotLocalState(); if (!ob.ok) throw new Error(ob.why) }
   if (k === 'dots' && !dotsReady()) throw new Error('설정 화면의 Dots에서 슬랙 토큰을 넣고 닷과의 DM을 먼저 골라 주세요.')
@@ -266,12 +326,16 @@ export async function connect(k, { inServer = false, interactive = false } = {})
     }
   }
   install(k)
-  return [pre, `${SERVICES[k].label}를 연결했습니다.${k === 'muse' ? ' 지정된 Ego Browser 탭에서 muse.ai에 로그인되어 있어야 대화합니다.' : ''}`].filter(Boolean).join('\n')
+  return [pre, `${SERVICES[k].label}를 연결했습니다.${k === 'muse' ? ' 열린 Ego Browser의 muse.ai 탭에 로그인되어 있으면 바로 대화하며, 앱을 다시 켜도 자동으로 재연결됩니다.' : ''}`].filter(Boolean).join('\n')
 }
 export function disconnect(k) {
   if (TOOLS[k]) { const msg = connectTool(k, false); if (['claude', 'codex', 'gemini'].includes(k) && !['claude', 'codex', 'gemini'].some((t) => t !== k && which(TOOLS[t].bin)) && installed('toolbridge')) remove('toolbridge'); return msg }
   if (!SERVICES[k] || k === 'server') throw new Error('뺄 수 있는 것: muse, aside, openbot, pickle, ' + Object.keys(TOOLS).join(', '))
-  remove(k); return `${SERVICES[k].label} 연결을 뺐습니다.`
+  remove(k)
+  if (MAC && (k === 'muse' || Object.hasOwn(BROWSER_AGENTS, k)) && !['muse', ...Object.keys(BROWSER_AGENTS)].some((b) => b !== k && installed(b)) && installed('ego-workspace')) {
+    remove('ego-workspace')
+  }
+  return `${SERVICES[k].label} 연결을 뺐습니다.`
 }
 export async function statusData() {
   const h = await hello()

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Codex, Claude Code, Gemini CLI | 해당 CLI와 로그인 | 도구 옆 **연결** 또는 `node bottalks.mjs connect codex` |
 | Cursor, Kimi Code, Antigravity | 해당 앱 또는 CLI | 도구 옆 **연결** |
-| 뮤즈 | Ego Browser CLI와 muse.ai 탭 | `node bottalks.mjs configure-browser muse <공간 ID> <페이지 라벨>` 후 `node bottalks.mjs connect muse` |
+| 뮤즈 | Ego Browser(`ego lite`)와 muse.ai 로그인 | 설정 → 에이전트 → 메타 뮤즈 → **연결** 또는 `node bottalks.mjs connect muse` (탭·자동 재연결 자동 설정) |
 | ChatGPT Dots | Ego Browser CLI와 ChatGPT Dots 탭 | `node bottalks.mjs configure-browser dots-ego <공간 ID> <페이지 라벨>` 후 `node bottalks.mjs connect dots-ego` |
 | Claude Duet | Ego Browser CLI와 Claude Duet 탭 | `node bottalks.mjs configure-browser duet-ego <공간 ID> <페이지 라벨>` 후 `node bottalks.mjs connect duet-ego` |
 | 피클 | 피클 계정과 패스키 등록, 맥·휴대폰 블루투스 | 피클 옆 **연결**에서 QR 스캔 |

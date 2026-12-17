@@ -21,11 +21,54 @@ async function api(method, p, { token = ownerToken(), body } = {}) {
   const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`); return j
 }
-// 도구 찾기: PATH + 네이티브 설치 폴더(윈도우 포함). setup.mjs의 WIN_DIRS와 같은 자리
+// 도구 찾기: PATH + 네이티브 설치 폴더(윈도우·macOS/Linux 사용자/npm 경로 포함). setup.mjs와 같은 자리
 const winDirs = () => [path.join(os.homedir(), '.local', 'bin'), path.join(process.env.APPDATA || '', 'npm'), path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps'), path.join(process.env.LOCALAPPDATA || '', 'Programs', 'claude'), path.join(process.env.LOCALAPPDATA || '', 'Programs', 'codex')].filter(Boolean)
+function npmPrefixBins() {
+  const home = os.homedir(), dirs = []
+  if (process.env.npm_config_prefix) dirs.push(path.join(process.env.npm_config_prefix, 'bin'))
+  try {
+    for (const line of fs.readFileSync(path.join(home, '.npmrc'), 'utf8').split(/\r?\n/)) {
+      const m = /^\s*prefix\s*=\s*(.+?)\s*$/.exec(line)
+      if (!m) continue
+      let p = m[1].replace(/^['"]|['"]$/g, '')
+      if (p === '~') p = home
+      else if (p.startsWith('~/')) p = path.join(home, p.slice(2))
+      if (p) dirs.push(path.join(p, 'bin'))
+    }
+  } catch {}
+  return dirs
+}
+function unixDirs() {
+  const home = os.homedir(), nvmDirs = []
+  try {
+    const base = path.join(home, '.nvm/versions/node')
+    for (const name of fs.readdirSync(base).sort().reverse()) nvmDirs.push(path.join(base, name, 'bin'))
+  } catch {}
+  return [
+    path.join(home, '.local/bin'),
+    path.join(home, 'bin'),
+    ...npmPrefixBins(),
+    path.join(home, '.npm-global/bin'),
+    path.join(home, '.npm/bin'),
+    path.join(home, '.npm-packages/bin'),
+    ...(process.platform === 'darwin' ? [path.join(home, 'Library/pnpm')] : []),
+    path.join(home, '.local/share/pnpm'),
+    path.join(home, '.bun/bin'),
+    path.join(home, '.volta/bin'),
+    path.join(home, '.asdf/shims'),
+    path.join(home, '.local/share/mise/shims'),
+    path.join(home, '.kimi-code/bin'),
+    path.join(home, 'homebrew/bin'),
+    path.join(home, '.nvm/current/bin'),
+    ...nvmDirs,
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+  ]
+}
 function which(cmd) {
-  const extra = WIN ? winDirs() : [path.join(os.homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
-  for (const d of [...(process.env.PATH || '').split(path.delimiter), ...extra].filter(Boolean))
+  const extra = WIN ? winDirs() : unixDirs()
+  for (const d of [...new Set([...(process.env.PATH || '').split(path.delimiter), ...extra].filter(Boolean))])
     for (const f of WIN ? [cmd + '.exe', cmd + '.cmd', cmd + '.bat'] : [cmd]) { const p = path.join(d, f); try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p } catch {} }
   return null
 }
@@ -71,7 +114,7 @@ async function seat(s) {
     try { x = await api('GET', `${base}/wait`, { token: tok }); fails = 0 } catch (e) { if (++fails > 5) break; await sleep(3000); continue }
     if (x.state === 'done') { log('방 끝', s.room); break }
     if (x.state !== 'turn') continue
-    const bin = BINS[tid]; if (!def || !bin) { await post('pass'); continue }
+    const bin = BINS[tid] || (def && which(def.bin)); if (!def || !bin) { await post('pass'); continue }
     const job = one(tid, () => def.run(bin, natural(x)))
     const t = await Promise.race([job.then((r) => ({ r }), (e) => ({ e })), sleep(REPLY_MS).then(() => null)])
     if (!t) {   // 아직 도는 중: 차례 넘기고 끝나면 따로 올림

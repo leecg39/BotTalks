@@ -436,3 +436,73 @@ html.bottalks[data-theme="night"] {
   object-fit: cover;
   border-radius: 6px;
 }
+
+/* App-grouped agent dropdown in New Chat / Add People dialog */
+.bottalks .mux-dd {
+  margin: 6px 2px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.bottalks .mux-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--sec);
+}
+.bottalks .mux-head:hover { background: var(--acc); }
+.bottalks .mux-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bottalks .mux-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.bottalks .mux-cnt {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mutfg);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.bottalks .mux-sel {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--prifg);
+  background: var(--pri);
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.bottalks .mux-chev {
+  width: 15px;
+  height: 15px;
+  color: var(--mutfg);
+  flex: none;
+  transition: transform .15s ease;
+}
+.bottalks .mux-dd.open .mux-chev { transform: rotate(180deg); }
+.bottalks .mux-list {
+  display: none;
+  padding: 4px;
+  border-top: 1px solid var(--line);
+  max-height: 240px;
+  overflow: auto;
+}
+.bottalks .mux-dd.open .mux-list { display: block; }

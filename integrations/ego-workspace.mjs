@@ -11,20 +11,22 @@ const bin = process.env.EGO_BROWSER_BIN || 'ego-browser'
 const planFile = path.join(HOME, 'ego-workspace.json')
 const origins = { muse: { origin: 'https://muse.ai', route: '/' }, ...BROWSER_AGENTS }
 
-async function readPlan() {
+async function readPlan(extraService) {
   const plan = JSON.parse(await fs.readFile(planFile, 'utf8'))
-  if (!plan.name?.trim()) throw new Error('AIGIT 작업 공간 이름을 지정해 주세요.')
+  if (!plan.name?.trim()) throw new Error('BotTalks 작업 공간 이름을 지정해 주세요.')
   const tabs = []
   for (const [service, { origin, route }] of Object.entries(origins)) {
     const file = path.join(HOME, service + '-ego.json')
-    try { await fs.access(file) } catch { continue }
+    let exists = false
+    try { await fs.access(file); exists = true } catch {}
+    if (!exists && service !== extraService) continue
     tabs.push({ service, origin, route, file })
   }
   return { name: plan.name, tabs }
 }
 
-async function restore(plan) {
-  return runEgoScript(bin, `
+async function restore(plan, binPath = bin) {
+  return runEgoScript(binPath, `
 const plan = ${JSON.stringify(plan)};
 const existing = (await listTaskSpaces()).find(({ name }) => name === plan.name);
 let result;
@@ -106,7 +108,37 @@ async function watch() {
   }
 }
 
-if (process.argv[2] === 'watch') await watch()
-else if (process.argv[2] === 'restore') console.log(await restore(await readPlan()))
-else if (process.argv[2] === 'pid') console.log(browserProcess() || '')
-else throw new Error('사용법: ego-workspace.mjs watch | restore')
+export async function ensureBrowserWorkspace(service = 'muse', { workspaceName = 'BotTalks', binPath = bin } = {}) {
+  if (!Object.hasOwn(origins, service)) throw new Error(`지원하지 않는 브라우저 에이전트입니다: ${service}`)
+  await fs.mkdir(HOME, { recursive: true, mode: 0o700 })
+  try { await fs.access(planFile) } catch {
+    await fs.writeFile(planFile + '.tmp', JSON.stringify({ name: workspaceName }) + '\n', { mode: 0o600 })
+    await fs.rename(planFile + '.tmp', planFile)
+  }
+  if (process.platform === 'darwin' && !browserProcess()) {
+    execFileSync('/usr/bin/open', ['-a', APP])
+  }
+  const plan = await readPlan(service)
+  const deadline = Date.now() + 25000
+  let lastError
+  while (Date.now() < deadline) {
+    try {
+      const result = await restore(plan, binPath)
+      if (result?.paused) throw new Error('Ego Browser 작업 공간이 사용자에게 위임되어 있습니다. 제어권을 돌려받은 뒤 다시 시도해 주세요.')
+      return result
+    } catch (error) {
+      lastError = error
+      if (/사용자에게 위임/.test(error.message)) throw error
+      await wait(1500)
+    }
+  }
+  throw lastError || new Error('Ego Browser 작업 공간을 열지 못했습니다.')
+}
+
+if (process.argv[1] && path.basename(process.argv[1]) === 'ego-workspace.mjs') {
+  if (process.argv[2] === 'watch') await watch()
+  else if (process.argv[2] === 'restore') console.log(await restore(await readPlan()))
+  else if (process.argv[2] === 'ensure') console.log(await ensureBrowserWorkspace(process.argv[3] || 'muse'))
+  else if (process.argv[2] === 'pid') console.log(browserProcess() || '')
+  else throw new Error('사용법: ego-workspace.mjs watch | restore | ensure [service]')
+}
