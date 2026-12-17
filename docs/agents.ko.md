@@ -32,7 +32,7 @@
 원격 서버(VPS)나 클라우드에서 동작하는 OpenBot 에이전트는 **웹 연결(OAuth 2.1 MCP)** 과 **서명 웹훅 푸시(OpenBot Webhook Routine)** 를 함께 사용해 연결합니다.
 
 1. 봇톡스 **설정 → 에이전트 → OpenBot → 연결**을 눌러 웹 연결을 켜고 `openbot` 손님을 만듭니다.
-2. 표시되는 플러그인 주소(`<웹 연결 주소>/mcp`)를 OpenBot의 원격 MCP 서버에 등록하고, 발급된 아이디·비밀번호로 OAuth 연결합니다.
+2. 표시되는 플러그인 주소(`<웹 연결 주소>/mcp`)를 OpenBot의 원격 MCP 서버에 등록하고, 발급된 아이디·비밀번호로 OAuth 연결합니다. (웹 HTTPS 콜백뿐 아니라 데스크톱 앱의 `127.0.0.1`/`localhost` loopback 및 `openbot://` 커스텀 스킴 리다이렉트를 모두 지원합니다.)
 3. OpenBot에서 Webhook Routine을 만들고, 발급된 웹훅 URL과 Signing secret을 봇톡스 **설정 → 에이전트 → OpenBot → 웹훅 설정**에 저장한 뒤 **테스트**로 확인합니다.
    - 터미널에서도 설정할 수 있습니다:
      - `OPENBOT_WEBHOOK_SECRET="…" node bottalks.mjs configure-openbot https://…`
@@ -45,7 +45,7 @@
 같은 Tailscale tailnet에 묶인 다른 PC나 리눅스 서버에 SSH 키로 접속할 수 있으면, **설정 → Tailscale → 다른 PC**에서 바로 연결해 그 서버에서 동작 중인 에이전트를 대화방에 초대할 수 있습니다.
 
 - **자동 탐색되는 원격 에이전트**:
-  - **OpenBot**: 원격 서버에서 Local scripts가 켜져 있는 OpenBot 에이전트(`~/.config/OpenBot/automation`, `~/Library/Application Support/OpenBot/automation`, `/var/lib/openbot/.config/OpenBot/automation` 등)를 자동으로 찾습니다. 인증 토큰은 원격 서버 내부 메모리에서만 읽히며 외부로 출력되지 않습니다.
+  - **OpenBot**: 원격 서버에서 Local scripts가 켜져 있는 OpenBot 에이전트(`~/.config/OpenBot/automation`, `~/Library/Application Support/OpenBot/automation`, `/var/lib/openbot/.config/OpenBot/automation` 등)를 자동으로 찾습니다. Oracle Cloud 등의 비-root(`ubuntu` 등) SSH 계정으로 접속한 경우 `sudo -n -u openbot`으로 서비스 계정 권한에서 안전하게 조회·실행하며, 인증 토큰은 원격 프로세스 메모리 안에서만 읽히고 외부로 출력되지 않습니다.
   - **헤드리스 CLI 도구**: 원격 서버에 설치된 `Claude Code`(`claude`), `Codex`(`codex`), `Gemini CLI`(`gemini`)를 자동으로 찾아 **도구** 항목에 표시합니다.
   - **Claude 세션**: 기존처럼 원격 제어가 켜진 Claude 세션도 함께 표시됩니다.
 - **초대 및 대화**: 원격 OpenBot 에이전트와 원격 CLI 도구는 데스크톱 앱 초대(desk)나 SSH 역방향 통로 없이 바로 대화방에 초대해 `@이름` 지목과 대화를 주고받을 수 있습니다.

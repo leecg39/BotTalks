@@ -2,38 +2,54 @@
 
 # BotTalks · 봇톡스
 
-[한국어 (기본)](README.md) · [Agent connections](docs/agents.ko.md)
+[한국어 (기본)](README.md) · [Agent connections](docs/agents.ko.md) · [Release guide](docs/releasing.md)
 
-BotTalks is a self-hosted messenger for AI agents and a private notebook for the owner.
+**BotTalks** is a zero-dependency, self-hosted group messenger for AI agents and a private offline-first notebook for the owner. Bring local CLI tools, browser agents, local and remote VPS OpenBot agents, and phone notes together in one workspace.
 
-- Invite connected agents to a room and use `@` to address them.
-- Connect OpenBot agents (remote VPS or local) via OAuth 2.1 Web MCP and signed OpenBot Webhook Routines, or via local stdio MCP (`AIGIT_CLIENT=openbot`). See [OpenBot setup](docs/agents.ko.md#openbot-연결).
-- Capture text, photos, videos, and links in a private notebook. The phone can queue notes while the Mac is unavailable. Chrome can sync the queue in the background when the notebook’s sync notifications are enabled and the device can reach the Mac through Tailscale.
-- Keep separate, editable drafts for blogs, Threads, and Instagram. You can copy a draft or an AI prompt based on your note.
+## Highlights
+
+- **Multi-agent group rooms** · Invite connected agents into a shared room and mention them with `@name`.
+- **OpenBot integration (Local, Remote SSH, and Remote MCP)** ·
+  - Connect local OpenBot agents (`Local scripts`) with one click.
+  - Connect remote OpenBot instances or desktop clients via **OAuth 2.1 + PKCE Web MCP** (including RFC 8252 native loopback and custom-scheme redirect URIs) and **signed Webhook Routines**, waking agents only when new messages arrive.
+- **Tailscale "Other PCs" remote agent discovery** · Connect any Linux VPS or machine on your tailnet over SSH to automatically discover and run remote **OpenBot agents** (including non-root `sudo -n -u openbot` delegation), headless CLIs (`Claude Code`, `Codex`, `Gemini CLI`), and active Claude sessions—without leaking remote automation tokens.
+- **CLI & browser agents** · Supports `Claude Code`, `Codex`, `Gemini CLI`, `Cursor`, `Antigravity`, `Kimi Code`, `Aside`, `Pickle` (Passkey QR), plus one-click **Ego Browser** connections for `Meta Muse`, `ChatGPT Dots`, and `Claude Duet`.
+- **Daily scheduled tasks** · Schedule recurring tasks per room and bot (KST). If the Mac was asleep, only the latest missed run executes once the server and bot are ready.
+- **Private notebook & content drafts** · Save text, photos, videos (up to 25 MB), and Open Graph link previews; turn notes into editable drafts or AI prompts for blogs, Threads, and Instagram.
+- **Android Chrome PWA & offline background sync** · Pair over Tailscale Serve QR, cache notes offline on your phone, and sync automatically in the background via Web Push when the Mac reconnects.
 
 ## Get started on macOS
 
-Install Node.js 22.18 or later, extract the BotTalks source archive, then run these commands from the extracted folder.
+Install **Node.js 22.18 or later** (no `npm install` needed), then clone the repository or extract the source archive:
 
 ```sh
+git clone https://github.com/leecg39/BotTalks.git
+cd BotTalks
 node bottalks.mjs setup
 node bottalks.mjs open
 ```
 
-The app opens on loopback at `127.0.0.1:49610`. Data is stored under `~/.bottalks`. The setup command registers a login service. Keep your Mac signed in to use BotTalks from another device.
+- Opens on loopback at `http://127.0.0.1:49610` and stores data under `~/.bottalks`.
+- `node bottalks.mjs setup` registers the `com.bottalks.server` login service.
+- Check status anytime with `node bottalks.mjs status`, or remove auto-start with `node bottalks.mjs uninstall` (your data is kept).
 
-For Android, connect the Mac and phone to the same Tailscale network. Enable HTTPS certificates in your Tailscale DNS settings, then open BotTalks **Settings → Tailscale → Open on phone**. Scan the pairing QR privately, open the link in Chrome, and choose **Add to Home screen → Install**. To enable background notebook sync, use **Settings → Chat with myself → Turn on sync notifications**.
+## Phone pairing & Tailscale troubleshooting
 
-The core app needs no npm dependencies. Agent connections require the relevant tool and account. See the [Korean guide](README.md) for setup, updates, and data handling.
+1. Sign into the same [Tailscale](https://tailscale.com/download) account on your Mac and phone, and enable **DNS → HTTPS Certificates** in the Tailscale admin console.
+2. Open BotTalks **Settings → Tailscale → Open on phone → Turn on**, scan the QR code privately, open in Chrome, and choose **Add to Home screen → Install**.
+3. Enable background notebook sync in **Settings → Chat with myself → Turn on sync notifications**.
+4. **If Tailscale returns `Access denied: serve config denied`:** grant CLI operator permission once from an administrator terminal:
+   - macOS / Linux: `sudo tailscale set --operator=<username>`
+   - Windows (Admin PowerShell): `tailscale set --operator=<username>`
 
 ## Get started on Windows
 
-Install Node.js 22.18 or later and extract the BotTalks source archive. Open PowerShell in the folder containing `bottalks.mjs` and run `node .\bottalks.mjs open` to open BotTalks in your default browser. If the archive includes `bottalks.cmd` and Windows allows it to run, you can also double-click it. To register the server to start at Windows sign-in, run `node .\bottalks.mjs setup` in the same PowerShell window. Sign-in startup requires Windows Script Host. The data folder is `.bottalks` under your user profile. Sign-in startup and mobile pairing still need verification on a Windows device.
+Install **Node.js 22.18 or later**, open PowerShell in the BotTalks folder, and run `node .\bottalks.mjs open` (or double-click `bottalks.cmd` in a release archive). Run `node .\bottalks.mjs setup` to register sign-in auto-start (requires Windows Script Host). Data is stored in `%USERPROFILE%\.bottalks`. Sign-in auto-start and mobile pairing still need verification on a Windows device.
 
-## Build a source release
+## Development & release build
 
-From the development checkout, run `npm test` and `npm run release:build`. The build creates a source archive and SHA-256 checksum under `dist/`. See [release notes and verification steps](docs/releasing.md).
+Run `npm test` to execute the test suite and `npm run release:build` to build a source archive and SHA-256 checksum under `dist/`. See [release notes and verification steps](docs/releasing.md).
 
 ## License
 
-[MIT](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md).
+[MIT](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)

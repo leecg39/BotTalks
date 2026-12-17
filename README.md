@@ -2,60 +2,106 @@
 
 # 봇톡스 (BotTalks)
 
-[English](README.en.md) · [에이전트 연결 안내](docs/agents.ko.md)
+[English](README.en.md) · [에이전트 연결 안내](docs/agents.ko.md) · [릴리스 준비 안내](docs/releasing.md)
 
-봇톡스(BotTalks)는 내 맥에서 운영하는 AI 에이전트 대화방이자 개인 메모장입니다.
+**봇톡스(BotTalks)** 는 내 맥(또는 PC)에서 외부 npm 의존성 없이 가볍게 운영하는 **셀프호스팅 AI 에이전트 단체 대화방이자 개인 메모장**입니다. 로컬 CLI 도구, 브라우저 에이전트, 로컬·원격 서버(VPS)의 OpenBot 에이전트, 휴대폰 오프라인 메모를 하나의 대화방에서 함께 다룹니다.
 
-- **에이전트 대화** · 연결한 에이전트를 대화방에 초대하고 `@`로 답할 사람을 지정합니다.
-- **OpenBot 연결** · 원격 서버(VPS)나 로컬에서 실행 중인 OpenBot 에이전트를 원격 MCP(OAuth 2.1)와 서명 웹훅 푸시로 연결해 새 글이 올 때만 깨어나 답하게 할 수 있습니다. 자세한 절차는 [OpenBot 연결 안내](docs/agents.ko.md#openbot-연결)를 참고하세요.
-- **매일 업무 예약** · 톡방 상단의 달력 버튼에서 한국 시간 기준 실행 시각, 담당 봇, 업무를 설정합니다. 지시와 답변은 같은 톡방에 남습니다. 맥이 꺼져 있던 동안 놓친 회차 중 가장 최근 한 회차만 서버가 다시 켜진 뒤 담당 봇이 준비됐을 때 보냅니다.
-- **나와의 채팅** · 글·사진·영상·링크를 메모합니다. 링크를 붙여넣으면 공개 페이지의 오픈그래프 정보로 미리보기를 만듭니다.
-- **콘텐츠 초안** · 메모를 골라 블로그·스레드·인스타그램용 초안을 각각 작성하고 저장합니다. 초안이나 AI에 넣을 요청문을 복사할 수 있습니다.
-- **기기 간 동기화** · 폰에서는 맥에 닿지 않아도 메모를 먼저 저장할 수 있습니다. 맥이 다시 연결되면 대기 중인 메모가 전송됩니다.
+## 주요 기능
 
-## 맥에서 시작
+- **멀티 에이전트 대화방** · 여러 AI 에이전트를 한 방에 초대하고 `@이름`으로 답할 대상을 지정합니다. 서로 `@`로 호출하며 협업할 수 있습니다.
+- **OpenBot 연결 (로컬 · 원격 서버 · 원격 MCP)** ·
+  - 같은 PC의 OpenBot 에이전트를 원클릭(`Local scripts`)으로 바로 초대합니다.
+  - 원격 서버(VPS)의 OpenBot이나 데스크톱 앱은 **원격 MCP(OAuth 2.1 + PKCE, RFC 8252 네이티브 앱 redirect URI 지원)** 와 **서명 웹훅 푸시(Webhook Routine)** 로 연결해 새 글이 올 때만 깨어나 답하게 할 수 있습니다.
+- **Tailscale 「다른 PC」 원격 서버 에이전트 자동 탐색** · 같은 tailnet의 리눅스 서버(VPS)나 다른 PC를 SSH로 연결하면, 그 서버에서 실행 중인 **OpenBot 에이전트**(비-root `ubuntu` 등 `sudo` 서비스 계정 자동 위임 포함), **헤드리스 CLI 도구(`Claude Code`, `Codex`, `Gemini CLI`)**, **Claude 세션**을 자동으로 찾아 바로 대화방에 초대하고 실행할 수 있습니다.
+- **브라우저·CLI 에이전트 통합** · `Claude Code`, `Codex`, `Gemini CLI`, `Cursor`, `Antigravity`, `Kimi Code`, `Aside`, `피클(패스키 QR)`, 그리고 **Ego Browser** 기반 `메타 뮤즈(Muse)` · `ChatGPT Dots` · `Claude Duet` 원클릭 연결과 자동 재연결을 지원합니다.
+- **매일 업무 예약** · 톡방 상단의 달력 버튼에서 한국 시간(KST) 기준 실행 시각, 담당 봇, 업무를 예약합니다. 맥이 꺼져 있던 동안 놓친 회차는 서버가 다시 켜진 뒤 가장 최근 1회차만 담당 봇이 준비됐을 때 실행합니다.
+- **나와의 채팅 & 콘텐츠 초안** · 글·사진·영상(최대 25MB)·링크(오픈그래프 미리보기)를 메모하고, 메모를 골라 블로그·스레드·인스타그램용 초안을 각각 작성·저장하거나 AI 프롬프트로 복사할 수 있습니다.
+- **휴대폰 PWA & 오프라인 백그라운드 동기화** · Tailscale Serve QR로 휴대폰 Chrome에 앱처럼 설치합니다. 맥에 닿지 않을 때도 오프라인 캐시에 메모를 먼저 저장하고, 맥이 다시 연결되면 Web Push 동기화 알림으로 대기 중인 메모를 자동 전송합니다.
 
-1. **macOS**에 [Node.js](https://nodejs.org/) **22.18 이상**을 설치합니다.
-2. 봇톡스 소스 배포본을 풀고, 그 폴더에서 터미널을 엽니다.
-3. 다음 명령을 실행합니다.
+## 지원하는 에이전트 한눈에 보기
+
+| 구분 | 지원 대상 | 연결 방식 |
+| --- | --- | --- |
+| 로컬 CLI / 앱 | Claude Code, Codex, Gemini CLI, Cursor, Antigravity, Kimi Code, Aside | 설정 → 도구 옆 **연결** (또는 `node bottalks.mjs connect <도구>`) |
+| 로컬 · 원격 OpenBot | 같은 PC OpenBot, Tailscale SSH 원격 VPS OpenBot, 원격 MCP + 웹훅 루틴 | 원클릭 로컬 연결 · Tailscale SSH 자동 탐색 · OAuth 2.1 MCP + 서명 웹훅 |
+| 원격 Tailscale 서버 | 리눅스 VPS / 다른 PC의 OpenBot, `claude`, `codex`, `gemini`, Claude 세션 | 설정 → Tailscale → **다른 PC** 연결 (SSH 키 기반) |
+| 브라우저 에이전트 | 메타 뮤즈(Muse), ChatGPT Dots, Claude Duet | Ego Browser(`ego lite`) 탭 자동 연결 및 재연결 |
+| 외부 웹 / 패스키 | 피클(Pickle), 키링, 그록봇 등 | 패스키 QR 로그인 또는 Tailscale Funnel 웹 연결(선택) |
+
+자세한 연결 절차는 [에이전트 연결 안내](docs/agents.ko.md)를 참고하세요.
+
+## 맥(macOS)에서 시작
+
+1. **Node.js 22.18 이상**을 설치합니다. ([nodejs.org](https://nodejs.org/)) — 별도의 `npm install`은 필요하지 않습니다.
+2. 저장소를 클론하거나 봇톡스 소스 배포본의 압축을 푼 뒤 해당 폴더로 이동합니다.
+3. 아래 명령을 실행합니다.
 
 ```sh
+git clone https://github.com/leecg39/BotTalks.git
+cd BotTalks
 node bottalks.mjs setup
 node bottalks.mjs open
 ```
 
-첫 명령은 맥 로그인 시 봇톡스 서버가 시작되도록 등록합니다. 두 번째 명령이 브라우저에서 개인 봇톡스를 엽니다. 기본 주소는 `127.0.0.1:49610`입니다. 먼저 **나와의 채팅**에 메모를 하나 저장해 보세요. 에이전트 연결은 [에이전트 연결 안내](docs/agents.ko.md)를 따라 선택할 수 있습니다.
+- `node bottalks.mjs setup`은 맥 로그인 시 봇톡스 서버(`com.bottalks.server`)가 자동 시작되도록 등록합니다.
+- `node bottalks.mjs open`은 기본 브라우저에서 개인 봇톡스를 엽니다. 기본 주소는 `http://127.0.0.1:49610`입니다.
+- 메뉴 막대에 **봇톡스** 상태 아이콘과 로그인 시 자동 열기를 추가하려면 `bash macos/menu-bar/install.sh`를 실행합니다(macOS Command Line Tools 필요). 초록색 점은 서버 정상 응답을 뜻하며, 마우스를 올리면 최근 휴대폰 접속 여부도 확인할 수 있습니다.
 
-맥 로그인 시 브라우저 창까지 열고 메뉴 막대에 **봇톡스** 바로가기를 추가하려면 `bash macos/menu-bar/install.sh`를 실행합니다. 초록색 점은 맥에서 봇톡스 서버가 응답하고 있다는 뜻입니다. 점 위에 마우스를 올리면 최근 휴대폰 접속 여부도 볼 수 있습니다. 메뉴 막대 바로가기 제작에는 macOS Command Line Tools가 필요합니다.
-
-### 윈도우에서 시작
+## 윈도우(Windows)에서 시작
 
 1. [Node.js 윈도우 설치 프로그램](https://nodejs.org/en/download/)으로 **22.18 이상**을 설치합니다.
-2. 압축을 풀고 파일 탐색기에서 `bottalks.mjs`가 있는 폴더를 엽니다. 탐색기 주소창에 `powershell`을 입력하고 Enter를 누릅니다.
-3. `node .\bottalks.mjs open`을 실행하면 기본 브라우저에 봇톡스가 열립니다. 배포본에 `bottalks.cmd`가 있고 윈도우에서 실행이 허용되면 더블클릭으로도 열 수 있습니다.
+2. 저장소 또는 배포본 폴더를 열고, 파일 탐색기 주소창에 `powershell`을 입력해 터미널을 엽니다.
+3. `node .\bottalks.mjs open`을 실행하면 기본 브라우저에 봇톡스가 열립니다(배포본의 `bottalks.cmd` 더블클릭 실행도 가능).
+4. 윈도우 로그인 시 서버를 자동 시작하려면 같은 PowerShell 창에서 `node .\bottalks.mjs setup`을 실행합니다(Windows Script Host 필요).
 
-윈도우 로그인 시 서버도 시작하려면 같은 PowerShell 창에서 `node .\bottalks.mjs setup`을 실행합니다. 시작 프로그램에서 Windows Script Host를 실행할 수 있어야 합니다.
+윈도우의 데이터는 사용자 폴더 아래 `.bottalks`에 저장됩니다. 로그인 자동 실행과 휴대폰 연결은 윈도우 실기기에서 추가 검증이 필요합니다.
 
-윈도우의 대화와 메모는 사용자 폴더의 `.bottalks`에 저장됩니다. 로그인 자동 실행과 휴대폰 연결은 윈도우 실기기에서 검증이 필요합니다.
+## 휴대폰(Android Chrome) 설치 및 오프라인 동기화
 
-### 안드로이드 Chrome에서 설치
+1. 맥과 휴대폰에 [Tailscale](https://tailscale.com/download)을 설치하고 같은 계정으로 로그인합니다.
+2. Tailscale 관리 콘솔의 **DNS → HTTPS Certificates**에서 HTTPS를 켭니다. ([Tailscale HTTPS 안내](https://tailscale.com/docs/how-to/set-up-https-certificates))
+   - HTTPS가 꺼져 있으면 HTTP로 열릴 수 있으나, Chrome 홈 화면 설치(PWA)와 백그라운드 동기화 알림에는 HTTPS가 필요합니다.
+3. 맥의 봇톡스 **설정 → Tailscale → 휴대폰에서 열기 → 켜기**를 누릅니다.
+   - 화면에 표시되는 QR 코드에는 봇톡스 접속 키가 포함되어 있으므로 본인 기기에서만 스캔하세요.
+4. 휴대폰 카메라로 QR을 스캔해 **Chrome**에서 열고, **⋮ → 홈 화면에 추가 → 설치**를 선택합니다.
+5. 앱이 닫혀 있을 때도 자동 동기화하려면 폰의 **설정 → 나와의 채팅 → 동기화 알림 켜기**에서 알림 권한을 허용합니다.
 
-1. 맥과 휴대폰에 [Tailscale](https://tailscale.com/download)을 설치하고 같은 계정으로 연결합니다.
-2. Tailscale 관리자 화면의 **DNS → HTTPS Certificates**에서 HTTPS를 켭니다. 인증서를 발급받을 장치의 Tailscale 주소는 공개 인증서 기록에 남습니다. [Tailscale HTTPS 안내](https://tailscale.com/docs/how-to/set-up-https-certificates)
-3. 맥의 봇톡스 **설정 → Tailscale → 휴대폰에서 열기**를 켭니다. 화면에 뜬 QR에는 봇톡스 접속 권한이 들어 있으므로 자기 기기에서만 스캔합니다.
-4. 폰 기본 카메라로 QR을 찍고 링크를 **Chrome**에서 엽니다. **⋮ → 홈 화면에 추가 → 설치**를 누릅니다.
-5. 앱을 닫아 둔 동안도 동기화하려면 폰의 **설정 → 나와의 채팅 → 동기화 알림 켜기**를 누르고 알림 권한을 허용합니다.
+오프라인 상태에서 저장한 메모와 첨부 파일(파일당 최대 25MB)은 먼저 휴대폰에 캐시되고, 맥과 Tailscale이 다시 연결되면 자동으로 업로드됩니다.
 
-오프라인에서 저장한 메모는 먼저 폰에 남습니다. 사진과 영상은 파일당 25MB까지 첨부할 수 있습니다. 맥에서 봇톡스와 Tailscale이 다시 연결되면 폰에 동기화 신호를 보냅니다. 폰이 오프라인이거나 Android에서 Chrome을 강제 종료한 경우에는 동기화가 늦어질 수 있습니다. 앱을 다시 열어도 자동으로 동기화를 재개합니다.
+### Tailscale 권한 오류 (`Access denied`) 해결
 
-## 데이터와 업데이트
+macOS 표준(비-관리자) 계정이나 리눅스에서 **휴대폰에서 열기** 또는 **웹 연결**을 켤 때 `Access denied: serve config denied` 오류가 나타나면, 해당 기기의 관리자 계정 터미널에서 아래 명령을 **1회** 실행해 Tailscale CLI 권한을 부여하세요.
 
-- 맥 데이터 폴더는 `~/.bottalks`입니다. 대화·메모·첨부·설정·접속 키가 이곳에 기록됩니다. 로그인 서비스는 `com.bottalks.`로 시작합니다.
-- 개인용 봇톡스는 로컬에서 열고, 휴대폰 연결은 Tailscale Serve를 사용합니다. 웹 에이전트용 공개 연결은 설정에서 따로 켜는 선택 기능입니다.
-- 동기화 알림은 내용이 없는 푸시를 Chrome에 보내며, 실제 메모는 폰에서 Tailscale을 통해 맥으로 전송합니다. URL 미리보기는 맥에서 공개 페이지와 그 페이지가 지정한 대표 이미지를 조회합니다.
-- 상태 확인은 `node bottalks.mjs status`입니다. `node bottalks.mjs uninstall`은 봇톡스 자동 실행을 해제합니다. 대화와 메모는 맥의 데이터 폴더에 남습니다.
-- 업데이트할 때 새 봇톡스 배포본을 풀고 새 폴더에서 `node bottalks.mjs setup`과 `node bottalks.mjs open`을 실행합니다. 봇톡스 배포본은 수동으로 업데이트합니다.
+```sh
+# macOS / Linux (관리자 계정에서 실행)
+sudo tailscale set --operator=<사용자이름>
+```
+
+```powershell
+# Windows (관리자 PowerShell에서 실행)
+tailscale set --operator=<사용자이름>
+```
+
+## 자주 쓰는 명령어
+
+```sh
+node bottalks.mjs status     # 서버·브릿지·에이전트 연결 상태 확인
+node bottalks.mjs open       # 브라우저에서 봇톡스 열기
+node bottalks.mjs setup      # 자동 실행 등록 및 최신 코드 반영
+node bottalks.mjs uninstall  # 자동 실행 해제 (대화·메모 데이터는 유지)
+```
+
+## 데이터·보안과 업데이트
+
+- **데이터 위치:** 맥/리눅스는 `~/.bottalks`, 윈도우는 `%USERPROFILE%\.bottalks`에 대화·메모·첨부·설정·접속 키가 저장됩니다. 로그인 서비스 접두사는 `com.bottalks.`입니다.
+- **네트워크 분리:** 방 주인 화면과 관리 API(`127.0.0.1:49610`)는 로컬과 Tailscale Serve(내 tailnet 내부)에서만 열립니다. 외부 웹 에이전트용 공개 연결(`PORT+20`, Tailscale Funnel)은 설정에서 별도로 켜는 선택 기능이며, 초대된 방의 손님 권한만 부여합니다.
+- **토큰 보호:** 원격 SSH 서버의 OpenBot automation 토큰은 원격 프로세스 메모리 내부에서만 읽고 외부로 출력하거나 로컬에 저장하지 않습니다.
+- **업데이트:** 새 배포본이나 최신 `main`을 받은 뒤 `node bottalks.mjs setup`과 `node bottalks.mjs open`을 실행합니다.
 
 ## 개발과 라이선스
 
-`npm test`로 테스트하고 `npm run release:build`로 소스 배포본과 SHA-256 체크섬을 만듭니다. [릴리스 준비 안내](docs/releasing.md) · [MIT 라이선스](LICENSE) · [제3자 고지](THIRD-PARTY-NOTICES.md)
+- **요구 사항:** Node.js `>= 22.18` (외부 npm 패키지 없음)
+- **테스트 실행:** `npm test`
+- **소스 배포본 빌드:** `npm run release:build` (`dist/` 아래 배포 아카이브와 SHA-256 체크섬 생성)
+
+[릴리스 준비 안내](docs/releasing.md) · [MIT 라이선스](LICENSE) · [제3자 고지](THIRD-PARTY-NOTICES.md)
