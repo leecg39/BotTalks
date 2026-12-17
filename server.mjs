@@ -18,7 +18,7 @@ import { startOfficeSync } from './office-sync.mjs'
 import { settings, PORT, HOME, BOTTALKS_DISTRIBUTION } from './settings.mjs'
 import { localPeers } from './peers.mjs'
 import { orcaSend } from './orca-relay.mjs'
-import { classifySshError, normalizeRemotePeers, createRemoteAgentRunner } from './remote-agents.mjs'
+import { classifySshError, normalizeRemotePeers, createRemoteAgentRunner, fetchRemoteOpenBotAvatars } from './remote-agents.mjs'
 import { version as appVersion } from './app.mjs'
 import { startWebGuest, webStore, WEB_MUX, PRESETS, guestOf } from './webguest.mjs'
 import { openBotStore, testOpenBotWebhook, validateConfigInput } from './openbot-webhook.mjs'
@@ -95,7 +95,11 @@ async function peersOf(m) { // 다른 컴퓨터의 쉬는 세션은 원격 제�
   try {
     const l = JSON.parse(String(r.out || '').trim())
     if (!Array.isArray(l)) throw new Error('invalid')
-    if (m.ssh) return { id: m.id, label: m.label, error: null, sessions: normalizeRemotePeers(m.id, l) }
+    if (m.ssh) {
+      const sessions = normalizeRemotePeers(m.id, l)
+      syncRemoteOpenBotAvatars(m, sessions)
+      return { id: m.id, label: m.label, error: null, sessions }
+    }
     return { id: m.id, label: m.label, error: null, sessions: l.map((x) => ({ ...x, key: x.appId || x.sessionId, mux: x.appId ? 'Claude 앱' : '터미널', harness: 'claude', machine: m.id })) }
   } catch {
     return { id: m.id, label: m.label, error: m.ssh ? classifySshError(r.err, r.code) : '연결 안 됨', sessions: [] }
@@ -250,6 +254,59 @@ const PROGRAMS = new Set([PICKLE, MUSE, ASIDE, OPENBOT, DOTS, TOOL, ...Object.ke
 // 피클·뮤즈의 이름과 아바타: 다리가 앱에서 읽어 올려 주고, 화면이 그걸 쓴다
 const PROF = path.join(HOME, 'profiles.json')
 const profiles = () => { try { return JSON.parse(fs.readFileSync(PROF, 'utf8')) } catch { return {} } }
+const detectAvatarExt = (buf) => {
+  if (!Buffer.isBuffer(buf) || buf.length < 12 || buf.length > 1500000) return null
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png'
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg'
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'webp'
+  return null
+}
+function saveOpenBotAvatar(agentId, buf, sig = '') {
+  const id = String(agentId || '').trim()
+  if (!/^[A-Za-z0-9_.-]{1,80}$/.test(id)) return null
+  const ext = detectAvatarExt(buf)
+  if (!ext) return null
+  const fileName = createHash('sha256').update(buf).digest('hex').slice(0, 24) + '.' + ext
+  const target = path.join(MEDIA, fileName)
+  if (!fs.existsSync(target)) fs.writeFileSync(target, buf, { mode: 0o600 })
+  const pr = profiles()
+  const key = 'openbot:' + id
+  const cleanSig = String(sig || '').slice(0, 160)
+  if (pr[key]?.avatar !== fileName || pr[key]?.sig !== cleanSig) {
+    pr[key] = { avatar: fileName, ...(cleanSig ? { sig: cleanSig } : {}), at: Date.now() }
+    fs.writeFileSync(PROF + '.tmp', JSON.stringify(pr), { mode: 0o600 })
+    fs.renameSync(PROF + '.tmp', PROF)
+  }
+  return fileName
+}
+function missingOpenBotAvatarIds(items) {
+  const pr = profiles()
+  const need = []
+  for (const x of items || []) {
+    const id = x?.agentId || x?.id
+    const sig = x?.avatarSig
+    if (!id || !sig || !/^[A-Za-z0-9_.-]{1,80}$/.test(id)) continue
+    const cur = pr['openbot:' + id]
+    if (!cur || cur.sig !== sig || !cur.avatar || !fs.existsSync(path.join(MEDIA, cur.avatar))) need.push(id)
+  }
+  return need
+}
+const remoteAvatarBusy = new Set()
+function syncRemoteOpenBotAvatars(m, sessions) {
+  if (!m?.ssh || remoteAvatarBusy.has(m.id)) return
+  const need = missingOpenBotAvatarIds(sessions.filter((s) => s.remote?.kind === 'openbot').map((s) => ({ agentId: s.remote.agentId, avatarSig: s.avatarSig })))
+  if (!need.length) return
+  remoteAvatarBusy.add(m.id)
+  fetchRemoteOpenBotAvatars(m, need, { sshArgs: SSH })
+    .then((items) => {
+      for (const it of items) {
+        if (!it?.id || !it?.b64) continue
+        try { saveOpenBotAvatar(it.id, Buffer.from(String(it.b64), 'base64'), it.sig) } catch {}
+      }
+    })
+    .catch(() => {})
+    .finally(() => remoteAvatarBusy.delete(m.id))
+}
 // 피클 카드(요청 카드: 선택·승인·인증번호·로그인·원격 브라우저). 다리가 올리고, 답은 방 주인(화면)만 한다.
 // 답에 든 값(인증번호 등)은 방 파일에 쓰지 않고 이 메모리 줄에만 두었다가 다리가 가져가면 지운다
 const answers = []
@@ -398,7 +455,8 @@ http.createServer(async (q, s) => {
     if (seg[1] === 'hello') return send({ app: 'agenttalk', version: VERSION, dir: DIR, pid: process.pid })   // 판·자리: 플러그인이 새 판이면 옛 서버를 바꿔 띄운다
     const tok = q.headers['x-agenttalk'], isOwner = same(tok, OWNER), isPlugin = !isOwner && same(tok, PLUG)
     let body = {}
-    if (q.method === 'POST') { const bs = []; let n = 0; for await (const d of q) { bs.push(d); n += d.length; if (n > 200000) throw bad('글이 너무 깁니다', 413) } const b = Buffer.concat(bs).toString('utf8'); try { body = JSON.parse(b || '{}') } catch { throw bad('잘못된 요청') } }
+    const maxBody = (seg[1] === 'media' || (seg[1] === OPENBOT && seg[2] === 'avatar') || ((seg[1] === MUSE || seg[1] === PICKLE) && seg[2] === 'profile')) ? 2500000 : 200000
+    if (q.method === 'POST') { const bs = []; let n = 0; for await (const d of q) { bs.push(d); n += d.length; if (n > maxBody) throw bad('글이 너무 깁니다', 413) } const b = Buffer.concat(bs).toString('utf8'); try { body = JSON.parse(b || '{}') } catch { throw bad('잘못된 요청') } }
     if (seg[1] === 'self-chat') {
       if (!isOwner) throw bad('권한 없음', 403)
       if (seg[2] === 'push') {
@@ -552,9 +610,23 @@ http.createServer(async (q, s) => {
       return send({ seats: [...rooms.values()].filter((r) => r.ready && r.status !== 'done').flatMap((r) => r.people.filter((p) => p.machine === TOOL && ['invited', 'joined'].includes(p.state)).map((p) => ({ pid: p.id, room: r.id, name: p.name, code: `${PORT}.${r.id}.${p.token}` }))) })
     }
     if (seg[1] === OPENBOT && isOwner) { // OpenBot 로컬 다리: 에이전트 목록을 올리고(POST), 맡을 자리를 받아 간다
+      if (seg[2] === 'avatar' && q.method === 'POST') {
+        const avatar = saveOpenBotAvatar(body.id, Buffer.from(String(body.b64 || ''), 'base64'), body.sig)
+        if (!avatar) throw bad('유효한 이미지가 아닙니다')
+        return send({ ok: true, avatar })
+      }
       openbotSeen = Date.now()
-      if (q.method === 'POST' && Array.isArray(body.agents)) openbotList = body.agents.slice(0, 60).map((x) => ({ id: String(x.id || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 80), name: String(x.name || x.id || 'OpenBot').replace(/\s+/g, ' ').trim().slice(0, 60), status: x.status === 'running' ? 'running' : 'idle' })).filter((x) => x.id)
-      return send({ seats: [...rooms.values()].filter((r) => r.ready && r.status !== 'done').flatMap((r) => r.people.filter((p) => p.machine === OPENBOT && ['invited', 'joined'].includes(p.state)).map((p) => ({ room: r.id, pid: p.id, name: p.name, agentId: p.sessionId, topic: r.title || r.topic, code: `${PORT}.${r.id}.${p.token}` }))) })
+      let needAvatars = []
+      if (q.method === 'POST' && Array.isArray(body.agents)) {
+        openbotList = body.agents.slice(0, 60).map((x) => ({
+          id: String(x.id || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 80),
+          name: String(x.name || x.id || 'OpenBot').replace(/\s+/g, ' ').trim().slice(0, 60),
+          status: x.status === 'running' ? 'running' : 'idle',
+          ...(typeof x.avatarSig === 'string' && x.avatarSig.length <= 160 ? { avatarSig: x.avatarSig } : {}),
+        })).filter((x) => x.id)
+        needAvatars = missingOpenBotAvatarIds(openbotList)
+      }
+      return send({ seats: [...rooms.values()].filter((r) => r.ready && r.status !== 'done').flatMap((r) => r.people.filter((p) => p.machine === OPENBOT && ['invited', 'joined'].includes(p.state)).map((p) => ({ room: r.id, pid: p.id, name: p.name, agentId: p.sessionId, topic: r.title || r.topic, code: `${PORT}.${r.id}.${p.token}` }))), needAvatars })
     }
     if (seg[1] === ASIDE && isOwner) { // 어사이드 다리: 세션 목록을 올리고(POST), 맡을 자리를 받아 간다
       asideSeen = Date.now()
@@ -605,7 +677,7 @@ http.createServer(async (q, s) => {
       // 손으로 옮기지 않은 방(새 방 등)은 그 무리 맨 위에 마지막 메시지 시각 순
       const ord = readOrder(), idx = (r) => ord.indexOf(r.id), lastAt = (r) => r.messages.filter((m) => m.kind !== 'note').at(-1)?.at || r.createdAt
       const cmp = (a, b) => (!!b.pin - !!a.pin) || ((idx(a) < 0) !== (idx(b) < 0) ? (idx(a) < 0 ? -1 : 1) : idx(a) >= 0 ? idx(a) - idx(b) : lastAt(b) - lastAt(a))
-      if (q.method === 'GET') return send({ desk: desks.size > 0 || Date.now() - deskSeen < 35000, profiles: profiles(), rooms: [...rooms.values()].filter((r) => isOwner || plugOK(r)).sort(cmp).map((r) => ({ id: r.id, topic: r.topic, title: r.title || null, archived: !!r.archived, pin: !!r.pin, plugins: plugOK(r), lastAt: lastAt(r), unread: isOwner ? unreadOf(r) : 0, status: r.status, createdAt: r.createdAt, count: r.people.filter((p) => p.state !== 'left').length || r.people.length, hs: (r.people.some((p) => p.state !== 'left') ? r.people.filter((p) => p.state !== 'left') : r.people).map((p) => p.harness || (PROGRAMS.has(p.machine) ? p.machine : 'claude')) })) }) // hs: 목록 앞 로고(12-01)
+      if (q.method === 'GET') return send({ desk: desks.size > 0 || Date.now() - deskSeen < 35000, profiles: profiles(), rooms: [...rooms.values()].filter((r) => isOwner || plugOK(r)).sort(cmp).map((r) => ({ id: r.id, topic: r.topic, title: r.title || null, archived: !!r.archived, pin: !!r.pin, plugins: plugOK(r), lastAt: lastAt(r), unread: isOwner ? unreadOf(r) : 0, status: r.status, createdAt: r.createdAt, count: r.people.filter((p) => p.state !== 'left').length || r.people.length, hs: (r.people.some((p) => p.state !== 'left') ? r.people.filter((p) => p.state !== 'left') : r.people).map((p) => { const obId = p.remote?.kind === 'openbot' ? p.remote.agentId : (p.machine === OPENBOT ? p.sessionId : null); return obId ? 'openbot:' + obId : (p.harness || (PROGRAMS.has(p.machine) ? p.machine : 'claude')) }) })) }) // hs: 목록 앞 로고(12-01)
       if (body.kind === 'chat') { // 새 대화: 에이전트만 골라 연다(1~10명). who = [{machine, key}]
         const want = Array.isArray(body.who) ? body.who : []
         if (want.length < 1 || want.length > 10) throw bad('에이전트를 1~10명 골라 주세요')

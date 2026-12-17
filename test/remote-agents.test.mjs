@@ -411,3 +411,128 @@ exit 1
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('OpenBot 에이전트 프로필 사진: 로컬 업로드(/api/openbot/avatar)와 원격 avatarSig 자동 동기화가 profiles·media·rooms.hs에 반영된다', { timeout: 60000 }, async () => {
+  const H = fs.mkdtempSync(path.join(os.tmpdir(), 'bottalks-ob-avatar-'))
+  const PORT = 49317
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4a10000000049454e44ae426082', 'hex')
+  const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([20, 0, 0, 0]), Buffer.from('WEBP'), Buffer.from('VP8 '), Buffer.alloc(12)])
+
+  const obSrv = http.createServer((req, res) => {
+    if (req.url === '/v1/agents') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify([{ id: 'agent-rem-av', name: '원격아바타봇', status: 'idle' }]))
+    }
+    res.writeHead(404); res.end()
+  })
+  await new Promise((ok) => obSrv.listen(0, '127.0.0.1', ok))
+  const obPort = obSrv.address().port
+
+  const remObRoot = path.join(H, 'rem-openbot')
+  const remAuto = path.join(remObRoot, 'automation')
+  const remAvDir = path.join(remObRoot, 'avatars', 'agents', 'agent-rem-av')
+  fs.mkdirSync(remAuto, { recursive: true })
+  fs.mkdirSync(remAvDir, { recursive: true })
+  fs.writeFileSync(path.join(remAuto, 'url'), `http://127.0.0.1:${obPort}\n`, { mode: 0o600 })
+  fs.writeFileSync(path.join(remAuto, 'token'), 'ob_test_av_tok\n', { mode: 0o600 })
+  fs.writeFileSync(path.join(remAvDir, 'pic.webp'), WEBP)
+
+  const fakeBin = path.join(H, 'bin')
+  fs.mkdirSync(fakeBin, { recursive: true })
+  fs.writeFileSync(path.join(fakeBin, 'ssh'), `#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -T|-N) shift ;;
+    -o) shift 2 ;;
+    *) break ;;
+  esac
+done
+HOST="$1"; shift
+CMD="$*"
+if [ "$HOST" = "srv-av" ]; then
+  exec /bin/sh -c "$CMD"
+fi
+exit 255
+`, { mode: 0o755 })
+
+  fs.writeFileSync(path.join(H, 'config.json'), JSON.stringify({
+    owner: '테스터',
+    machines: [{ id: 'srv-av', label: 'srv-av', ssh: 'srv-av' }],
+    office: { enabled: false },
+  }), { mode: 0o600 })
+
+  const srv = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
+    env: {
+      ...process.env,
+      AGENTTALK_HOME: H,
+      AGENTTALK_PORT: String(PORT),
+      AGENTTALK_NO_OFFICE: '1',
+      AGENTTALK_NO_AUTOUPDATE: '1',
+      OPENBOT_AUTOMATION_DIR: remAuto,
+      OPENBOT_NO_SUDO: '1',
+      PATH: `${fakeBin}:${process.env.PATH || ''}`,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+
+  try {
+    for (let i = 0; i < 60; i++) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${PORT}/api/hello`)
+        if (r.ok) break
+      } catch {}
+      await nap(150)
+    }
+    const own = fs.readFileSync(path.join(H, 'owner.token'), 'utf8').trim()
+    const api = async (p, body) => {
+      const r = await fetch(`http://127.0.0.1:${PORT}/api/${p}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { 'x-agenttalk': own, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { s: r.status, j: await r.json().catch(() => ({})) }
+    }
+
+    // 1) 로컬 OpenBot 에이전트 avatarSig -> needAvatars -> /api/openbot/avatar 저장
+    const regLocal = await api('openbot', { agents: [{ id: 'agent-loc-av', name: '로컬아바타봇', status: 'idle', avatarSig: 'a.png:68:100' }] })
+    assert.equal(regLocal.s, 200)
+    assert.deepEqual(regLocal.j.needAvatars, ['agent-loc-av'])
+
+    const upLocal = await api('openbot/avatar', { id: 'agent-loc-av', ext: 'png', sig: 'a.png:68:100', b64: PNG.toString('base64') })
+    assert.equal(upLocal.s, 200)
+    assert.match(upLocal.j.avatar, /^[0-9a-f]{24}\.png$/)
+
+    // 같은 sig면 다시 요청하지 않음
+    const regLocal2 = await api('openbot', { agents: [{ id: 'agent-loc-av', name: '로컬아바타봇', status: 'idle', avatarSig: 'a.png:68:100' }] })
+    assert.deepEqual(regLocal2.j.needAvatars, [])
+
+    // 2) 원격 OpenBot 아바타 자동 동기화 확인
+    await api('peers?v=2')
+    let roomsRes
+    for (let i = 0; i < 30; i++) {
+      roomsRes = await api('rooms')
+      if (roomsRes.j.profiles?.['openbot:agent-rem-av']?.avatar) break
+      await nap(200)
+    }
+    const locFile = roomsRes.j.profiles?.['openbot:agent-loc-av']?.avatar
+    const remFile = roomsRes.j.profiles?.['openbot:agent-rem-av']?.avatar
+    assert.ok(locFile && locFile.endsWith('.png'), JSON.stringify(roomsRes.j.profiles))
+    assert.ok(remFile && remFile.endsWith('.webp'), JSON.stringify(roomsRes.j.profiles))
+
+    // 3) /api/media 에서 실제 서빙 확인 + 방 목록 hs에 openbot:<agentId> 포함 확인
+    const mRes = await fetch(`http://127.0.0.1:${PORT}/api/media/${remFile}`, { headers: { 'x-agenttalk': own } })
+    assert.equal(mRes.status, 200)
+    assert.equal(mRes.headers.get('content-type'), 'image/webp')
+
+    const created = await api('rooms', { kind: 'chat', who: [{ machine: 'srv-av', key: 'remote-openbot:agent-rem-av' }] })
+    assert.equal(created.s, 200)
+    const listAfter = await api('rooms')
+    const foundRoom = listAfter.j.rooms.find((r) => r.id === created.j.id)
+    assert.deepEqual(foundRoom.hs, ['openbot:agent-rem-av'])
+  } finally {
+    srv.kill('SIGTERM')
+    await nap(300)
+    obSrv.close()
+    fs.rmSync(H, { recursive: true, force: true })
+  }
+})

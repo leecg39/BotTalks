@@ -90,19 +90,49 @@ async function openbotRequest(target, method, apiPath, body, timeoutMs = 30000) 
   }
 }
 
+export function findLocalOpenBotAvatar(agentId, baseDir = path.dirname(automationDir())) {
+  if (!agentId || !/^[A-Za-z0-9_.-]{1,80}$/.test(agentId)) return null
+  const dir = path.join(baseDir, 'avatars', 'agents', agentId)
+  try {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null
+    let best = null
+    for (const fn of fs.readdirSync(dir)) {
+      const low = fn.toLowerCase()
+      if (!/\.(png|jpe?g|webp)$/.test(low)) continue
+      const fp = path.join(dir, fn)
+      let st
+      try { st = fs.statSync(fp) } catch { continue }
+      if (!st.isFile() || st.size <= 0 || st.size > 1500000) continue
+      if (!best || st.mtimeMs > best.mtimeMs) {
+        const ext = low.endsWith('.png') ? 'png' : low.endsWith('.webp') ? 'webp' : 'jpg'
+        best = { filePath: fp, ext, mtimeMs: st.mtimeMs, sig: `${fn}:${st.size}:${Math.floor(st.mtimeMs / 1000)}` }
+      }
+    }
+    return best
+  } catch {
+    return null
+  }
+}
+
 export async function listOpenBotAgents() {
   const target = readOpenBotConnection()
   if (!target) return null
+  const baseDir = path.dirname(target.dir)
   try {
     const agents = await openbotRequest(target, 'GET', '/v1/agents', undefined, 10000)
     if (!Array.isArray(agents)) return []
     return agents
       .filter((a) => a && typeof a.id === 'string' && a.id.trim())
-      .map((a) => ({
-        id: String(a.id).trim(),
-        name: String(a.name || a.id).replace(/\s+/g, ' ').trim().slice(0, 60),
-        status: a.status === 'running' ? 'running' : 'idle',
-      }))
+      .map((a) => {
+        const id = String(a.id).trim()
+        const av = findLocalOpenBotAvatar(id, baseDir)
+        return {
+          id,
+          name: String(a.name || id).replace(/\s+/g, ' ').trim().slice(0, 60),
+          status: a.status === 'running' ? 'running' : 'idle',
+          ...(av ? { avatarSig: av.sig } : {}),
+        }
+      })
   } catch (e) {
     log('에이전트 목록 실패', e.message)
     return null
@@ -242,8 +272,21 @@ async function run() {
       listedAt = Date.now()
     }
     try {
-      const { seats: got } = await api('POST', '/api/openbot', { body: { agents } })
+      const { seats: got, needAvatars } = await api('POST', '/api/openbot', { body: { agents } })
       for (const s of got || []) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s) }
+      if (Array.isArray(needAvatars) && needAvatars.length) {
+        const baseDir = path.dirname(automationDir())
+        for (const aid of needAvatars.slice(0, 20)) {
+          const av = findLocalOpenBotAvatar(aid, baseDir)
+          if (!av) continue
+          try {
+            const b64 = fs.readFileSync(av.filePath).toString('base64')
+            await api('POST', '/api/openbot/avatar', { body: { id: aid, ext: av.ext, sig: av.sig, b64 } })
+          } catch (e) {
+            log('아바타 올리기 실패', aid, e.message)
+          }
+        }
+      }
     } catch (e) {
       log('대화방 서버 연결 실패', e.message)
     }

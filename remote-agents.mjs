@@ -46,6 +46,7 @@ export function normalizeRemotePeers(machineId, items) {
       if (seen.has(key)) continue
       seen.add(key)
       const name = String(x.name || agentId).replace(/\s+/g, ' ').trim().slice(0, 60) || agentId
+      const avatarSig = typeof x.avatarSig === 'string' && x.avatarSig.length <= 160 ? x.avatarSig : null
       out.push({
         key,
         name,
@@ -54,6 +55,7 @@ export function normalizeRemotePeers(machineId, items) {
         harness: 'openbot',
         machine: machineId,
         remote: { kind: 'openbot', agentId },
+        ...(avatarSig ? { avatarSig } : {}),
         program: true,
       })
       continue
@@ -386,6 +388,120 @@ except Exception as e:
 
 const RUNNER_B64 = Buffer.from(REMOTE_RUNNER_PY, 'utf8').toString('base64')
 const RUNNER_CMD = `python3 -c "import base64,sys;exec(base64.b64decode(sys.argv[1]))" '${RUNNER_B64}'`
+
+const AVATAR_FETCH_PY = String.raw`
+import base64, json, os, re, subprocess, sys
+
+def read_avatars(agent_ids, base_dirs):
+    out = []
+    safe_re = re.compile(r'^[A-Za-z0-9_.-]{1,80}$')
+    for aid in agent_ids[:20]:
+        if not isinstance(aid, str) or not safe_re.match(aid):
+            continue
+        for base in base_dirs:
+            ad = os.path.join(base, "avatars", "agents", aid)
+            try:
+                if not os.path.isdir(ad):
+                    continue
+                best = None
+                for fn in os.listdir(ad):
+                    lo = fn.lower()
+                    if not (lo.endswith(".png") or lo.endswith(".jpg") or lo.endswith(".jpeg") or lo.endswith(".webp")):
+                        continue
+                    fp = os.path.join(ad, fn)
+                    st = os.stat(fp)
+                    if os.path.isfile(fp) and 0 < st.st_size <= 1500000 and (best is None or st.st_mtime > best[0]):
+                        best = (st.st_mtime, fn, st.st_size, fp)
+                if best:
+                    with open(best[3], "rb") as f:
+                        raw = f.read(1500001)
+                    if 0 < len(raw) <= 1500000:
+                        ext = best[1].rsplit(".", 1)[-1].lower()
+                        if ext == "jpeg":
+                            ext = "jpg"
+                        out.append({
+                            "id": aid,
+                            "ext": ext,
+                            "sig": f"{best[1]}:{best[2]}:{int(best[0])}",
+                            "b64": base64.b64encode(raw).decode("ascii"),
+                        })
+                        break
+            except Exception:
+                continue
+    return out
+
+try:
+    payload = json.loads(sys.stdin.read() or "{}")
+    ids = payload.get("ids") if isinstance(payload.get("ids"), list) else []
+    base_dirs = []
+    if os.environ.get("OPENBOT_AUTOMATION_DIR"):
+        base_dirs.append(os.path.dirname(os.environ["OPENBOT_AUTOMATION_DIR"]))
+    base_dirs.append(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "OpenBot"))
+    base_dirs.append(os.path.expanduser("~/Library/Application Support/OpenBot"))
+    svc_root = os.environ.get("OPENBOT_SERVICE_ROOT") or "/var/lib/openbot"
+    base_dirs.append(os.path.join(svc_root, ".config", "OpenBot"))
+    if os.environ.get("APPDATA"):
+        base_dirs.append(os.path.join(os.environ["APPDATA"], "OpenBot"))
+    items = read_avatars(ids, base_dirs)
+    if (
+        not items
+        and not payload.get("delegated")
+        and os.name == "posix"
+        and hasattr(os, "geteuid")
+        and os.geteuid() != 0
+        and os.environ.get("OPENBOT_NO_SUDO") != "1"
+        and os.path.exists(svc_root)
+        and len(sys.argv) > 1
+    ):
+        try:
+            res = subprocess.run(
+                ["sudo", "-n", "-u", "openbot", sys.executable, "-c", "import base64,sys;exec(base64.b64decode(sys.argv[1]))", sys.argv[1]],
+                input=json.dumps({"ids": ids, "delegated": True}, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if res.returncode == 0 and (res.stdout or "").strip():
+                sys.stdout.write(res.stdout)
+                sys.stdout.flush()
+                sys.exit(0)
+        except Exception:
+            pass
+    sys.stdout.write(json.dumps(items, ensure_ascii=False))
+    sys.stdout.flush()
+except Exception:
+    sys.stdout.write("[]")
+    sys.stdout.flush()
+`
+const AVATAR_B64 = Buffer.from(AVATAR_FETCH_PY, 'utf8').toString('base64')
+const AVATAR_CMD = `python3 -c "import base64,sys;exec(base64.b64decode(sys.argv[1]))" '${AVATAR_B64}'`
+
+export function fetchRemoteOpenBotAvatars(m, agentIds, { sshArgs = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8'], timeoutMs = 25000 } = {}) {
+  const ids = [...new Set((agentIds || []).filter((x) => typeof x === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(x)))].slice(0, 20)
+  if (!m?.ssh || !ids.length) return Promise.resolve([])
+  return new Promise((resolve) => {
+    const env = { ...process.env }
+    for (const k of Object.keys(env)) if (/^(ANTHROPIC_|CLAUDE)/.test(k)) delete env[k]
+    let c
+    try { c = spawn('ssh', [...sshArgs, m.ssh, AVATAR_CMD], { env, stdio: ['pipe', 'pipe', 'pipe'] }) } catch { return resolve([]) }
+    let out = ''
+    c.stdout.setEncoding('utf8')
+    const timer = setTimeout(() => { try { c.kill('SIGKILL') } catch {}; resolve([]) }, timeoutMs)
+    c.stdout.on('data', (d) => { if (out.length < 30e6) out += d })
+    c.stdin.on('error', () => {})
+    c.on('error', () => { clearTimeout(timer); resolve([]) })
+    c.on('close', () => {
+      clearTimeout(timer)
+      try {
+        const parsed = JSON.parse(out.trim())
+        resolve(Array.isArray(parsed) ? parsed : [])
+      } catch {
+        resolve([])
+      }
+    })
+    c.stdin.end(JSON.stringify({ ids }))
+  })
+}
 
 function parseRunnerOutput(out) {
   const trimmed = String(out || '').trim()

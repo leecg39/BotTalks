@@ -56,6 +56,29 @@ if "--remote" in sys.argv[1:]:
     ob_dirs.append("/var/lib/openbot/.config/OpenBot/automation")
     if os.environ.get("APPDATA"):
         ob_dirs.append(os.path.join(os.environ["APPDATA"], "OpenBot", "automation"))
+    def find_avatar_sig(auto_dir, aid):
+        try:
+            av_dir = os.path.join(os.path.dirname(auto_dir), "avatars", "agents", aid)
+            if not os.path.isdir(av_dir):
+                return None
+            best = None
+            for fn in os.listdir(av_dir):
+                low = fn.lower()
+                if not (low.endswith(".png") or low.endswith(".jpg") or low.endswith(".jpeg") or low.endswith(".webp")):
+                    continue
+                fp = os.path.join(av_dir, fn)
+                st = os.stat(fp)
+                if not os.path.isfile(fp) or st.st_size <= 0 or st.st_size > 1500000:
+                    continue
+                cand = (st.st_mtime, fn, st.st_size)
+                if best is None or cand[0] > best[0]:
+                    best = cand
+            if best:
+                return f"{best[1]}:{best[2]}:{int(best[0])}"
+        except Exception:
+            pass
+        return None
+
     def fetch_ob_agents(auto_dir):
         url_p, tok_p = os.path.join(auto_dir, "url"), os.path.join(auto_dir, "token")
         if not (os.path.isfile(url_p) and os.path.isfile(tok_p)):
@@ -83,7 +106,11 @@ if "--remote" in sys.argv[1:]:
                     continue
                 name = " ".join(str(a.get("name") or aid).split()).strip()[:60] or aid
                 status = "running" if a.get("status") == "running" else "idle"
-                found.append({"kind": "openbot", "agentId": aid, "name": name, "status": status})
+                item = {"kind": "openbot", "agentId": aid, "name": name, "status": status}
+                sig = find_avatar_sig(auto_dir, aid)
+                if sig:
+                    item["avatarSig"] = sig
+                found.append(item)
         return found
 
     ob_found = False
@@ -109,13 +136,30 @@ if "--remote" in sys.argv[1:]:
                 "t=open(os.path.join(d,'token'),encoding='utf-8').read().strip()\n"
                 "req=urllib.request.Request(u.rstrip('/')+'/v1/agents',headers={'Authorization':'Bearer '+t},method='GET')\n"
                 "agents=json.loads(urllib.request.urlopen(req,timeout=4).read().decode('utf-8'))\n"
+                "av_root=os.path.join(os.path.dirname(d),'avatars','agents')\n"
+                "def av_sig(aid):\n"
+                " ad=os.path.join(av_root,aid)\n"
+                " if not os.path.isdir(ad): return None\n"
+                " best=None\n"
+                " for fn in os.listdir(ad):\n"
+                "  lo=fn.lower()\n"
+                "  if not (lo.endswith('.png') or lo.endswith('.jpg') or lo.endswith('.jpeg') or lo.endswith('.webp')): continue\n"
+                "  fp=os.path.join(ad,fn)\n"
+                "  try:\n"
+                "   st=os.stat(fp)\n"
+                "   if os.path.isfile(fp) and 0<st.st_size<=1500000 and (best is None or st.st_mtime>best[0]): best=(st.st_mtime,fn,st.st_size)\n"
+                "  except Exception: pass\n"
+                " return f'{best[1]}:{best[2]}:{int(best[0])}' if best else None\n"
                 "out=[]\n"
                 "for a in (agents if isinstance(agents,list) else []):\n"
                 " if not isinstance(a,dict): continue\n"
                 " aid=str(a.get('id') or '').strip()\n"
                 " if not aid: continue\n"
                 " name=' '.join(str(a.get('name') or aid).split()).strip()[:60] or aid\n"
-                " out.append({'kind':'openbot','agentId':aid,'name':name,'status':'running' if a.get('status')=='running' else 'idle'})\n"
+                " it={'kind':'openbot','agentId':aid,'name':name,'status':'running' if a.get('status')=='running' else 'idle'}\n"
+                " sig=av_sig(aid)\n"
+                " if sig: it['avatarSig']=sig\n"
+                " out.append(it)\n"
                 "print(json.dumps(out,ensure_ascii=False))\n"
             )
             r = subprocess.run(
