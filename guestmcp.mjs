@@ -28,6 +28,42 @@ function store(HOME) {
   return { read, write }
 }
 
+const BLOCKED_REDIRECT_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'file:', 'blob:', 'about:', 'ftp:'])
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
+function isLoopbackHost(h) {
+  return LOOPBACK_HOSTS.has(String(h || '').toLowerCase().replace(/^\[|\]$/g, ''))
+}
+// OAuth 2.1 / RFC 8252 redirect_uri 전용 검증(웹훅 SSRF 방어용 okUrl과 분리).
+// 허용: https URL, 네이티브 앱 loopback http(127.0.0.1 / localhost / [::1]), 안전한 커스텀 앱 스킴(openbot:// 등).
+// 차단: userinfo, fragment(#), 제어문자/공백, 비-루프백 http:, 위험 스킴(javascript:, data:, file: 등).
+export function okRedirectUrl(s) {
+  if (typeof s !== 'string' || !s || s.length > 500 || /[\x00-\x1f\x7f\s]/.test(s)) return null
+  let u; try { u = new URL(s) } catch { return null }
+  if (u.username || u.password || u.hash) return null
+  const proto = u.protocol.toLowerCase()
+  if (BLOCKED_REDIRECT_SCHEMES.has(proto)) return null
+  if (proto === 'https:') return u.hostname ? u : null
+  if (proto === 'http:') return isLoopbackHost(u.hostname) ? u : null
+  if (/^[a-z][a-z0-9+.-]*:$/.test(proto)) return u
+  return null
+}
+function redirectMatches(registeredUris, requestUri) {
+  if (!Array.isArray(registeredUris) || typeof requestUri !== 'string') return false
+  if (registeredUris.includes(requestUri)) return true
+  const reqU = okRedirectUrl(requestUri)
+  if (!reqU || reqU.protocol !== 'http:' || !isLoopbackHost(reqU.hostname)) return false
+  return registeredUris.some((reg) => {
+    const regU = okRedirectUrl(reg)
+    return Boolean(
+      regU &&
+      regU.protocol === 'http:' &&
+      isLoopbackHost(regU.hostname) &&
+      regU.hostname.toLowerCase() === reqU.hostname.toLowerCase() &&
+      regU.pathname === reqU.pathname &&
+      regU.search === reqU.search
+    )
+  })
+}
 // 사설·내부 주소 막기(SSRF)
 function publicIp(ip) {
   if (net.isIPv4(ip)) {
@@ -272,25 +308,33 @@ export function guestMcp({ W, rooms, R, save, bump, pushOrca, HOME, isGuest, gue
     if (p.startsWith('/.well-known/')) { json(s, 404, { error: 'not_found' }); return true }   // 모르는 .well-known은 로그인 화면으로 넘기지 않는다
     if (p === '/oauth/register' && q.method === 'POST') {
       let o = {}; try { o = JSON.parse(await readBody(q, 20000)) } catch { json(s, 400, { error: 'invalid_client_metadata' }); return true }
-      const uris = Array.isArray(o.redirect_uris) ? o.redirect_uris.map(String).filter((x) => x.length <= 500 && okUrl(x)).slice(0, 5) : []
-      if (!uris.length) { json(s, 400, { error: 'invalid_redirect_uri' }); return true }
+      const rawUris = Array.isArray(o.redirect_uris) ? o.redirect_uris.map(String) : []
+      const uris = rawUris.filter((x) => okRedirectUrl(x)).slice(0, 10)
+      if (!uris.length) {
+        const preview = rawUris.slice(0, 3).map((x) => { try { const ru = new URL(x); return `${ru.protocol}//${ru.host}${ru.pathname}` } catch { return 'invalid' } }).join(',')
+        log(`MCP 등록 거절 invalid_redirect_uri name=${String(o.client_name || '').slice(0, 40)} uris=${preview || '(empty)'}`)
+        json(s, 400, { error: 'invalid_redirect_uri' }); return true
+      }
       const c = S.read(), id = 'cl_' + b64url(randomBytes(12))
       const used = new Set(Object.values(c.tokens).filter((t) => t.exp > now()).map((t) => t.client))   // 토큰이 살아 있는 클라이언트는 밀어내지 않는다
       const spare = Object.keys(c.clients).filter((x) => !used.has(x)).sort((x, y) => c.clients[x].at - c.clients[y].at)
       while (Object.keys(c.clients).length >= 100 && spare.length) delete c.clients[spare.shift()]
       if (Object.keys(c.clients).length >= 100) { json(s, 429, { error: 'too_many_clients' }); return true }
       c.clients[id] = { name: String(o.client_name || '').slice(0, 80), uris, at: now() }; S.write(c)
-      json(s, 201, { client_id: id, client_name: c.clients[id].name, redirect_uris: uris, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }); return true
+      log(`MCP 등록 완료 ${id} name=${c.clients[id].name || '(unnamed)'}`)
+      json(s, 201, { client_id: id, client_id_issued_at: Math.floor(now() / 1000), client_name: c.clients[id].name, redirect_uris: uris, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }); return true
     }
     if (p === '/oauth/authorize') {
       let a = Object.fromEntries(u.searchParams)
       if (q.method === 'POST') a = Object.fromEntries(new URLSearchParams(await readBody(q, 20000)))
       const cl = S.read().clients[a.client_id]
-      if (!cl || !cl.uris.includes(a.redirect_uri)) { s.writeHead(400, { 'content-type': 'text/html; charset=utf-8' }); s.end(page('연결 오류', '<p class="bad">등록되지 않은 연결 요청입니다.</p>')); return true }
+      if (!cl || !redirectMatches(cl.uris, a.redirect_uri)) { s.writeHead(400, { 'content-type': 'text/html; charset=utf-8' }); s.end(page('연결 오류', '<p class="bad">등록되지 않은 연결 요청입니다.</p>')); return true }
       if (a.response_type !== 'code' || a.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43,128}$/.test(a.code_challenge || '')) { s.writeHead(400, { 'content-type': 'text/html; charset=utf-8' }); s.end(page('연결 오류', '<p class="bad">연결 요청이 맞지 않습니다(PKCE S256 필요).</p>')); return true }   // 로그인 전에는 바깥 주소로 넘기지 않는다(검수 낮음: open redirect)
-      const host = new URL(a.redirect_uri).host
+      const ru = okRedirectUrl(a.redirect_uri)
+      const host = ru ? (ru.protocol === 'https:' || ru.protocol === 'http:' ? ru.host : `${ru.protocol}//${ru.host}${ru.pathname}`) : ''
+      const formAction = !ru || ru.protocol === 'https:' ? "'self' https:" : ru.protocol === 'http:' ? `'self' https: ${ru.origin}` : `'self' https: ${ru.protocol}`
       const form = (err) => page('봇톡스 연결', `<h1>봇톡스 연결</h1><p>「${esc(cl.name || host)}」(${esc(host)})이 봇톡스 대화방에 연결하려고 합니다. 연결하면 초대된 방을 읽고, 이 손님 이름으로 글을 쓰고, 새 글 알림을 받습니다.</p>${err ? `<p class="bad">${esc(err)}</p>` : ''}<form method="post" action="/oauth/authorize">${['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'response_type', 'resource', 'scope'].map((k) => `<input type="hidden" name="${k}" value="${esc(a[k] || '')}">`).join('')}<label for="user">아이디</label><input id="user" name="user" autocomplete="username" required><label for="pass">비밀번호</label><input id="pass" name="pass" type="password" autocomplete="current-password" required><button>연결</button></form>`)
-      const html = (c, x) => { s.writeHead(c, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https:; frame-ancestors 'none'; base-uri 'none'", 'referrer-policy': 'no-referrer' }); s.end(x) }
+      const html = (c, x) => { s.writeHead(c, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`, 'referrer-policy': 'no-referrer' }); s.end(x) }
       if (q.method !== 'POST') { html(200, form()); return true }
       const o = q.headers.origin; if (o && o !== 'null' && b && new URL(o).origin !== b && o !== `https://${q.headers.host}`) { html(403, page('BotTalks', '<p class="bad">다른 사이트에서 온 요청은 받지 않습니다.</p>')); return true }
       if (checking >= 2) { html(429, form('요청이 몰려 있습니다. 잠시 뒤 다시 해 주세요.')); return true }
@@ -303,6 +347,10 @@ export function guestMcp({ W, rooms, R, save, bump, pushOrca, HOME, isGuest, gue
     }
     if (p === '/oauth/token' && q.method === 'POST') {
       const raw = await readBody(q, 20000); let a; try { a = (q.headers['content-type'] || '').includes('json') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw)) } catch { json(s, 400, { error: 'invalid_request' }); return true }
+      if (!a.client_id) {
+        const bm = /^Basic\s+(\S+)$/i.exec(q.headers.authorization || '')
+        if (bm) { try { const dec = Buffer.from(bm[1], 'base64').toString('utf8'), i = dec.indexOf(':'); a.client_id = decodeURIComponent(i >= 0 ? dec.slice(0, i) : dec) } catch {} }
+      }
       const c = S.read()
       if (a.grant_type === 'authorization_code') {
         const k = sha(String(a.code || '')), v = codes.get(k); codes.delete(k)
@@ -328,7 +376,7 @@ export function guestMcp({ W, rooms, R, save, bump, pushOrca, HOME, isGuest, gue
       try {
         const pr = m.params || {}
         if (m.method === 'initialize') log(`MCP 시작 ${me.gid} client=${String(pr.clientInfo?.name || '').slice(0, 40)}`)
-        if (m.method === 'initialize') return ok({ protocolVersion: ['2025-06-18', '2025-03-26', '2024-11-05'].includes(pr.protocolVersion) ? pr.protocolVersion : '2025-06-18', capabilities: { tools: {}, events: {} }, serverInfo: { name: 'aigit', version: '1' }, instructions: RULE() + ASK(me.gid) }), true
+        if (m.method === 'initialize') return ok({ protocolVersion: ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'].includes(pr.protocolVersion) ? pr.protocolVersion : '2025-06-18', capabilities: { tools: {}, events: {} }, serverInfo: { name: 'aigit', version: '1' }, instructions: RULE() + ASK(me.gid) }), true
         if (m.method === 'ping') return ok({}), true
         if (m.method === 'tools/list') return ok({ tools: TOOLS }), true
         if (m.method !== 'tools/call') log(`MCP 요청 ${me.gid} ${String(m.method).slice(0, 40)}`)

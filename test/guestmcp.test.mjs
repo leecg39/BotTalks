@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import http from 'node:http'; import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { sign } from '../guestmcp.mjs'
+import { sign, okRedirectUrl } from '../guestmcp.mjs'
 const D = path.resolve(import.meta.dirname, '..'), nap = (ms) => new Promise((k) => setTimeout(k, ms))
 
 test('웹 손님 MCP: 로그인·도구·이벤트·무효화', { timeout: 90000 }, async () => {
@@ -125,4 +125,86 @@ test('웹 손님 MCP: 로그인·도구·이벤트·무효화', { timeout: 90000
     assert.equal((await tk({ grant_type: 'authorization_code', code: oldCode, code_verifier: ver, client_id: reg.client_id, redirect_uri: CB })).error, 'invalid_grant')
     assert.equal((await rpc('ping', {}, tok2.access_token)).status, 401)
   } finally { sv.kill(); hook.close(); await nap(200); fs.rmSync(H, { recursive: true, force: true }) }
+})
+
+test('okRedirectUrl: OAuth 2.1/RFC 8252 네이티브 앱 redirect URI는 허용하고 위험 스킴·비루프백 http는 차단', () => {
+  for (const ok of [
+    'https://antigravity.google/oauth-callback',
+    'http://127.0.0.1:54321/callback',
+    'http://127.0.0.1/callback',
+    'http://localhost:8787/oauth/callback',
+    'http://[::1]:4321/cb',
+    'openbot://oauth/callback',
+    'com.openbot.app:/oauth/callback',
+  ]) assert.ok(okRedirectUrl(ok), `should allow ${ok}`)
+
+  for (const bad of [
+    'http://evil.example/cb',
+    'http://10.0.0.1:8080/cb',
+    'javascript:alert(1)',
+    'data:text/html,<script>1</script>',
+    'file:///etc/passwd',
+    'https://user:pass@example.com/cb',
+    'https://example.com/cb#frag',
+    'http://127.0.0.1:9/cb\nX: 1',
+  ]) assert.equal(okRedirectUrl(bad), null, `should reject ${bad}`)
+})
+
+test('운영 모드(TEST_HTTP 없음): OpenBot 같은 네이티브 앱의 loopback·커스텀 스킴 OAuth 등록·CSP·토큰 발급이 통과하고 웹훅 SSRF 차단은 유지', { timeout: 60000 }, async () => {
+  const H = fs.mkdtempSync(path.join(os.tmpdir(), 'aigit-m-native-')), PORT = 48989, GP = PORT + 20, B = `http://127.0.0.1:${GP}`
+  fs.writeFileSync(path.join(H, 'web.json'), JSON.stringify({ on: true, url: B + '/', guests: [] }), { mode: 0o600 })
+  const env = { ...process.env, AGENTTALK_HOME: H, AGENTTALK_NO_OFFICE: '1', AGENTTALK_NO_AUTOUPDATE: '1', AGENTTALK_LOCAL_PEERS: 'python', AGENTTALK_PORT: String(PORT) }
+  delete env.AGENTTALK_TEST_WEBHOOK_HTTP
+  const sv = spawn('node', [path.join(D, 'server.mjs')], { env, stdio: 'ignore' })
+  try {
+    for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${PORT}/api/hello`); break } catch { await nap(100) } }
+    const own = fs.readFileSync(path.join(H, 'owner.token'), 'utf8').trim()
+    const api = async (m, p, b) => (await fetch(`http://127.0.0.1:${PORT}/api/${p}`, { method: m, headers: { 'x-agenttalk': own }, body: b && JSON.stringify(b) })).json()
+    const cred = await api('POST', 'setup/web/guest', { id: 'openbot' }); assert.ok(cred.pass)
+
+    // 위험/비루프백 http는 여전히 거부
+    const badReg = await fetch(B + '/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'Bad', redirect_uris: ['http://evil.example/cb', 'javascript:alert(1)'] }) })
+    assert.equal(badReg.status, 400)
+
+    // 1) Loopback URI 등록 + 동적 포트 매칭(RFC 8252 §7.3) + CSP form-action 확인
+    const regLoop = await (await fetch(B + '/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'OpenBot', redirect_uris: ['http://127.0.0.1/oauth/callback'] }) })).json()
+    assert.ok(regLoop.client_id)
+    const ver1 = randomBytes(32).toString('base64url'), ch1 = createHash('sha256').update(ver1).digest('base64url')
+    const dynUri = 'http://127.0.0.1:54321/oauth/callback'
+    const qs1 = { response_type: 'code', client_id: regLoop.client_id, redirect_uri: dynUri, state: 'ob1', code_challenge: ch1, code_challenge_method: 'S256' }
+    const authPage1 = await fetch(B + '/oauth/authorize?' + new URLSearchParams(qs1))
+    assert.equal(authPage1.status, 200)
+    assert.match(authPage1.headers.get('content-security-policy') || '', /form-action 'self' https: http:\/\/127\.0\.0\.1:54321/)
+    const ar1 = await fetch(B + '/oauth/authorize', { method: 'POST', body: new URLSearchParams({ ...qs1, user: cred.user, pass: cred.pass }), redirect: 'manual' })
+    assert.equal(ar1.status, 303)
+    const loc1 = new URL(ar1.headers.get('location'))
+    assert.equal(loc1.origin + loc1.pathname, dynUri)
+    const tok1 = await (await fetch(B + '/oauth/token', {
+      method: 'POST',
+      headers: { authorization: 'Basic ' + Buffer.from(`${regLoop.client_id}:`).toString('base64') },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: loc1.searchParams.get('code'), code_verifier: ver1, redirect_uri: dynUri }),
+    })).json()
+    assert.ok(tok1.access_token)
+
+    // 2) 커스텀 앱 스킴(openbot://) 등록 + CSP form-action + 303 리다이렉트
+    const customUri = 'openbot://oauth/callback'
+    const regCustom = await (await fetch(B + '/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'OpenBot Desktop', redirect_uris: [customUri] }) })).json()
+    assert.ok(regCustom.client_id)
+    const ver2 = randomBytes(32).toString('base64url'), ch2 = createHash('sha256').update(ver2).digest('base64url')
+    const qs2 = { response_type: 'code', client_id: regCustom.client_id, redirect_uri: customUri, state: 'ob2', code_challenge: ch2, code_challenge_method: 'S256' }
+    const authPage2 = await fetch(B + '/oauth/authorize?' + new URLSearchParams(qs2))
+    assert.equal(authPage2.status, 200)
+    assert.match(authPage2.headers.get('content-security-policy') || '', /form-action 'self' https: openbot:/)
+    const ar2 = await fetch(B + '/oauth/authorize', { method: 'POST', body: new URLSearchParams({ ...qs2, user: cred.user, pass: cred.pass }), redirect: 'manual' })
+    assert.equal(ar2.status, 303)
+    assert.match(ar2.headers.get('location') || '', /^openbot:\/\/oauth\/callback\?code=.*&state=ob2$/)
+
+    // 3) 웹훅 SSRF 방어는 운영 모드에서 loopback http를 여전히 차단
+    const subRes = await (await fetch(B + '/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + tok1.access_token, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'events/subscribe', params: { name: 'room.message', arguments: {}, delivery: { mode: 'webhook', url: 'http://127.0.0.1:9/hook', secret: 'whsec_' + randomBytes(32).toString('base64') } } }),
+    })).json()
+    assert.equal(subRes.error.code, -32602)
+  } finally { sv.kill(); await nap(200); fs.rmSync(H, { recursive: true, force: true }) }
 })
