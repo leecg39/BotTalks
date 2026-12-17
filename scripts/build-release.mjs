@@ -15,7 +15,7 @@ assert.match(release.version, /^\d+\.\d+\.\d+(?:-[a-z0-9.]+)?$/)
 const files = [
   '.gitignore', '.mcp.json', '.claude-plugin/marketplace.json', '.claude-plugin/plugin.json',
   '.github/workflows/passkey-helper.yml', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
-  'README.ko.md', 'release.json', 'package.json', 'config.example.json',
+  'README.en.md', 'release.json', 'package.json', 'config.example.json',
   'docs/agents.ko.md', 'docs/releasing.md', 'docs/dots-slack-app.yaml',
   'macos/menu-bar/BotTalksMenuBar.swift', 'macos/menu-bar/install.sh',
   'scripts/build-release.mjs', 'scripts/publish.sh',
