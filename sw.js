@@ -1,8 +1,8 @@
 // Cache the app shell. API requests always go to the server, including background note uploads.
 importScripts('/assets/selfchatoutbox.js', '/assets/selfchatmedia.js')
 
-const C = 'bottalks-v1'
-const shell = ['/', '/assets/bottalks.css', '/assets/bottalkslogo.svg', '/assets/selfchatoutbox.js', '/assets/selfchatpush.js', '/assets/selfchatmedia.js', '/assets/selfchatcomposer.js', '/assets/selfchatpreview.js', '/assets/selfchat.js', '/assets/bottalksiconsmall.png?v=3', '/assets/roomscheduler.js', '/assets/chatscroll.js']
+const C = 'bottalks-v2'
+const shell = ['/', '/assets/bottalks.css', '/assets/bottalkslogo.svg', '/assets/selfchatoutbox.js', '/assets/selfchatpush.js', '/assets/selfchatmedia.js', '/assets/selfchatcomposer.js', '/assets/selfchatpreview.js', '/assets/selfchat.js', '/assets/bottalksiconsmall.png?v=3', '/assets/roomscheduler.js', '/assets/chatscroll.js', '/assets/agentation.js']
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(C).then(cache => cache.addAll(shell)).then(() => self.skipWaiting()))
 })

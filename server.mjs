@@ -279,7 +279,7 @@ function guestProfile(gid, rawName, img) {
 // 개발 폴더(설정 "app")·설정 autoUpdate:false·방에서 답하는 중이면 하지 않고, 같은 판이 한 번 되돌려졌으면 다시 하지 않는다
 async function autoUpdate() {
   try {
-    if (BOTTALK_DISTRIBUTION || process.env.AGENTTALK_NO_AUTOUPDATE || settings().app || settings().autoUpdate === false) return
+    if (BOTTALKS_DISTRIBUTION || process.env.AGENTTALK_NO_AUTOUPDATE || settings().app || settings().autoUpdate === false) return
     if ([...rooms.values()].some((r) => r.turn || Object.keys(r.active || {}).length)) { setTimeout(autoUpdate, 30 * 60e3); return }   // 답하는 중엔 미룬다
     const U = await import('./update.mjs'), info = await U.check(); if (!info.available || info.pinned) return
     let failed = null; try { failed = JSON.parse(fs.readFileSync(path.join(HOME, 'update-failed.json'), 'utf8')) } catch {}
@@ -362,7 +362,7 @@ http.createServer(async (q, s) => {
       s.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-cache' })
       return s.end(fs.readFileSync(path.join(DIR, 'assets', 'bottalks.css')))
     }
-    if (q.method === 'GET' && seg.length === 2 && seg[0] === 'assets' && /^(?:selfchat(?:outbox|push|media|composer|preview)?|roomscheduler|chatscroll)\.js$/.test(seg[1])) {
+    if (q.method === 'GET' && seg.length === 2 && seg[0] === 'assets' && /^(?:selfchat(?:outbox|push|media|composer|preview)?|roomscheduler|chatscroll|agentation)\.js$/.test(seg[1])) {
       s.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' })
       return s.end(fs.readFileSync(path.join(DIR, 'assets', seg[1])))
     }
