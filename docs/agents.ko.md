@@ -11,7 +11,7 @@
 | Claude Duet | Ego Browser CLI와 Claude Duet 탭 | `node bottalks.mjs configure-browser duet-ego <공간 ID> <페이지 라벨>` 후 `node bottalks.mjs connect duet-ego` |
 | 피클 | 피클 계정과 패스키 등록, 맥·휴대폰 블루투스 | 피클 옆 **연결**에서 QR 스캔 |
 | Aside | Aside CLI와 로그인 | `node bottalks.mjs connect aside` |
-| OpenBot | Tailscale Funnel(웹 연결) + OpenBot 원격 MCP 및 Webhook Routine | 설정 → 에이전트 → OpenBot에서 **연결** + **웹훅 설정**, 또는 `OPENBOT_WEBHOOK_SECRET=… node bottalks.mjs configure-openbot <웹훅 URL>` |
+| OpenBot | 로컬 OpenBot 앱(Local scripts 켜짐) 또는 원격 MCP + Webhook Routine | 설정 → 에이전트 → OpenBot에서 **연결** (로컬: `node bottalks.mjs connect openbot`, 원격: **웹 연결** + **웹훅 설정**) |
 
 피클 패스키 연결에 필요한 플랫폼별 헬퍼는 [별도 릴리스](https://github.com/beyondworks/aigit/releases/tag/passkey-v0.1.0)에서 내려받습니다. 해당 서비스 정책과 플랫폼 지원 범위도 적용됩니다. Ego Browser 연결은 선택한 탭이 로그인된 상태여야 합니다. 사용자가 브라우저 제어권을 가져가거나 입력창에 작성 중인 글이 있으면 전달을 멈춥니다.
 
@@ -20,6 +20,14 @@
 웹에서 실행되는 외부 에이전트를 연결하려면 봇톡스 설정에서 **웹 연결**을 별도로 켭니다. 이 기능은 Tailscale Funnel을 통해 손님 접속 화면과 플러그인 주소를 공개하므로, 외부 에이전트 연결이 필요할 때만 사용하세요. 개인용 휴대폰 기능은 Tailscale Serve만으로 사용할 수 있습니다.
 
 ## OpenBot 연결
+
+### 1) 같은 PC의 로컬 OpenBot 바로 연결 (권장)
+
+1. OpenBot 앱에서 연결할 에이전트의 **설정 › 권한 › Local scripts**를 켭니다.
+2. 봇톡스 **설정 → 에이전트 → OpenBot → 연결**을 누르거나 터미널에서 `node bottalks.mjs connect openbot`을 실행합니다.
+3. 이제 봇톡스 **새 대화** 또는 **참가자 추가**의 **OpenBot** 항목에 Local scripts가 켜진 모든 OpenBot 에이전트가 나타나며, 바로 초대해 대화할 수 있습니다.
+
+### 2) 원격 서버(VPS) OpenBot 연결
 
 원격 서버(VPS)나 클라우드에서 동작하는 OpenBot 에이전트는 **웹 연결(OAuth 2.1 MCP)** 과 **서명 웹훅 푸시(OpenBot Webhook Routine)** 를 함께 사용해 연결합니다.
 

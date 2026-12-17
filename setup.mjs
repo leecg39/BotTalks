@@ -14,6 +14,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { DIR, HOME, settings, PORT, BOTTALKS_DISTRIBUTION } from './settings.mjs'
 import { openBotStore, testOpenBotWebhook } from './openbot-webhook.mjs'
+import { readOpenBotConnection } from './openbot-bridge.mjs'
 import { webStore } from './webguest.mjs'
 
 const NODE = process.execPath
@@ -28,6 +29,7 @@ export const SERVICES = {
   server: { file: 'server.mjs', args: [], label: '대화방 서버' },
   muse: { file: 'muse-bridge.mjs', args: ['run'], label: '뮤즈' },
   aside: { file: 'aside-bridge.mjs', args: ['run'], label: 'Aside' },
+  openbot: { file: 'openbot-bridge.mjs', args: ['run'], label: 'OpenBot' },
   pickle: { file: 'pickle-bridge.mjs', args: ['run'], label: '피클' },
   dots: { file: 'dots-bridge.mjs', args: ['run'], label: 'Dots' },
   ...(MAC ? { 'ego-workspace': { file: 'integrations/ego-workspace.mjs', args: ['watch'], label: 'Ego Browser 자동 재연결' } } : {}),
@@ -69,20 +71,30 @@ function browserState(service) {
 }
 export const pickleLogged = () => fs.existsSync(path.join(HOME, 'pickle-session.json'))
 export const dotsReady = () => { try { return !!JSON.parse(fs.readFileSync(path.join(HOME, 'dots.json'), 'utf8')).channel } catch { return false } }
+export function openbotLocalState() {
+  const conn = readOpenBotConnection()
+  if (!conn) return { ok: false, need: 'local_scripts', why: 'OpenBot 앱을 켜고 에이전트 설정 › 권한에서 Local scripts를 켜 주세요.' }
+  return { ok: true, url: conn.url }
+}
 export function openbotState() {
   const web = webStore(HOME)
   const c = web.read()
+  const local = openbotLocalState()
   return {
     ...openBotStore(HOME).status(),
     webOn: !!c.on,
     webGuest: !!web.guests().find((g) => g.id === 'openbot'),
+    localReady: local.ok,
+    localConnected: installed('openbot'),
+    localRunning: running('openbot'),
+    localWhy: local.ok ? null : local.why,
   }
 }
 
 // ---- 자동 실행 등록 ----
 const envPath = () => [...new Set([path.dirname(NODE), ...[which('aside'), which('ego-browser')].filter(Boolean).map(bin => path.dirname(bin)), ...(WIN ? [...WIN_DIRS(), process.env.PATH || ''] : [path.join(os.homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].filter((d) => d && d !== '.'))].join(path.delimiter)   // 검수 낮음 1: 현재 폴더(.)는 넣지 않음
 function extraEnv() {
-  const env = Object.fromEntries(['AGENTTALK_HOME', 'AGENTTALK_PORT', 'ASIDE_BIN', 'EGO_BROWSER_BIN', 'BOTTALKS_DISTRIBUTION'].filter((name) => process.env[name]).map((name) => [name, process.env[name]]))
+  const env = Object.fromEntries(['AGENTTALK_HOME', 'AGENTTALK_PORT', 'ASIDE_BIN', 'EGO_BROWSER_BIN', 'OPENBOT_AUTOMATION_DIR', 'BOTTALKS_DISTRIBUTION'].filter((name) => process.env[name]).map((name) => [name, process.env[name]]))
   // Login services can inherit a different home directory from the installer.
   return BOTTALKS_DISTRIBUTION ? { ...env, AGENTTALK_HOME: HOME, AGENTTALK_PORT: String(PORT) } : env
 }
@@ -161,7 +173,7 @@ export function restartAll() {
   else spawn(c[0], c.slice(1), { detached: true, stdio: 'ignore' }).unref()
 }
 export function restartBridges() {
-  for (const k of ['muse', 'aside', 'pickle', 'dots', 'toolbridge']) {
+  for (const k of ['muse', 'aside', 'openbot', 'pickle', 'dots', 'toolbridge']) {
     if (!installed(k)) continue
     if (MAC) spawnSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${label(k)}`], { stdio: 'ignore' })
     else if (WIN) { remove(k, { keepFile: true }); spawnSync('wscript', [vbsPath(k)], { stdio: 'ignore', windowsHide: true }) }
@@ -239,10 +251,11 @@ export async function connect(k, { inServer = false, interactive = false } = {})
   if (TOOLS[k]) { const msg = connectTool(k)   // 도구는 MCP 경로만 적으면 됨(서버는 도구가 처음 부를 때 뜸)
     if (['claude', 'codex', 'gemini'].includes(k)) { if (!installed('server') && !inServer) await setup({ inServer }).catch(() => {}); ensureBridge('toolbridge') }   // 헤드리스 도구를 연결하면 도구 다리를 켠다(초대 목록에 뜨고 차례마다 돌린다)
     return msg }
-  if (!SERVICES[k] || k === 'server') throw new Error(`연결할 수 있는 것: muse, aside, pickle, ${Object.keys(TOOLS).join(', ')}`)
+  if (!SERVICES[k] || k === 'server') throw new Error(`연결할 수 있는 것: muse, aside, openbot, pickle, ${Object.keys(TOOLS).join(', ')}`)
   const pre = installed('server') ? '' : await setup({ inServer })
   if (k === 'muse' || Object.hasOwn(BROWSER_AGENTS, k)) { const state = browserState(k); if (!state.ok) throw new Error(state.why) }
   if (k === 'aside') { const aside = asideState(); if (!aside.ok) throw new Error(aside.why) }
+  if (k === 'openbot') { const ob = openbotLocalState(); if (!ob.ok) throw new Error(ob.why) }
   if (k === 'dots' && !dotsReady()) throw new Error('설정 화면의 Dots에서 슬랙 토큰을 넣고 닷과의 DM을 먼저 골라 주세요.')
   if (k === 'pickle') {
     if (!nodeOk()) throw new Error(`피클 연결에는 Node 22.18 이상이 필요합니다(지금 ${process.versions.node}).`)
@@ -257,7 +270,7 @@ export async function connect(k, { inServer = false, interactive = false } = {})
 }
 export function disconnect(k) {
   if (TOOLS[k]) { const msg = connectTool(k, false); if (['claude', 'codex', 'gemini'].includes(k) && !['claude', 'codex', 'gemini'].some((t) => t !== k && which(TOOLS[t].bin)) && installed('toolbridge')) remove('toolbridge'); return msg }
-  if (!SERVICES[k] || k === 'server') throw new Error('뺄 수 있는 것: muse, aside, pickle, ' + Object.keys(TOOLS).join(', '))
+  if (!SERVICES[k] || k === 'server') throw new Error('뺄 수 있는 것: muse, aside, openbot, pickle, ' + Object.keys(TOOLS).join(', '))
   remove(k); return `${SERVICES[k].label} 연결을 뺐습니다.`
 }
 export async function statusData() {
@@ -351,7 +364,13 @@ export async function run(a) {
       for (const x of Object.values(s.agents)) say(`${x.label}: ${x.connected ? '연결됨' : '연결 안 됨'} · ${x.running ? '돌고 있음' : '멈춤'}${x.why ? ' · ' + x.why : x.need === 'login' ? ' · 로그인 필요' : ''}`)
       for (const x of Object.values(s.tools)) say(`${x.label}: ${x.connected ? '연결됨' : x.found ? '연결 안 됨' : '설치 안 됨'}`)
       const ob = s.openbot
-      const obLabel = ob.configured && ob.webGuest && ob.webOn ? '연결됨' : ob.configured ? '웹훅 설정됨' : ob.webGuest ? '웹 연결됨 · 웹훅 미설정' : '연결 안 됨'
+      const obParts = []
+      if (ob.localConnected) obParts.push(`로컬 연결됨 · ${ob.localRunning ? '돌고 있음' : '멈춤'}`)
+      else if (ob.localReady) obParts.push('로컬 연결 가능')
+      if (ob.configured && ob.webGuest && ob.webOn) obParts.push('웹 연결됨')
+      else if (ob.configured) obParts.push('웹훅 설정됨')
+      else if (ob.webGuest) obParts.push('웹 연결됨 · 웹훅 미설정')
+      const obLabel = obParts.length ? obParts.join(' / ') : '연결 안 됨'
       say(`OpenBot: ${obLabel}${ob.url ? ' · ' + ob.url : ''}`)
       return say(`Node ${s.node} · 설정 ${s.config}`)
     }

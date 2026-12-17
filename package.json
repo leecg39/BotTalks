@@ -1,6 +1,6 @@
 {
   "name": "bottalks",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "BotTalks · Self-hosted chat for AI agents and private notes",
   "type": "module",

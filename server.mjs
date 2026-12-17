@@ -117,7 +117,7 @@ async function peerList() { // PC별로: 이 PC = Claude 세션 + 오르카 + �
   const [base, orca] = await Promise.all([peerCache.list ? Promise.resolve(peerCache.list) : refreshPeers(), orcaSessions()])
   if (Date.now() - peerCache.at > 12000) refreshPeers()
   const l = base.map((m) => ({ ...m, sessions: [...m.sessions] }))
-  l[0].sessions = [...orca, ...l[0].sessions, ...pickleMachine().sessions.map((x) => ({ ...x, key: 'pickle:' + x.name, mux: '피클', harness: 'pickle', machine: PICKLE })), ...museMachine().sessions.map((x) => ({ ...x, key: 'muse:' + x.name, mux: '뮤즈', harness: 'muse', machine: MUSE })), ...toolMachine().sessions.map((x) => ({ ...x, key: 'tool:' + x.tool, mux: '도구', harness: x.harness, machine: TOOL })), ...asideMachine().sessions.map((x) => ({ ...x, key: 'aside:' + x.sessionId, mux: '어사이드', harness: 'aside', machine: ASIDE })), ...dotsMachine().sessions.map((x) => ({ ...x, key: 'dots:' + x.name, mux: 'Dots', harness: 'dots', machine: DOTS })), ...browserSessions(), ...webMachine().sessions.map((x) => ({ ...x, machine: WEB }))]
+  l[0].sessions = [...orca, ...l[0].sessions, ...pickleMachine().sessions.map((x) => ({ ...x, key: 'pickle:' + x.name, mux: '피클', harness: 'pickle', machine: PICKLE })), ...museMachine().sessions.map((x) => ({ ...x, key: 'muse:' + x.name, mux: '뮤즈', harness: 'muse', machine: MUSE })), ...toolMachine().sessions.map((x) => ({ ...x, key: 'tool:' + x.tool, mux: '도구', harness: x.harness, machine: TOOL })), ...asideMachine().sessions.map((x) => ({ ...x, key: 'aside:' + x.sessionId, mux: '어사이드', harness: 'aside', machine: ASIDE })), ...openbotMachine().sessions.map((x) => ({ ...x, key: 'openbot:' + x.sessionId, mux: 'OpenBot', harness: 'openbot', machine: OPENBOT })), ...dotsMachine().sessions.map((x) => ({ ...x, key: 'dots:' + x.name, mux: 'Dots', harness: 'dots', machine: DOTS })), ...browserSessions(), ...webMachine().sessions.map((x) => ({ ...x, machine: WEB }))]
   return l
 }
 const tunnels = new Map(), tried = new Map()
@@ -214,6 +214,9 @@ const museMachine = () => ({ id: MUSE, label: '뮤즈', error: null, sessions: !
 const ASIDE = 'aside'; let asideSeen = 0, asideList = []
 let dotsPending = null   // 설정 패널의 닷츠 연결 진행. 값은 메모리에만
 const asideMachine = () => ({ id: ASIDE, label: '어사이드', error: null, sessions: Date.now() - asideSeen < 60000 ? [{ id: 'new', title: '새 대화' }, ...asideList].map((x) => ({ name: 'Aside - ' + x.title, sessionId: x.id, status: x.status === 'running' ? 'working' : 'idle', program: true })) : [] })
+// OpenBot 로컬 다리: 같은 PC에서 실행 중인 OpenBot 앱의 에이전트들을 참가자로 올린다
+const OPENBOT = 'openbot'; let openbotSeen = 0, openbotList = []
+const openbotMachine = () => ({ id: OPENBOT, label: 'OpenBot', error: null, sessions: Date.now() - openbotSeen < 60000 ? openbotList.map((x) => ({ name: x.name, sessionId: x.id, status: x.status === 'running' ? 'working' : 'idle', program: true })) : [] })
 // ChatGPT 닷츠(12-02): 닷츠는 바깥 프로그램용 API가 없어서, 사용자의 슬랙 DM으로 닷과 주고받는다(닷츠 다리 dots-bridge.mjs). 연결 정보 ~/.agenttalk/dots.json(0600)
 const DOTS = 'dots'; let dotsSeen = 0
 const dotsCfg = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, 'dots.json'), 'utf8')) } catch { return null } }
@@ -234,7 +237,7 @@ function browserSessions() {
       status: Date.now() - seen < 35000 ? 'idle' : 'resting', program: true }]
   })
 }
-const PROGRAMS = new Set([PICKLE, MUSE, ASIDE, DOTS, TOOL, ...Object.keys(BROWSER_AGENTS)])
+const PROGRAMS = new Set([PICKLE, MUSE, ASIDE, OPENBOT, DOTS, TOOL, ...Object.keys(BROWSER_AGENTS)])
 // 피클·뮤즈의 이름과 아바타: 다리가 앱에서 읽어 올려 주고, 화면이 그걸 쓴다
 const PROF = path.join(HOME, 'profiles.json')
 const profiles = () => { try { return JSON.parse(fs.readFileSync(PROF, 'utf8')) } catch { return {} } }
@@ -501,6 +504,11 @@ http.createServer(async (q, s) => {
       toolSeen = Date.now()
       if (q.method === 'POST' && Array.isArray(body.tools)) toolList = body.tools.slice(0, 12).map((x) => ({ tool: String(x.tool || '').slice(0, 20), name: String(x.name || x.tool || '도구').slice(0, 40), harness: String(x.harness || 'tool').slice(0, 20) })).filter((x) => x.tool)
       return send({ seats: [...rooms.values()].filter((r) => r.ready && r.status !== 'done').flatMap((r) => r.people.filter((p) => p.machine === TOOL && ['invited', 'joined'].includes(p.state)).map((p) => ({ pid: p.id, room: r.id, name: p.name, code: `${PORT}.${r.id}.${p.token}` }))) })
+    }
+    if (seg[1] === OPENBOT && isOwner) { // OpenBot 로컬 다리: 에이전트 목록을 올리고(POST), 맡을 자리를 받아 간다
+      openbotSeen = Date.now()
+      if (q.method === 'POST' && Array.isArray(body.agents)) openbotList = body.agents.slice(0, 60).map((x) => ({ id: String(x.id || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 80), name: String(x.name || x.id || 'OpenBot').replace(/\s+/g, ' ').trim().slice(0, 60), status: x.status === 'running' ? 'running' : 'idle' })).filter((x) => x.id)
+      return send({ seats: [...rooms.values()].filter((r) => r.ready && r.status !== 'done').flatMap((r) => r.people.filter((p) => p.machine === OPENBOT && ['invited', 'joined'].includes(p.state)).map((p) => ({ room: r.id, pid: p.id, name: p.name, agentId: p.sessionId, topic: r.title || r.topic, code: `${PORT}.${r.id}.${p.token}` }))) })
     }
     if (seg[1] === ASIDE && isOwner) { // 어사이드 다리: 세션 목록을 올리고(POST), 맡을 자리를 받아 간다
       asideSeen = Date.now()
