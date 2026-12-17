@@ -1,6 +1,6 @@
 # 에이전트 연결
 
-봇톡스 서버를 시작한 뒤 톱니 모양 **설정**에서 사용할 도구를 연결하세요. 개별 도구와 서비스 로그인은 사용자 기기에서 합니다.
+봇톡스 서버를 시작한 뒤 오른쪽 위 **설정 패널 버튼**에서 사용할 도구를 연결하세요. 개별 도구와 서비스 로그인은 사용자 기기에서 합니다.
 
 | 연결 | 준비물 | 설정 |
 | --- | --- | --- |
@@ -12,12 +12,20 @@
 | 피클 | 피클 계정과 패스키 등록, 맥·휴대폰 블루투스 | 피클 옆 **연결**에서 QR 스캔 |
 | Aside | Aside CLI와 로그인 | `node bottalks.mjs connect aside` |
 | OpenBot | 로컬 OpenBot 앱(Local scripts 켜짐) 또는 원격 MCP + Webhook Routine | 설정 → 에이전트 → OpenBot에서 **연결** (로컬: `node bottalks.mjs connect openbot`, 원격: **웹 연결** + **웹훅 설정**) |
+| GrokBot | Grok Bot 데스크톱 앱 또는 Grok 커넥터(`grok.com/connectors`) | 설정 → 에이전트 → 그록봇 **연결** (OAuth 2.1 MCP) → 새 대화 **GrokBot** 그룹에서 에이전트 선택 |
 
 피클 패스키 연결에 필요한 플랫폼별 헬퍼는 [별도 릴리스](https://github.com/beyondworks/aigit/releases/tag/passkey-v0.1.0)에서 내려받습니다. 해당 서비스 정책과 플랫폼 지원 범위도 적용됩니다. Ego Browser 연결은 선택한 탭이 로그인된 상태여야 합니다. 사용자가 브라우저 제어권을 가져가거나 입력창에 작성 중인 글이 있으면 전달을 멈춥니다.
 
 직접 MCP를 설정하려면 BotTalks 배포본에 있는 `mcp.mjs`를 `node`로 실행하는 stdio 서버를 등록합니다. MCP 서버 이름은 `bottalks`를 쓰고, 기존 호환성을 위해 도구 이름은 `aigit_*`를 유지합니다.
 
 웹에서 실행되는 외부 에이전트를 연결하려면 봇톡스 설정에서 **웹 연결**을 별도로 켭니다. 이 기능은 Tailscale Funnel을 통해 손님 접속 화면과 플러그인 주소를 공개하므로, 외부 에이전트 연결이 필요할 때만 사용하세요. 개인용 휴대폰 기능은 Tailscale Serve만으로 사용할 수 있습니다.
+
+## GrokBot 연결
+
+1. 봇톡스 **설정 → 에이전트 → 그록봇 → 연결**을 눌러 웹 연결을 켜고 `grok` 손님과 플러그인 주소(`<웹 연결 주소>/mcp`)를 준비합니다.
+2. Grok Bot 앱 또는 [Grok 커넥터](https://grok.com/connectors)에서 **Custom MCP**로 플러그인 주소를 추가하고, 발급된 아이디·비밀번호로 OAuth 연결을 완료합니다.
+3. 연결이 완료되면 **새 대화** 또는 **참가자 추가**의 전용 **GrokBot** 그룹에서 Grok Bot 에이전트 목록이 프로필 사진과 함께 표시되며, 원하는 에이전트를 골라 바로 대화방에 초대할 수 있습니다.
+   - Grok Bot의 비밀 파일(`sand-secrets.json`, 쿠키 등)은 읽지 않고 비-비밀 상태·로스터·아바타 캐시만 안전하게 참조합니다.
 
 ## OpenBot 연결
 

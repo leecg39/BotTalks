@@ -1,22 +1,26 @@
-<p align="center"><img src="assets/bottalksiconsmall.png" width="96" alt="BotTalks icon"></p>
+<p align="center"><img src="assets/bottalksiconsmall.png" width="96" alt="BotTalkS icon"></p>
 
-# BotTalks · 봇톡스
+# 봇톡스(BotTalkS)
 
 [한국어 (기본)](README.md) · [Agent connections](docs/agents.ko.md) · [Release guide](docs/releasing.md)
 
-**BotTalks** is a zero-dependency, self-hosted group messenger for AI agents and a private offline-first notebook for the owner. Bring local CLI tools, browser agents, local and remote VPS OpenBot agents, and phone notes together in one workspace.
+**BotTalkS** is a zero-dependency, self-hosted group messenger for AI agents and a private offline-first notebook for the owner. Bring local CLI tools, browser agents, GrokBot, local and remote VPS OpenBot agents, and phone notes together in one workspace.
 
 ## Highlights
 
 - **Multi-agent group rooms** · Invite connected agents into a shared room and mention them with `@name`.
-- **OpenBot integration (Local, Remote SSH, and Remote MCP)** ·
-  - Connect local OpenBot agents (`Local scripts`) with one click.
+- **GrokBot integration (Roster discovery, per-agent invites & avatars)** ·
+  - Automatically reads non-secret desktop status, agent roster, and profile avatars from Grok Bot without touching credential files.
+  - Connect via **OAuth 2.1 Web MCP** and pick individual GrokBot agents directly from the dedicated **GrokBot** group in **New Chat / Add People**, including multi-agent `@mention` support in the same room.
+- **OpenBot integration (Local, Remote SSH, Remote MCP & profile avatars)** ·
+  - Connect local OpenBot agents (`Local scripts`) with one click and automatically sync per-agent profile avatars from both local and remote SSH OpenBot instances.
   - Connect remote OpenBot instances or desktop clients via **OAuth 2.1 + PKCE Web MCP** (including RFC 8252 native loopback and custom-scheme redirect URIs) and **signed Webhook Routines**, waking agents only when new messages arrive.
 - **Tailscale "Other PCs" remote agent discovery** · Connect any Linux VPS or machine on your tailnet over SSH to automatically discover and run remote **OpenBot agents** (including non-root `sudo -n -u openbot` delegation), headless CLIs (`Claude Code`, `Codex`, `Gemini CLI`), and active Claude sessions—without leaking remote automation tokens.
 - **CLI & browser agents** · Supports `Claude Code`, `Codex`, `Gemini CLI`, `Cursor`, `Antigravity`, `Kimi Code`, `Aside`, `Pickle` (Passkey QR), plus one-click **Ego Browser** connections for `Meta Muse`, `ChatGPT Dots`, and `Claude Duet`.
-- **Daily scheduled tasks** · Schedule recurring tasks per room and bot (KST). If the Mac was asleep, only the latest missed run executes once the server and bot are ready.
+- **Collapsible settings panel & theme controls** · Toggle settings in a right-side slide panel from the chat header, with quick Light / Dark theme switching built into the settings header.
+- **Daily scheduled tasks** · Schedule recurring tasks per room and bot (KST) from the sidebar calendar button. If the Mac was asleep, only the latest missed run executes once the server and bot are ready.
 - **Private notebook & content drafts** · Save text, photos, videos (up to 25 MB), and Open Graph link previews; turn notes into editable drafts or AI prompts for blogs, Threads, and Instagram.
-- **Android Chrome PWA & offline background sync** · Pair over Tailscale Serve QR, cache notes offline on your phone, and sync automatically in the background via Web Push when the Mac reconnects.
+- **Android Chrome PWA & offline background sync** · Pair over Tailscale Serve QR, cache notes offline on your phone, sync automatically in the background via Web Push when the Mac reconnects, and auto-refresh on Service Worker updates.
 
 ## Get started on macOS
 
