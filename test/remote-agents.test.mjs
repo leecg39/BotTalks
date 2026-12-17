@@ -355,3 +355,59 @@ exit 1
     fs.rmSync(H, { recursive: true, force: true })
   }
 })
+
+test('peers.py --remote: 직접 읽기 권한이 없으면 sudo -n -u openbot으로 안전하게 에이전트를 찾고 토큰은 노출하지 않는다', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bottalks-peers-sudo-'))
+  const secretToken = 'ob_sudo_secret_token_never_print_12345'
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/v1/agents' && req.headers.authorization === `Bearer ${secretToken}`) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify([{ id: 'agent-oracle', name: '오라클', status: 'idle' }]))
+    }
+    res.writeHead(401)
+    res.end('{"error":"unauthorized"}')
+  })
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok))
+  const port = srv.address().port
+
+  try {
+    const svcRoot = path.join(tmp, 'svc-openbot')
+    const svcAuto = path.join(svcRoot, '.config', 'OpenBot', 'automation')
+    fs.mkdirSync(svcAuto, { recursive: true })
+    fs.writeFileSync(path.join(svcAuto, 'url'), `http://127.0.0.1:${port}\n`, { mode: 0o600 })
+    fs.writeFileSync(path.join(svcAuto, 'token'), `${secretToken}\n`, { mode: 0o600 })
+
+    const fakeBin = path.join(tmp, 'bin')
+    const sudoLog = path.join(tmp, 'sudo.log')
+    fs.mkdirSync(fakeBin, { recursive: true })
+    // 가짜 sudo: -n -u openbot 인자를 검증하고 실제 python3 명령 실행
+    fs.writeFileSync(path.join(fakeBin, 'sudo'), `#!/bin/sh
+printf '%s\\n' "$*" > "${sudoLog}"
+if [ "$1" = "-n" ] && [ "$2" = "-u" ] && [ "$3" = "openbot" ]; then
+  shift 3
+  exec "$@"
+fi
+exit 1
+`, { mode: 0o755 })
+
+    const fakeHome = path.join(tmp, 'home')
+    fs.mkdirSync(fakeHome, { recursive: true })
+
+    const res = await runAsync('python3', [path.join(ROOT, 'peers.py'), '--remote'], {
+      ...process.env,
+      HOME: fakeHome,
+      XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
+      OPENBOT_AUTOMATION_DIR: path.join(tmp, 'missing-dir'),
+      OPENBOT_SERVICE_ROOT: svcRoot,
+      PATH: `${fakeBin}:${process.env.PATH || ''}`,
+    })
+    assert.equal(res.status, 0, res.stderr)
+    assert.ok(!res.stdout.includes(secretToken) && !res.stderr.includes(secretToken), '토큰이 출력에 노출되면 안 됨')
+    assert.match(fs.readFileSync(sudoLog, 'utf8'), /^-n -u openbot /)
+    const parsed = JSON.parse(res.stdout)
+    assert.ok(parsed.some((x) => x.kind === 'openbot' && x.agentId === 'agent-oracle' && x.name === '오라클'), res.stdout)
+  } finally {
+    srv.close()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

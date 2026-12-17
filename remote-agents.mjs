@@ -190,9 +190,35 @@ def ob_req(conn, method, api_path, body=None, timeout=30):
         conn.update(fresh)
         return ob_req_once(conn, method, api_path, body, timeout)
 
-def run_openbot(agent_id, agent_name, prompt, call_ms):
+def run_openbot(agent_id, agent_name, prompt, call_ms, payload=None):
     conn = read_ob_conn()
     if not conn:
+        if (
+            isinstance(payload, dict)
+            and not payload.get("delegated")
+            and os.name == "posix"
+            and hasattr(os, "geteuid")
+            and os.geteuid() != 0
+            and os.environ.get("OPENBOT_NO_SUDO") != "1"
+            and os.path.exists("/var/lib/openbot")
+            and len(sys.argv) > 1
+        ):
+            try:
+                delegated_payload = dict(payload)
+                delegated_payload["delegated"] = True
+                res = subprocess.run(
+                    ["sudo", "-n", "-u", "openbot", sys.executable, "-c", "import base64,sys;exec(base64.b64decode(sys.argv[1]))", sys.argv[1]],
+                    input=json.dumps(delegated_payload, ensure_ascii=False),
+                    capture_output=True,
+                    text=True,
+                    timeout=max(20.0, float(call_ms) / 1000.0 + 20.0),
+                )
+                if res.returncode == 0 and (res.stdout or "").strip():
+                    sys.stdout.write(res.stdout)
+                    sys.stdout.flush()
+                    return
+            except Exception:
+                pass
         emit({"error": "원격 서버의 OpenBot이 꺼져 있거나 Local scripts가 꺼져 있습니다."})
         return
     base = "/v1/agents/" + urllib.parse.quote(agent_id, safe="")
@@ -349,7 +375,7 @@ try:
     prompt = str(payload.get("prompt") or "")
     call_ms = int(payload.get("callMs") or 900000)
     if kind == "openbot":
-        run_openbot(str(payload.get("agentId") or ""), str(payload.get("agentName") or "OpenBot"), prompt, call_ms)
+        run_openbot(str(payload.get("agentId") or ""), str(payload.get("agentName") or "OpenBot"), prompt, call_ms, payload)
     elif kind == "tool":
         run_tool(str(payload.get("tool") or ""), prompt, call_ms)
     else:
@@ -359,7 +385,7 @@ except Exception as e:
 `
 
 const RUNNER_B64 = Buffer.from(REMOTE_RUNNER_PY, 'utf8').toString('base64')
-const RUNNER_CMD = `python3 -c "import base64;exec(base64.b64decode('${RUNNER_B64}'))"`
+const RUNNER_CMD = `python3 -c "import base64,sys;exec(base64.b64decode(sys.argv[1]))" '${RUNNER_B64}'`
 
 function parseRunnerOutput(out) {
   const trimmed = String(out || '').trim()

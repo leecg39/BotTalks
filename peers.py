@@ -1,7 +1,7 @@
 # 이 컴퓨터의 Claude 세션 목록(이름·상태만, 열쇠 파일은 읽지 않는다). SSH로 다른 컴퓨터에서도 그대로 돌린다.
 # 떠 있는 세션(~/.claude/sessions)에 더해, 데스크톱 앱이 기억하는 쉬는 세션(보관하지 않은 것)도 넣는다. 쉬는 세션은 앱 메시지로 깨워 부른다.
 # --remote 로 실행하면 원격 서버의 OpenBot 에이전트(Local scripts)와 헤드리스 CLI(claude/codex/gemini)도 함께 찾는다.
-import json, glob, os, sys
+import json, glob, os, subprocess, sys
 import urllib.request
 
 live, out = {}, []
@@ -56,40 +56,81 @@ if "--remote" in sys.argv[1:]:
     ob_dirs.append("/var/lib/openbot/.config/OpenBot/automation")
     if os.environ.get("APPDATA"):
         ob_dirs.append(os.path.join(os.environ["APPDATA"], "OpenBot", "automation"))
+    def fetch_ob_agents(auto_dir):
+        url_p, tok_p = os.path.join(auto_dir, "url"), os.path.join(auto_dir, "token")
+        if not (os.path.isfile(url_p) and os.path.isfile(tok_p)):
+            return None
+        with open(url_p, "r", encoding="utf-8") as uf:
+            ob_url = uf.read().strip()
+        with open(tok_p, "r", encoding="utf-8") as tf:
+            ob_tok = tf.read().strip()
+        if not ob_url or not ob_tok:
+            return None
+        req = urllib.request.Request(
+            ob_url.rstrip("/") + "/v1/agents",
+            headers={"Authorization": "Bearer " + ob_tok},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            agents = json.loads(resp.read().decode("utf-8"))
+        found = []
+        if isinstance(agents, list):
+            for a in agents:
+                if not isinstance(a, dict):
+                    continue
+                aid = str(a.get("id") or "").strip()
+                if not aid:
+                    continue
+                name = " ".join(str(a.get("name") or aid).split()).strip()[:60] or aid
+                status = "running" if a.get("status") == "running" else "idle"
+                found.append({"kind": "openbot", "agentId": aid, "name": name, "status": status})
+        return found
+
+    ob_found = False
     for d in ob_dirs:
         try:
-            url_p, tok_p = os.path.join(d, "url"), os.path.join(d, "token")
-            if not (os.path.isfile(url_p) and os.path.isfile(tok_p)):
+            res = fetch_ob_agents(d)
+            if res is None:
                 continue
-            with open(url_p, "r", encoding="utf-8") as uf:
-                ob_url = uf.read().strip()
-            with open(tok_p, "r", encoding="utf-8") as tf:
-                ob_tok = tf.read().strip()
-            if not ob_url or not ob_tok:
-                continue
-            try:
-                req = urllib.request.Request(
-                    ob_url.rstrip("/") + "/v1/agents",
-                    headers={"Authorization": "Bearer " + ob_tok},
-                    method="GET",
-                )
-                with urllib.request.urlopen(req, timeout=4) as resp:
-                    agents = json.loads(resp.read().decode("utf-8"))
-                if isinstance(agents, list):
-                    for a in agents:
-                        if not isinstance(a, dict):
-                            continue
-                        aid = str(a.get("id") or "").strip()
-                        if not aid:
-                            continue
-                        name = " ".join(str(a.get("name") or aid).split()).strip()[:60] or aid
-                        status = "running" if a.get("status") == "running" else "idle"
-                        out.append({"kind": "openbot", "agentId": aid, "name": name, "status": status})
-            except Exception:
-                pass
+            out.extend(res)
+            ob_found = True
             break
         except Exception:
             continue
+
+    svc_root = os.environ.get("OPENBOT_SERVICE_ROOT") or "/var/lib/openbot"
+    if not ob_found and os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0 and os.environ.get("OPENBOT_NO_SUDO") != "1" and os.path.exists(svc_root):
+        try:
+            svc_auto = os.path.join(svc_root, ".config", "OpenBot", "automation")
+            helper = (
+                "import json,os,sys,urllib.request\n"
+                "d=sys.argv[1]\n"
+                "u=open(os.path.join(d,'url'),encoding='utf-8').read().strip()\n"
+                "t=open(os.path.join(d,'token'),encoding='utf-8').read().strip()\n"
+                "req=urllib.request.Request(u.rstrip('/')+'/v1/agents',headers={'Authorization':'Bearer '+t},method='GET')\n"
+                "agents=json.loads(urllib.request.urlopen(req,timeout=4).read().decode('utf-8'))\n"
+                "out=[]\n"
+                "for a in (agents if isinstance(agents,list) else []):\n"
+                " if not isinstance(a,dict): continue\n"
+                " aid=str(a.get('id') or '').strip()\n"
+                " if not aid: continue\n"
+                " name=' '.join(str(a.get('name') or aid).split()).strip()[:60] or aid\n"
+                " out.append({'kind':'openbot','agentId':aid,'name':name,'status':'running' if a.get('status')=='running' else 'idle'})\n"
+                "print(json.dumps(out,ensure_ascii=False))\n"
+            )
+            r = subprocess.run(
+                ["sudo", "-n", "-u", "openbot", sys.executable, "-c", helper, svc_auto],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                items = json.loads(r.stdout.strip())
+                if isinstance(items, list):
+                    out.extend(items)
+        except Exception:
+            pass
 
     # 2) 헤드리스 CLI 도구(claude, codex, gemini)
     search_dirs = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
