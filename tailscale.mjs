@@ -11,41 +11,79 @@ import { HOME, settings, PORT } from './settings.mjs'
 
 const HTTPS = PORT, HTTP = PORT + 10   // tailnet 쪽 포트(https가 막힌 tailnet이면 http로). PORT+1은 원격 다리가 쓴다
 const CANDIDATES = { darwin: ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale'], win32: ['C:\\Program Files\\Tailscale\\tailscale.exe'], linux: ['/usr/bin/tailscale', '/usr/sbin/tailscale', '/usr/local/bin/tailscale'] }
+const ENABLE_PROMPT_RE = /To enable,\s*visit:\s*(https:\/\/\S+)\s/i
+const ENABLE_URL_RE = /To enable,\s*visit:\s*(https:\/\/\S+)/i
+const ACCESS_DENIED_RE = /Access denied|serve config denied|Write access requires|requires membership in the admin group|--operator=/i
+
+function killChild(c) {
+  if (!c || !c.pid) return
+  if (process.platform !== 'win32') {
+    try { process.kill(-c.pid, 'SIGTERM') } catch {}
+    const k = setTimeout(() => { try { process.kill(-c.pid, 'SIGKILL') } catch {} }, 1000)
+    k.unref()
+  }
+  try { c.kill('SIGTERM') } catch {}
+}
 
 // 맥 Tailscale 앱 실행 파일은 launchd(백그라운드)에서 부르면 GUI를 띄우려다 실패해 빈 출력을 낸다. TAILSCALE_BE_CLI=1이면 명령줄 도구로 동작한다(12-03)
-function run(cmd, args, ms = 15000) {
+// 쉘 래퍼(/usr/local/bin/tailscale 등)가 자식 프로세스를 남기지 않도록 POSIX에서는 별도 프로세스 그룹(detached)으로 띄워 타임아웃·조기 종료 시 그룹 전체를 정리한다.
+function run(cmd, args, ms = 15000, { stopOn } = {}) {
   return new Promise((ok) => {
-    let c; try { c = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, TAILSCALE_BE_CLI: '1' } }) } catch (e) { return ok({ code: -1, out: '', err: e.message }) }
-    let out = '', err = ''; const t = setTimeout(() => { c.kill(); ok({ code: -1, out, err: err + ' 시간 초과' }) }, ms)
-    c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (err += d))
-    c.on('error', (e) => { clearTimeout(t); ok({ code: -1, out, err: e.message }) }); c.on('close', (code) => { clearTimeout(t); ok({ code, out, err }) })
+    let c
+    try {
+      c = spawn(cmd, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        env: { ...process.env, TAILSCALE_BE_CLI: '1' },
+      })
+    } catch (e) { return ok({ code: -1, out: '', err: e.message }) }
+    let out = '', err = '', done = false, stopTimer = null
+    const finish = (res) => { if (done) return; done = true; clearTimeout(t); clearTimeout(stopTimer); ok(res) }
+    const t = setTimeout(() => { killChild(c); finish({ code: -1, out, err: err + ' 시간 초과' }) }, ms)
+    const checkStop = () => {
+      if (done || !stopOn) return
+      const text = out + '\n' + err
+      if (ENABLE_PROMPT_RE.test(text)) { killChild(c); finish({ code: -2, out, err, stopped: true }); return }
+      if (stopOn.test(text) && !stopTimer) stopTimer = setTimeout(() => { killChild(c); finish({ code: -2, out, err, stopped: true }) }, 200)
+    }
+    c.stdout.on('data', (d) => { out += d; checkStop() })
+    c.stderr.on('data', (d) => { err += d; checkStop() })
+    c.on('error', (e) => finish({ code: -1, out, err: e.message }))
+    c.on('close', (code) => finish({ code, out, err }))
   })
 }
 let CLI
 export async function cli() {
   if (CLI) return CLI
   if (process.env.TAILSCALE_CLI) return (CLI = process.env.TAILSCALE_CLI)
-  for (const c of ['tailscale', ...(CANDIDATES[process.platform] || [])]) if ((c === 'tailscale' || fs.existsSync(c)) && (await run(c, ['version'], 5000)).code === 0) return (CLI = c)
+  const list = process.platform === 'darwin'
+    ? [...CANDIDATES.darwin, 'tailscale']
+    : ['tailscale', ...(CANDIDATES[process.platform] || [])]
+  for (const c of list) if ((c === 'tailscale' || fs.existsSync(c)) && (await run(c, ['version'], 5000)).code === 0) return (CLI = c)
   return (CLI = null)
 }
-const ts = async (args, ms) => { const c = await cli(); return c ? run(c, args, ms) : { code: -1, out: '', err: 'Tailscale이 설치되어 있지 않습니다' } }
+const ts = async (args, ms, opts) => { const c = await cli(); return c ? run(c, args, ms, opts) : { code: -1, out: '', err: 'Tailscale이 설치되어 있지 않습니다' } }
 const stateFile = path.join(HOME, 'tailscale.json')   // 켠 serve 주소(서버가 Host 확인에 쓴다)
 export const served = () => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')) } catch { return null } }
 
-export function formatTailscalePermissionError(raw, fallbackPrefix) {
+export function formatTailscalePermissionError(raw, fallbackPrefix, enableUrl = '') {
   const text = String(raw || '').trim()
-  if (/Access denied|serve config denied|Write access requires|--operator=/i.test(text)) {
+  if (ACCESS_DENIED_RE.test(text)) {
     const m = /--operator=([A-Za-z0-9._-]+)/.exec(text)
     let user = m ? m[1] : ''
     if (!user) {
-      try { user = os.userInfo().username || '' } catch {}
+      try { user = os.userInfo().username || process.env.USER || '' } catch { user = process.env.USER || '' }
     }
     const targetUser = user || (process.platform === 'win32' ? '%USERNAME%' : '$USER')
-    if (process.platform === 'win32') {
-      return `Tailscale 권한이 필요합니다. 관리자 PowerShell에서 \`tailscale set --operator=${targetUser}\`를 한 번 실행한 뒤 다시 시도해 주세요.`
-    }
-    return `Tailscale 권한이 필요합니다. 터미널에서 \`sudo tailscale set --operator=${targetUser}\`를 한 번 실행한 뒤 다시 시도해 주세요.`
+    let msg = process.platform === 'win32'
+      ? `Tailscale 권한이 필요합니다. 관리자 PowerShell에서 \`tailscale set --operator=${targetUser}\`를 한 번 실행한 뒤 다시 시도해 주세요.`
+      : `Tailscale 권한이 필요합니다. 관리자(admin) 계정 터미널에서 \`sudo tailscale set --operator=${targetUser}\`를 한 번 실행한 뒤 다시 시도해 주세요.`
+    if (enableUrl) msg += `\n\n또한 Tailnet에서 Serve/HTTPS가 꺼져 있습니다. 아래 링크에서 활성화해 주세요:\n${enableUrl}`
+    return msg
   }
+  const url = ENABLE_URL_RE.exec(text)?.[1] || enableUrl
+  if (url) return `Tailnet에서 Tailscale 기능이 꺼져 있습니다. 아래 링크를 브라우저에서 열어 활성화한 뒤 다시 시도해 주세요:\n${url}`
   return `${fallbackPrefix}: ${text.slice(0, 300)}`
 }
 
@@ -62,14 +100,15 @@ export async function status() {
 
 export async function serveOn() {
   const st = await status(); if (!st.installed) throw new Error('Tailscale이 설치되어 있지 않습니다'); if (!st.running) throw new Error('Tailscale이 꺼져 있습니다. Tailscale 앱에서 먼저 연결해 주세요')
-  let r = await ts(['serve', '--bg', `--https=${HTTPS}`, `http://127.0.0.1:${PORT}`], 30000), url = `https://${st.self.dns}:${HTTPS}/`
+  let r = await ts(['serve', '--bg', `--https=${HTTPS}`, `http://127.0.0.1:${PORT}`], 30000, { stopOn: ENABLE_URL_RE }), url = `https://${st.self.dns}:${HTTPS}/`
   if (r.code !== 0) {   // tailnet에 HTTPS 인증서가 꺼져 있으면 http로(tailnet 안 통신은 WireGuard로 암호화된다)
-    const firstRaw = (r.err || r.out || '').trim()
-    if (/Access denied|serve config denied|Write access requires|--operator=/i.test(firstRaw)) {
+    const firstRaw = `${r.err}\n${r.out}`.trim()
+    if (ACCESS_DENIED_RE.test(firstRaw)) {
       throw new Error(formatTailscalePermissionError(firstRaw, 'Tailscale serve를 켜지 못했습니다'))
     }
-    r = await ts(['serve', '--bg', `--http=${HTTP}`, `http://127.0.0.1:${PORT}`], 30000); url = `http://${st.self.dns}:${HTTP}/`
-    if (r.code !== 0) throw new Error(formatTailscalePermissionError(r.err || r.out, 'Tailscale serve를 켜지 못했습니다'))
+    const enableUrl = ENABLE_URL_RE.exec(firstRaw)?.[1] || ''
+    r = await ts(['serve', '--bg', `--http=${HTTP}`, `http://127.0.0.1:${PORT}`], 30000, { stopOn: ENABLE_URL_RE }); url = `http://${st.self.dns}:${HTTP}/`
+    if (r.code !== 0) throw new Error(formatTailscalePermissionError(`${r.err}\n${r.out}`.trim() || firstRaw, 'Tailscale serve를 켜지 못했습니다', enableUrl))
   }
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 }); fs.writeFileSync(stateFile, JSON.stringify({ url, host: new URL(url).host, at: Date.now() }), { mode: 0o600 })
   return url
@@ -139,8 +178,8 @@ export async function funnelState() {
 }
 export async function funnelOn(localPort) {
   const f = await funnelState(); if (!f.available) throw new Error(f.why)
-  const r = await ts(['funnel', '--bg', `--https=${FUNNEL}`, `http://127.0.0.1:${localPort}`], 30000)
-  if (r.code !== 0) throw new Error(formatTailscalePermissionError(r.err || r.out, '공개 주소를 열지 못했습니다'))
+  const r = await ts(['funnel', '--bg', `--https=${FUNNEL}`, `http://127.0.0.1:${localPort}`], 30000, { stopOn: ENABLE_URL_RE })
+  if (r.code !== 0) throw new Error(formatTailscalePermissionError(`${r.err}\n${r.out}`.trim(), '공개 주소를 열지 못했습니다'))
   return f.url
 }
 export async function funnelOff() { await ts(['funnel', `--https=${FUNNEL}`, 'off'], 15000); await ts(['funnel', `--https=${OLD_FUNNEL}`, 'off'], 15000) }   // 우리가 연 공개 포트만 닫는다

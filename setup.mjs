@@ -228,7 +228,7 @@ export function restartAll() {
   else spawn(c[0], c.slice(1), { detached: true, stdio: 'ignore' }).unref()
 }
 export function restartBridges() {
-  for (const k of ['ego-workspace', 'muse', 'aside', 'openbot', 'pickle', 'dots', 'toolbridge']) {
+  for (const k of ['ego-workspace', 'muse', ...Object.keys(BROWSER_AGENTS), 'aside', 'openbot', 'pickle', 'dots', 'toolbridge']) {
     if (!installed(k)) continue
     if (MAC) spawnSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${label(k)}`], { stdio: 'ignore' })
     else if (WIN) { remove(k, { keepFile: true }); spawnSync('wscript', [vbsPath(k)], { stdio: 'ignore', windowsHide: true }) }
@@ -326,7 +326,14 @@ export async function connect(k, { inServer = false, interactive = false } = {})
     }
   }
   install(k)
-  return [pre, `${SERVICES[k].label}를 연결했습니다.${k === 'muse' ? ' 열린 Ego Browser의 muse.ai 탭에 로그인되어 있으면 바로 대화하며, 앱을 다시 켜도 자동으로 재연결됩니다.' : ''}`].filter(Boolean).join('\n')
+  const egoHint = k === 'muse'
+    ? ' 열린 Ego Browser의 muse.ai 탭에 로그인되어 있으면 바로 대화하며, 앱을 다시 켜도 자동으로 재연결됩니다.'
+    : k === 'dots-ego'
+      ? ' 열린 Ego Browser의 ChatGPT Dots 탭에 로그인되어 있으면 바로 대화하며, 앱을 다시 켜도 자동으로 재연결됩니다.'
+      : Object.hasOwn(BROWSER_AGENTS, k)
+        ? ' 열린 Ego Browser 탭에 로그인되어 있으면 바로 대화하며, 앱을 다시 켜도 자동으로 재연결됩니다.'
+        : ''
+  return [pre, `${SERVICES[k].label}를 연결했습니다.${egoHint}`].filter(Boolean).join('\n')
 }
 export function disconnect(k) {
   if (TOOLS[k]) { const msg = connectTool(k, false); if (['claude', 'codex', 'gemini'].includes(k) && !['claude', 'codex', 'gemini'].some((t) => t !== k && which(TOOLS[t].bin)) && installed('toolbridge')) remove('toolbridge'); return msg }

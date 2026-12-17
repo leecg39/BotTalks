@@ -5,14 +5,57 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aigit-ts-')), log = path.join(dir, 'calls.log')
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aigit-ts-')), log = path.join(dir, 'calls.log'), pidFile = path.join(dir, 'child.pid')
 const fake = path.join(dir, 'tailscale')
 fs.writeFileSync(fake, `#!/bin/sh
 echo "$*" >> "${log}"
 case "$1" in
   version) echo 1.0;;
-  status) echo '{"BackendState":"Running","Self":{"HostName":"me","DNSName":"me.tail.ts.net."},"Peer":{"a":{"HostName":"box","DNSName":"box.tail.ts.net.","OS":"linux","Online":true,"TailscaleIPs":["100.1.1.1"]},"b":{"HostName":"phone","DNSName":"phone.tail.ts.net.","OS":"iOS","Online":true}}}';;
-  serve) case "$*" in *--https=*http://*) [ -n "$FAIL_PERM" ] && { echo "Access denied: serve config denied (run sudo tailscale set --operator=user01)" >&2; exit 1; }; [ -n "$FAIL_HTTPS" ] && { echo "certs off" >&2; exit 1; }; exit 0;; *) exit 0;; esac;;
+  status) echo '{"BackendState":"Running","Self":{"HostName":"me","DNSName":"me.tail.ts.net.","Capabilities":["funnel"]},"Peer":{"a":{"HostName":"box","DNSName":"box.tail.ts.net.","OS":"linux","Online":true,"TailscaleIPs":["100.1.1.1"]},"b":{"HostName":"phone","DNSName":"phone.tail.ts.net.","OS":"iOS","Online":true}}}';;
+  serve)
+    case "$*" in
+      *--https=*http://*)
+        [ -n "$FAIL_PERM" ] && { echo "Access denied: serve config denied (run sudo tailscale set --operator=user01)" >&2; exit 1; }
+        if [ -n "$DENY_HTTPS" ]; then
+          echo "sending serve config: Access denied: serve config denied" >&2
+          echo "Write access requires membership in the admin group." >&2
+          echo "An administrator can grant full CLI access to this user with 'tailscale set --operator=user01'." >&2
+          exit 1
+        fi
+        if [ -n "$HANG_ENABLE" ]; then
+          echo "Serve is not enabled on your tailnet."
+          echo "To enable, visit:"
+          echo ""
+          echo "         https://login.tailscale.com/f/serve?node=testnode"
+          echo ""
+          sleep 30 &
+          echo $! > "${pidFile}"
+          wait
+          exit 0
+        fi
+        [ -n "$FAIL_HTTPS" ] && { echo "certs off" >&2; exit 1; }
+        exit 0;;
+      *--http=*http://*)
+        if [ -n "$DENY_HTTP" ]; then
+          echo "sending serve config: Access denied: serve config denied" >&2
+          echo "Write access requires membership in the admin group." >&2
+          echo "An administrator can grant full CLI access to this user with 'tailscale set --operator=user01'." >&2
+          exit 1
+        fi
+        exit 0;;
+      *) exit 0;;
+    esac;;
+  funnel)
+    if [ -n "$HANG_FUNNEL" ]; then
+      echo "Funnel is not enabled on your tailnet."
+      echo "To enable, visit:"
+      echo ""
+      echo "         https://login.tailscale.com/f/funnel?node=testnode"
+      echo ""
+      sleep 30
+      exit 0
+    fi
+    exit 0;;
 esac
 `, { mode: 0o755 })
 const fakeBin = path.join(dir, 'bin')
@@ -74,5 +117,49 @@ test('addPeer(user@host)와 removePeer로 원격 PC를 추가·제거한다', as
   const st2 = await T.status()
   assert.equal(st2.peers.find((p) => p.name === 'box')?.added, false)
   assert.equal(T.removePeer('box.tail.ts.net'), false)
+})
+test('권한 오류(Access denied) 시 관리자 operator 명령을 안내하고 http로 재시도하지 않음', async () => {
+  const before = fs.readFileSync(log, 'utf8').length
+  process.env.DENY_HTTPS = '1'
+  try {
+    await assert.rejects(() => T.serveOn(), (err) => {
+      assert.match(err.message, /Tailscale 권한이 필요합니다/)
+      assert.match(err.message, /sudo tailscale set --operator=user01/)
+      return true
+    })
+    const added = fs.readFileSync(log, 'utf8').slice(before)
+    assert.doesNotMatch(added, /--http=/)
+  } finally { delete process.env.DENY_HTTPS }
+})
+test('Serve 활성화 대기 프롬프트는 즉시 종료하고 자식 프로세스를 남기지 않으며 두 안내를 함께 표시', async () => {
+  process.env.HANG_ENABLE = '1'
+  process.env.DENY_HTTP = '1'
+  const t0 = Date.now()
+  try {
+    await assert.rejects(() => T.serveOn(), (err) => {
+      assert.match(err.message, /sudo tailscale set --operator=user01/)
+      assert.match(err.message, /https:\/\/login\.tailscale\.com\/f\/serve\?node=testnode/)
+      return true
+    })
+    assert.ok(Date.now() - t0 < 5000, '30초 대기 없이 즉시 종료되어야 함')
+    if (fs.existsSync(pidFile)) {
+      const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim())
+      await new Promise((r) => setTimeout(r, 150))
+      let alive = false
+      try { process.kill(childPid, 0); alive = true } catch {}
+      assert.equal(alive, false, '자식 sleep 프로세스가 남아 있지 않아야 함')
+    }
+  } finally { delete process.env.HANG_ENABLE; delete process.env.DENY_HTTP }
+})
+test('Funnel 활성화 대기 프롬프트도 즉시 종료하고 링크를 안내', async () => {
+  process.env.HANG_FUNNEL = '1'
+  const t0 = Date.now()
+  try {
+    await assert.rejects(() => T.funnelOn(48630), (err) => {
+      assert.match(err.message, /https:\/\/login\.tailscale\.com\/f\/funnel\?node=testnode/)
+      return true
+    })
+    assert.ok(Date.now() - t0 < 5000, '30초 대기 없이 즉시 종료되어야 함')
+  } finally { delete process.env.HANG_FUNNEL }
 })
 test('QR은 svg', () => { assert.match(T.qrSvg('https://me.tail.ts.net:48610/#abc'), /^<svg/) })

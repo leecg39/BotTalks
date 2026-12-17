@@ -82,7 +82,6 @@ function browserProcess() {
 }
 
 async function watch() {
-  const plan = await readPlan()
   await fs.writeFile(path.join(HOME, 'ego-workspace-bridge.pid'), String(process.pid), { mode: 0o600 })
   if (process.platform === 'darwin' && !browserProcess()) {
     execFileSync('/usr/bin/open', ['-gn', '-a', APP])
@@ -93,6 +92,7 @@ async function watch() {
     if (!pid) restored = null
     else if (pid !== restored) {
       try {
+        const plan = await readPlan()
         const result = await restore(plan)
         if (!result.paused) {
           restored = pid
