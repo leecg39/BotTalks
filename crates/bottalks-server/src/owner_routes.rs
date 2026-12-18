@@ -19,7 +19,7 @@ use bottalks_core::error::CoreError;
 use bottalks_core::models::{Message, Person, ProfileEntry, Room, WEB_MUX, now_ms};
 use bottalks_core::room_logic::{
     NewChatMember, WakeMode, chat_add, chat_join, chat_leave, chat_pass, chat_post, chat_say,
-    chat_tell, chat_wait_for, finish_room, new_chat, short_name,
+    chat_tell, chat_wait_for, finish_room, new_chat, post as room_post, short_name,
 };
 use bottalks_core::secret::constant_time_str_eq;
 use bottalks_core::self_chat::{AddNoteInput, SaveDraftInput, add_note, save_draft};
@@ -41,7 +41,8 @@ use crate::extractors::{
 use crate::state::{
     ASIDE, AppState, AsideSessionItem, DOTS, MUSE, OPENBOT, ORCA, OpenBotItem, PICKLE, TOOL,
     ToolItem, UploadBuffer, VERSION, WEB, app_dir_string, file_content_type, is_program_machine,
-    is_valid_media_name, plug_harness, prompts_of, room_logo_harnesses, self_codes,
+    is_valid_media_name, plug_harness, prompts_of, read_dots_config, room_logo_harnesses,
+    self_codes,
 };
 
 pub fn build_owner_router(state: Arc<AppState>) -> Router {
@@ -603,7 +604,14 @@ async fn post_rooms(
             .flat_map(|m| m.sessions)
             .collect();
 
-        let mut picked: Vec<(String, NewChatMember)> = Vec::new();
+        struct PickedEntry {
+            pkey: String,
+            member: NewChatMember,
+            is_web: bool,
+            raw_name: String,
+            has_agent_id: bool,
+        }
+        let mut entries: Vec<PickedEntry> = Vec::new();
         let mut fake_people: Vec<Person> = Vec::new();
 
         for w in &want {
@@ -617,23 +625,14 @@ async fn post_rooms(
                     ));
                 }
                 let (gid, raw_name, agent_id) = resolve_web_pick(&state, key)?;
-                let mut name = raw_name.clone();
-                if agent_id.is_some()
-                    && picked
-                        .iter()
-                        .any(|(_, o)| o.name == name || short_name(&o.name) == short_name(&name))
-                {
-                    name = format!("{raw_name} (GrokBot)");
-                }
-                name = state.validate_tool_name(&name, &fake_people, false).await?;
                 let pkey = match &agent_id {
                     Some(aid) => format!("web:{gid}:{aid}"),
-                    None => format!("tool:{name}"),
+                    None => format!("tool:{raw_name}"),
                 };
-                if !picked.iter().any(|(k, _)| k == &pkey) {
+                if !entries.iter().any(|e| e.pkey == pkey) {
                     let inp = NewChatMember {
-                        name: name.clone(),
-                        session_id: agent_id,
+                        name: raw_name.clone(),
+                        session_id: agent_id.clone(),
                         machine: "tool".to_string(),
                         bridge: None,
                         orca: None,
@@ -643,7 +642,13 @@ async fn post_rooms(
                         app_id: None,
                     };
                     fake_people.push(preview_person(&inp));
-                    picked.push((pkey, inp));
+                    entries.push(PickedEntry {
+                        pkey,
+                        member: inp,
+                        is_web: true,
+                        raw_name,
+                        has_agent_id: agent_id.is_some(),
+                    });
                 }
                 continue;
             }
@@ -654,10 +659,10 @@ async fn post_rooms(
                     .validate_tool_name(raw_name, &fake_people, true)
                     .await?;
                 let pkey = format!("tool:{name}");
-                if !picked.iter().any(|(k, _)| k == &pkey) {
+                if !entries.iter().any(|e| e.pkey == pkey) {
                     let h = plug_harness(w.get("harness").and_then(|v| v.as_str()));
                     let inp = NewChatMember {
-                        name,
+                        name: name.clone(),
                         session_id: None,
                         machine: "tool".to_string(),
                         bridge: None,
@@ -668,7 +673,13 @@ async fn post_rooms(
                         app_id: None,
                     };
                     fake_people.push(preview_person(&inp));
-                    picked.push((pkey, inp));
+                    entries.push(PickedEntry {
+                        pkey,
+                        member: inp,
+                        is_web: false,
+                        raw_name: name,
+                        has_agent_id: false,
+                    });
                 }
                 continue;
             }
@@ -691,7 +702,7 @@ async fn post_rooms(
             }
 
             let pkey = format!("{}:{}", found.machine, found.key);
-            if !picked.iter().any(|(k, _)| k == &pkey) {
+            if !entries.iter().any(|e| e.pkey == pkey) {
                 let inp = NewChatMember {
                     name: found.name.clone(),
                     session_id: found.session_id.clone(),
@@ -712,9 +723,48 @@ async fn post_rooms(
                     },
                 };
                 fake_people.push(preview_person(&inp));
-                picked.push((pkey, inp));
+                entries.push(PickedEntry {
+                    pkey,
+                    member: inp,
+                    is_web: false,
+                    raw_name: found.name.clone(),
+                    has_agent_id: false,
+                });
             }
         }
+
+        // Second pass: disambiguate GrokBot names against ALL selected members and validate tool names
+        for i in 0..entries.len() {
+            if entries[i].is_web && entries[i].has_agent_id {
+                let cur_name = entries[i].member.name.clone();
+                let clash = (0..entries.len()).any(|j| {
+                    j != i
+                        && (entries[j].member.name == cur_name
+                            || short_name(&entries[j].member.name) == short_name(&cur_name))
+                });
+                if clash {
+                    let disambig = format!("{} (GrokBot)", entries[i].raw_name);
+                    entries[i].member.name = disambig.clone();
+                    fake_people[i].name = disambig;
+                }
+            }
+            if entries[i].member.machine == "tool" {
+                let others: Vec<Person> = fake_people
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| *idx != i)
+                    .map(|(_, p)| p.clone())
+                    .collect();
+                let validated = state
+                    .validate_tool_name(&entries[i].member.name, &others, !entries[i].is_web)
+                    .await?;
+                entries[i].member.name = validated.clone();
+                fake_people[i].name = validated;
+            }
+        }
+
+        let picked: Vec<(String, NewChatMember)> =
+            entries.into_iter().map(|e| (e.pkey, e.member)).collect();
 
         if is_plugin && picked.iter().any(|(_, x)| x.machine == ASIDE) {
             return Err(ApiError::forbidden(
@@ -1084,7 +1134,7 @@ async fn post_room_add(
                     None
                 },
             };
-            if let Some(pid) = chat_add(room, inp, |_| false)
+            if let Some(pid) = chat_add(room, inp, |_| true)
                 && let Some(p) = room.people.iter().find(|x| x.id == pid)
             {
                 added.push(p.clone());
@@ -1443,7 +1493,9 @@ async fn post_room_answer(
                     x.get("id")
                         .map(|v| match v {
                             Value::String(s) => s == &ov_s,
-                            o => *o == ov_s,
+                            Value::Number(n) => n.to_string() == ov_s,
+                            Value::Bool(b) => (if *b { "true" } else { "false" }) == ov_s,
+                            _ => false,
                         })
                         .unwrap_or(false)
                 })
@@ -1799,10 +1851,7 @@ async fn post_room_card(
             .find(|x| x.id == pid && is_program_machine(&x.machine))
             .ok_or_else(|| ApiError::forbidden("권한 없음"))?;
         let p_name = p.name.clone();
-        let mut card_val = body.clone();
-        if let Some(obj) = card_val.as_object_mut() {
-            obj.remove("live");
-        }
+        let mut card_val = sanitize_card_payload(&body);
         if let Some(existing) = room.messages.iter_mut().find(|m| {
             m.kind == "card"
                 && m.card
@@ -1811,6 +1860,7 @@ async fn post_room_card(
                     .and_then(|v| v.as_str())
                     == Some(cid.as_str())
         }) {
+            let incoming_has_note = body.get("note").is_some_and(|v| !v.is_null());
             if let (Some(dst), Some(src)) = (
                 existing.card.as_mut().and_then(|v| v.as_object_mut()),
                 card_val.as_object(),
@@ -1820,17 +1870,38 @@ async fn post_room_card(
                         dst.insert(k.clone(), v.clone());
                     }
                 }
+                let next_state = dst.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                let cur_kind = dst.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                if !incoming_has_note
+                    && (matches!(next_state, "dismissed" | "expired" | "superseded")
+                        || (matches!(next_state, "answered" | "connected" | "saved")
+                            && matches!(
+                                cur_kind,
+                                "connection" | "connections" | "payment_card"
+                            )))
+                {
+                    dst.remove("note");
+                }
             }
             existing.at2 = Some(now_ms());
         } else {
+            if kind == "card" && !card_has_content(&card_val) {
+                return Ok(json_no_store(json!({ "ok": true })));
+            }
             let label = body
                 .get("title")
                 .or_else(|| body.get("question"))
                 .or_else(|| body.get("label_ko"))
                 .or_else(|| body.get("label"))
                 .or_else(|| body.get("service"))
+                .or_else(|| body.get("site"))
+                .or_else(|| body.get("source"))
                 .and_then(|v| v.as_str())
                 .unwrap_or(kind);
+            if let Some(obj) = card_val.as_object_mut() {
+                obj.insert("id".to_string(), json!(cid));
+                obj.insert("kind".to_string(), json!(kind));
+            }
             room.messages.push(Message {
                 n: room.messages.len() + 1,
                 from: body
@@ -1858,6 +1929,93 @@ async fn post_room_card(
     Ok(json_no_store(json!({ "ok": true })))
 }
 
+fn card_has_content(c: &Value) -> bool {
+    let has_str = |k: &str| {
+        c.get(k)
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    let has_arr = |k: &str| c.get(k).and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty());
+    let has_truthy = |k: &str| c.get(k).is_some_and(|v| !v.is_null() && v != &Value::Bool(false) && v != &json!(""));
+    has_str("question")
+        || has_str("title")
+        || has_str("subject")
+        || has_str("service")
+        || has_str("site")
+        || has_str("label")
+        || has_str("label_ko")
+        || has_str("source")
+        || has_arr("options")
+        || has_arr("sources")
+        || has_arr("facts")
+        || has_truthy("screenshot")
+}
+
+fn sanitize_card_payload(body: &Value) -> Value {
+    const ALLOWED: &[&str] = &[
+        "id",
+        "rid",
+        "kind",
+        "question",
+        "title",
+        "subject",
+        "options",
+        "recommended",
+        "approval_options",
+        "facts",
+        "site",
+        "service",
+        "source",
+        "label",
+        "label_ko",
+        "auth_kind",
+        "sources",
+        "password",
+        "screenshot",
+        "state",
+        "note",
+    ];
+    let mut map = serde_json::Map::new();
+    if let Some(obj) = body.as_object() {
+        for &k in ALLOWED {
+            if let Some(v) = obj.get(k)
+                && !v.is_null()
+            {
+                if k == "sources"
+                    && let Some(arr) = v.as_array()
+                {
+                    let cleaned: Vec<Value> = arr
+                        .iter()
+                        .take(20)
+                        .filter_map(|s| {
+                            let mut item = serde_json::Map::new();
+                            for fk in ["source", "label", "label_ko", "auth_kind"] {
+                                if let Some(fv) = s.get(fk)
+                                    && !fv.is_null()
+                                {
+                                    item.insert(fk.to_string(), fv.clone());
+                                }
+                            }
+                            if item.contains_key("source")
+                                || item.contains_key("label")
+                                || item.contains_key("label_ko")
+                            {
+                                Some(Value::Object(item))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    map.insert(k.to_string(), Value::Array(cleaned));
+                    continue;
+                }
+                map.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    Value::Object(map)
+}
+
 async fn post_room_aside(
     caller: RoomCaller,
     State(state): State<Arc<AppState>>,
@@ -1872,15 +2030,19 @@ async fn post_room_aside(
         let room = rooms
             .get_mut(&id)
             .ok_or_else(|| ApiError::not_found("없는 방"))?;
-        let ok = room
+        if room.status == "done" {
+            return Err(ApiError::bad("끝난 회의입니다"));
+        }
+        let p = room
             .people
             .iter()
             .find(|x| x.id == pid && is_program_machine(&x.machine))
-            .is_some();
-        if !ok {
-            return Err(ApiError::forbidden("권한 없음"));
+            .ok_or_else(|| ApiError::forbidden("권한 없음"))?;
+        if p.state == "left" {
+            return Err(ApiError::forbidden("방에서 나간 참가자입니다"));
         }
-        chat_post(room, &pid, text, WakeMode::None)?;
+        let p_name = p.name.clone();
+        room_post(room, p_name, text, "talk", Some(pid))?;
         if let Some(src_val) = src
             && let Some(last) = room.messages.last_mut()
         {
@@ -2582,11 +2744,12 @@ async fn get_setup(
         "webhook": ob_wh,
     });
 
+    let dots_connected = read_dots_config(&state.paths.home).is_some();
     let agents_map = json!({
         "pickle": { "label": "피클", "connected": false, "running": now_ms() - state.bridges.lock().await.pickle_seen < 35_000, "ready": false, "need": "login", "why": null },
         "muse": { "label": "뮤즈", "connected": false, "running": now_ms() - state.bridges.lock().await.muse_seen < 35_000, "ready": false, "need": null, "why": null },
         "aside": { "label": "어사이드", "connected": false, "running": now_ms() - state.bridges.lock().await.aside_seen < 60_000, "ready": false, "need": null, "why": null },
-        "dots": { "label": "Dots", "connected": false, "running": now_ms() - state.bridges.lock().await.dots_seen < 35_000, "ready": false, "need": "token", "why": null },
+        "dots": { "label": "Dots", "connected": dots_connected, "running": now_ms() - state.bridges.lock().await.dots_seen < 35_000, "ready": dots_connected, "need": if dots_connected { Value::Null } else { json!("token") }, "why": null },
     });
 
     let prefix = state

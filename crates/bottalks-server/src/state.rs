@@ -22,8 +22,8 @@ use bottalks_core::models::{
     Message, PeerMachine, PeerSession, Person, ProfileEntry, Room, SelfChatState, WEB_MUX, now_ms,
 };
 use bottalks_core::room_logic::{
-    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, WakeMode, chat_join, chat_leave, chat_pass, chat_post,
-    chat_say, chat_tick, chat_wait_for, normalize_name, short_name,
+    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, WakeMode, called, chat_join, chat_leave, chat_pass,
+    chat_post, chat_say, chat_tick, chat_wait_for, normalize_name, post, short_name,
 };
 use bottalks_core::store::Store;
 use bottalks_remote::ssh::{
@@ -55,6 +55,27 @@ pub const DOTS: &str = "dots";
 pub const TOOL: &str = "toolrun";
 pub const WEB: &str = "web";
 pub const ORCA: &str = "orca";
+
+pub fn read_dots_config(home: &std::path::Path) -> Option<(String, String)> {
+    let raw = fs::read_to_string(home.join("dots.json")).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let channel = val
+        .get("channel")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let name = val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Dot")
+        .chars()
+        .take(40)
+        .collect();
+    Some((channel, name))
+}
 
 pub fn is_program_machine(machine: &str) -> bool {
     matches!(machine, PICKLE | MUSE | ASIDE | OPENBOT | DOTS | TOOL)
@@ -367,69 +388,275 @@ impl AppState {
         });
     }
 
-    async fn notify_external_webhooks(&self, room_id: &str) {
+    async fn notify_external_webhooks(self: &Arc<Self>, room_id: &str) {
         let room_opt = self.rooms.read().await.get(room_id).cloned();
         let Some(room) = room_opt else { return };
         if !room.is_chat() || room.archived == Some(true) {
             return;
         }
+        let web_cfg = self.web_store.read();
+        if !web_cfg.on {
+            return;
+        }
+        let ready_guests = self.web_store.ready_guests();
         let owner_lbl = format!(
             "{}님",
             self.owner_label().await.trim_end_matches('님')
         );
+        let msg_targets = |m: &Message| -> Vec<String> {
+            if let Some(ref sf) = m.scheduled_for {
+                vec![sf.clone()]
+            } else {
+                called(&room, &m.text)
+            }
+        };
+        let format_line_text = |m: &Message| -> String {
+            if m.kind == "card" {
+                let lbl = m
+                    .card
+                    .as_ref()
+                    .and_then(|c| {
+                        c.get("question")
+                            .or_else(|| c.get("service"))
+                            .or_else(|| c.get("kind"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .unwrap_or("");
+                format!("(카드: {lbl})")
+            } else {
+                m.text.clone()
+            }
+        };
+        let recent_text: String = room
+            .messages
+            .iter()
+            .filter(|m| m.kind != "note")
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| {
+                let from = if m.kind == "owner" {
+                    owner_lbl.clone()
+                } else {
+                    m.from.clone()
+                };
+                let t: String = format_line_text(m).chars().take(600).collect();
+                format!("{from}: {t}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let room_title = room.title.clone().unwrap_or_else(|| room.topic.clone());
+        let total_len = room.messages.len();
 
-        // 1) MCP webhook event subscriptions
-        let subs = self.guest_mcp.active_subscriptions();
-        if !subs.is_empty() {
-            for sub in subs {
-                let me = room
-                    .people
-                    .iter()
-                    .find(|p| guest_of(p) == Some(sub.gid.as_str()) && p.state != "left");
-                let Some(me) = me else { continue };
-                let from_n = me.mcp_read.unwrap_or(0);
-                let fresh: Vec<&Message> = room
-                    .messages
-                    .iter()
-                    .skip(from_n)
-                    .filter(|m| m.kind != "note" && m.by.as_deref() != Some(me.id.as_str()))
-                    .collect();
-                if fresh.is_empty() {
-                    continue;
-                }
-                let payload = json!({
-                    "event": "room.message",
-                    "room": { "id": room.id, "title": room.title },
-                    "owner": owner_lbl,
-                    "messages": fresh.iter().map(|m| json!({
-                        "n": m.n,
-                        "from": if m.kind == "owner" { owner_lbl.clone() } else { m.from.clone() },
-                        "owner": m.kind == "owner",
-                        "text": m.text,
-                        "at": m.at,
-                    })).collect::<Vec<_>>(),
-                });
-                let _ = self.guest_mcp.deliver_webhook(&sub, &payload).await;
+        // 1) MCP webhook event subscriptions (best sub per guest, validated salt + persistent seen cursor)
+        let mut best_by_guest: HashMap<
+            String,
+            (u8, String, bottalks_connectors::guestmcp::McpSubscription),
+        > = HashMap::new();
+        for (sub_id, sub) in self.guest_mcp.active_subscriptions() {
+            let live_salt = ready_guests
+                .iter()
+                .find(|g| g.id == sub.gid)
+                .and_then(|g| g.salt.as_deref());
+            if live_salt != Some(sub.salt.as_str()) {
+                self.guest_mcp.prune_sub(&sub_id);
+                continue;
+            }
+            if !room
+                .people
+                .iter()
+                .any(|p| guest_of(p) == Some(sub.gid.as_str()) && p.state != "left")
+            {
+                continue;
+            }
+            let room_arg = sub.args.get("room").and_then(|v| v.as_str());
+            let rank = match room_arg {
+                Some(r) if r == room.id => 0,
+                None => 1,
+                Some(_) => 2,
+            };
+            let replace = best_by_guest
+                .get(&sub.gid)
+                .map(|(cur_rank, _, _)| rank < *cur_rank)
+                .unwrap_or(true);
+            if replace {
+                best_by_guest.insert(sub.gid.clone(), (rank, sub_id, sub));
             }
         }
 
-        // 2) OpenBot signed webhook (when web guest 'openbot' is invited)
-        if let Some(ob_cfg) = self.openbot_webhook.read() {
-            let me = room
+        for (_, (_, sub_id, sub)) in best_by_guest {
+            let my_ids: HashSet<String> = room
                 .people
                 .iter()
-                .find(|p| guest_of(p) == Some("openbot") && p.state != "left");
-            if let Some(me) = me {
-                let from_n = me.mcp_read.unwrap_or(0);
+                .filter(|p| guest_of(p) == Some(sub.gid.as_str()) && p.state != "left")
+                .map(|p| p.id.clone())
+                .collect();
+            if my_ids.is_empty() {
+                continue;
+            }
+            let Some(from_n) = self.guest_mcp.advance_seen(&sub_id, &room.id, total_len) else {
+                continue;
+            };
+            let only = sub
+                .args
+                .get("only")
+                .and_then(|v| v.as_str())
+                .unwrap_or("owner_or_mention");
+            let fresh: Vec<&Message> = room
+                .messages
+                .iter()
+                .skip(from_n)
+                .filter(|m| {
+                    m.kind != "note"
+                        && m.by
+                            .as_deref()
+                            .map(|b| !my_ids.contains(b))
+                            .unwrap_or(true)
+                })
+                .collect();
+            let hits: Vec<&Message> = fresh
+                .into_iter()
+                .filter(|m| {
+                    let tgts = msg_targets(m);
+                    let mentioned = tgts.iter().any(|t| my_ids.contains(t));
+                    let untargeted_owner = m.kind == "owner" && tgts.is_empty();
+                    mentioned || (only != "mention" && untargeted_owner)
+                })
+                .collect();
+            if hits.is_empty() {
+                continue;
+            }
+            let last_hit = hits[hits.len() - 1];
+            let last_tgts = msg_targets(last_hit);
+            let hit_pid = room
+                .people
+                .iter()
+                .find(|p| guest_of(p) == Some(sub.gid.as_str()) && last_tgts.contains(&p.id))
+                .or_else(|| {
+                    room.people
+                        .iter()
+                        .find(|p| guest_of(p) == Some(sub.gid.as_str()) && p.state != "left")
+                })
+                .map(|p| p.id.clone());
+            let last_from = if last_hit.kind == "owner" {
+                owner_lbl.clone()
+            } else {
+                last_hit.from.clone()
+            };
+            let last_text: String = format_line_text(last_hit).chars().take(2000).collect();
+            let payload = json!({
+                "event": "room.message",
+                "name": "room.message",
+                "room": { "id": room.id, "title": room.title },
+                "owner": owner_lbl,
+                "messages": hits.iter().map(|m| json!({
+                    "n": m.n,
+                    "from": if m.kind == "owner" { owner_lbl.clone() } else { m.from.clone() },
+                    "owner": m.kind == "owner",
+                    "text": m.text,
+                    "at": m.at,
+                })).collect::<Vec<_>>(),
+                "data": {
+                    "room": room.id,
+                    "room_name": room_title,
+                    "count": hits.len(),
+                    "from": last_from,
+                    "owner": last_hit.kind == "owner",
+                    "text": last_text,
+                    "recent": recent_text,
+                },
+            });
+            let state = self.clone();
+            let rid = room.id.clone();
+            let gid = sub.gid.clone();
+            tokio::spawn(async move {
+                let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+                let waits: &[u64] = if allow_test { &[0] } else { &[0, 2, 8] };
+                for &secs in waits {
+                    if secs > 0 {
+                        tokio::time::sleep(Duration::from_secs(secs)).await;
+                    }
+                    match state.guest_mcp.deliver_webhook(&sub_id, &sub, &payload).await {
+                        Ok(code) if (200..300).contains(&code) => {
+                            let saved = {
+                                let mut rooms = state.rooms.write().await;
+                                if let Some(r) = rooms.get_mut(&rid) {
+                                    for p in &mut r.people {
+                                        if guest_of(p) == Some(gid.as_str()) && p.state != "left" {
+                                            p.mcp_read = Some(p.mcp_read.unwrap_or(0).max(total_len));
+                                        }
+                                    }
+                                    Some(r.clone())
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(r) = saved {
+                                state.save_room(&r).await;
+                            }
+                            if let Some(hpid) = hit_pid {
+                                state
+                                    .bridges
+                                    .lock()
+                                    .await
+                                    .busy_guests
+                                    .entry(rid)
+                                    .or_default()
+                                    .insert(hpid, now_ms() + 120_000);
+                            }
+                            return;
+                        }
+                        Ok(410) => {
+                            state.guest_mcp.prune_sub(&sub_id);
+                            return;
+                        }
+                        Ok(code) if (400..500).contains(&code) && code != 408 && code != 429 => {
+                            return;
+                        }
+                        _ => continue,
+                    }
+                }
+            });
+        }
+
+        // 2) OpenBot signed webhook (when web guest 'openbot' is invited & ready)
+        if ready_guests.iter().any(|g| g.id == "openbot")
+            && let Some(ob_cfg) = self.openbot_webhook.read()
+        {
+            let my_ids: HashSet<String> = room
+                .people
+                .iter()
+                .filter(|p| guest_of(p) == Some("openbot") && p.state != "left")
+                .map(|p| p.id.clone())
+                .collect();
+            if !my_ids.is_empty() {
+                let from_n = self.openbot_webhook.advance_seen(&room.id, total_len);
                 let fresh: Vec<&Message> = room
                     .messages
                     .iter()
                     .skip(from_n)
-                    .filter(|m| m.kind != "note" && m.by.as_deref() != Some(me.id.as_str()))
+                    .filter(|m| {
+                        m.kind != "note"
+                            && m.by
+                                .as_deref()
+                                .map(|b| !my_ids.contains(b))
+                                .unwrap_or(true)
+                    })
                     .collect();
-                if !fresh.is_empty() {
-                    let room_title = room.title.clone().unwrap_or_else(|| room.topic.clone());
-                    let text_lines: Vec<String> = fresh
+                let hits: Vec<&Message> = fresh
+                    .into_iter()
+                    .filter(|m| {
+                        let tgts = msg_targets(m);
+                        let mentioned = tgts.iter().any(|t| my_ids.contains(t));
+                        let untargeted_owner = m.kind == "owner" && tgts.is_empty();
+                        mentioned || untargeted_owner
+                    })
+                    .collect();
+                if !hits.is_empty() {
+                    let last_hit = hits[hits.len() - 1];
+                    let text_lines: Vec<String> = hits
                         .iter()
                         .map(|m| {
                             let who = if m.kind == "owner" {
@@ -437,20 +664,71 @@ impl AppState {
                             } else {
                                 m.from.clone()
                             };
-                            format!("{who}: {}", m.text)
+                            format!("{who}: {}", format_line_text(m))
                         })
                         .collect();
+                    let last_from = if last_hit.kind == "owner" {
+                        owner_lbl.clone()
+                    } else {
+                        last_hit.from.clone()
+                    };
+                    let last_text: String = format_line_text(last_hit).chars().take(2000).collect();
                     let payload = json!({
                         "type": ob_cfg.event_type,
                         "source": "bottalks",
                         "roomId": room.id,
                         "roomTitle": room_title,
                         "text": text_lines.join("\n"),
-                        "messageCount": fresh.len(),
+                        "messageCount": hits.len(),
                         "at": now_ms(),
+                        "data": {
+                            "room": room.id,
+                            "room_name": room_title,
+                            "count": hits.len(),
+                            "from": last_from,
+                            "owner": last_hit.kind == "owner",
+                            "text": last_text,
+                            "recent": recent_text,
+                        },
                     });
-                    let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
-                    let _ = post_openbot_webhook(&ob_cfg, &payload, allow_test).await;
+                    let state = self.clone();
+                    let rid = room.id.clone();
+                    tokio::spawn(async move {
+                        let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+                        let waits: &[u64] = if allow_test { &[0] } else { &[0, 2, 8] };
+                        for &secs in waits {
+                            if secs > 0 {
+                                tokio::time::sleep(Duration::from_secs(secs)).await;
+                            }
+                            let res = post_openbot_webhook(&ob_cfg, &payload, allow_test).await;
+                            if res.ok {
+                                let saved = {
+                                    let mut rooms = state.rooms.write().await;
+                                    if let Some(r) = rooms.get_mut(&rid) {
+                                        for p in &mut r.people {
+                                            if guest_of(p) == Some("openbot") && p.state != "left" {
+                                                p.mcp_read =
+                                                    Some(p.mcp_read.unwrap_or(0).max(total_len));
+                                            }
+                                        }
+                                        Some(r.clone())
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(r) = saved {
+                                    state.save_room(&r).await;
+                                }
+                                return;
+                            }
+                            if (400..500).contains(&res.status)
+                                && res.status != 408
+                                && res.status != 429
+                            {
+                                return;
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -1020,7 +1298,37 @@ impl AppState {
                 });
             }
         }
+        let dots_seen = bridges.dots_seen;
         drop(bridges);
+
+        // Dots bridge (Slack channel configured in HOME/dots.json)
+        if let Some((_channel, dots_name)) = read_dots_config(&self.paths.home) {
+            let full = format!("Dots - {dots_name}");
+            extra.push(PeerSession {
+                key: format!("dots:{full}"),
+                name: full,
+                status: if now - dots_seen < 35_000 {
+                    "idle".to_string()
+                } else {
+                    "resting".to_string()
+                },
+                mux: "Dots".to_string(),
+                harness: "dots".to_string(),
+                machine: DOTS.to_string(),
+                session_id: None,
+                app_id: None,
+                bridge_session_id: None,
+                orca: None,
+                agent_id: None,
+                tool: None,
+                title: None,
+                remote: None,
+                avatar_sig: None,
+                need_web: None,
+                program: Some(true),
+                last: None,
+            });
+        }
 
         // GrokBot roster
         let web_cfg = self.web_store.read();
@@ -1677,7 +1985,15 @@ impl AppState {
             if room.status == "done" {
                 return;
             }
-            if chat_post(room, pid, text, WakeMode::None).is_err() {
+            let Some(pname) = room
+                .people
+                .iter()
+                .find(|p| p.id == pid && p.state != "left")
+                .map(|p| p.name.clone())
+            else {
+                return;
+            };
+            if post(room, pname, text, "talk", Some(pid.to_string())).is_err() {
                 return;
             }
             Some(room.clone())

@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use url::Url;
 
 const BLOCKED_REDIRECT_SCHEMES: &[&str] = &[
@@ -17,7 +17,7 @@ pub fn is_loopback_host(host: &str) -> bool {
 }
 
 pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     !(a == 0
         || a == 10
         || a == 127
@@ -25,6 +25,8 @@ pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && (b == 168 || b == 0))
         || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
         || (a == 100 && (64..=127).contains(&b))
         || a >= 224)
 }
@@ -157,20 +159,32 @@ pub fn redirect_matches(registered_uris: &[String], request_uri: &str) -> bool {
     })
 }
 
-pub async fn resolve_and_check_public(url: &Url, allow_test_http: bool) -> Result<(), String> {
-    let host = url.host_str().ok_or_else(|| "호스트가 없습니다".to_string())?;
+pub async fn resolve_and_check_public(
+    url: &Url,
+    allow_test_http: bool,
+) -> Result<Vec<SocketAddr>, String> {
+    let host = url
+        .host_str()
+        .map(|h| h.trim_matches(|c| c == '[' || c == ']'))
+        .ok_or_else(|| "호스트가 없습니다".to_string())?;
     let port = url.port_or_known_default().unwrap_or(443);
     if allow_test_http && host == "127.0.0.1" {
-        return Ok(());
+        return Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)]);
     }
-    let addrs = tokio::net::lookup_host((host, port))
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !is_public_ip(ip) {
+            return Err("공개 주소가 아닙니다".to_string());
+        }
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|e| format!("DNS 조회 실패: {e}"))?;
-    let any_public = addrs.into_iter().any(|sa| is_public_ip(sa.ip()));
-    if !any_public {
+        .map_err(|e| format!("DNS 조회 실패: {e}"))?
+        .collect();
+    if addrs.is_empty() || !addrs.iter().all(|sa| is_public_ip(sa.ip())) {
         return Err("공개 주소가 아닙니다".to_string());
     }
-    Ok(())
+    Ok(addrs)
 }
 
 #[cfg(test)]
@@ -203,7 +217,20 @@ mod tests {
         assert!(validate_webhook_url("http://127.0.0.1:8080/hook", false).is_none());
         assert!(validate_webhook_url("https://10.0.0.1/hook", false).is_none());
         assert!(validate_webhook_url("https://192.168.0.1/hook", false).is_none());
+        assert!(validate_webhook_url("https://198.51.100.1/hook", false).is_none());
+        assert!(validate_webhook_url("https://203.0.113.1/hook", false).is_none());
         assert!(validate_webhook_url("https://foo.ts.net/hook", false).is_none());
         assert!(validate_webhook_url("http://127.0.0.1:8080/hook", true).is_some());
+    }
+
+    #[tokio::test]
+    async fn resolve_and_check_public_pins_addr_or_blocks_loopback() {
+        let local = Url::parse("http://127.0.0.1:9999/hook").unwrap();
+        assert!(resolve_and_check_public(&local, false).await.is_err());
+        let pinned = resolve_and_check_public(&local, true).await.unwrap();
+        assert_eq!(pinned[0].to_string(), "127.0.0.1:9999");
+
+        let testnet2 = Url::parse("https://198.51.100.5/hook").unwrap();
+        assert!(resolve_and_check_public(&testnet2, true).await.is_err());
     }
 }

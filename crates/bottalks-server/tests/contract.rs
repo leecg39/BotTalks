@@ -844,3 +844,281 @@ fn migrate_home_backs_up_verifies_and_never_leaks_secrets() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn program_bridge_aside_card_numeric_answer_and_rejoin() {
+    let h = spawn_test_servers().await;
+    let base = format!("http://127.0.0.1:{}", h.owner_port);
+
+    // Activate pickle bridge presence
+    let hb = h
+        .client
+        .get(format!("{base}/api/pickle"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hb.status(), 200);
+
+    // Create chat room with pickle
+    let created: Value = h
+        .client
+        .post(format!("{base}/api/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "kind": "chat",
+            "title": "카드 및 aside QA 방",
+            "who": [{ "machine": "pickle", "key": "pickle:피클 - 피클" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room_id = created["id"].as_str().unwrap().to_string();
+    let p_id = created["people"][0]["id"].as_str().unwrap().to_string();
+
+    // Fetch participant token directly from AppState
+    let p_tok = h
+        .state
+        .rooms
+        .read()
+        .await
+        .get(&room_id)
+        .unwrap()
+        .people[0]
+        .token
+        .clone()
+        .unwrap();
+
+    // 1) Delayed/bridge aside reply must succeed for non-tool participant (was rejected by chat_post!)
+    let aside_resp = h
+        .client
+        .post(format!("{base}/api/rooms/{room_id}/aside"))
+        .header("x-agenttalk", &p_tok)
+        .json(&json!({ "text": "작업 결과를 뒤늦게 올립니다." }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(aside_resp.status(), 200);
+
+    // 2) Empty kind="card" status update must NOT create an empty stub card
+    let empty_card_resp = h
+        .client
+        .post(format!("{base}/api/rooms/{room_id}/card"))
+        .header("x-agenttalk", &p_tok)
+        .json(&json!({ "id": "c_empty", "kind": "card", "state": "expired" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_card_resp.status(), 200);
+
+    // 3) Real choice card with numeric option ID + unwhitelisted field
+    let card_resp = h
+        .client
+        .post(format!("{base}/api/rooms/{room_id}/card"))
+        .header("x-agenttalk", &p_tok)
+        .json(&json!({
+            "id": "c_num",
+            "kind": "choice",
+            "question": "배포할까요?",
+            "state": "pending",
+            "injectedField": "must_be_stripped",
+            "options": [
+                { "id": 1, "label": "진행" },
+                { "id": 2, "label": "취소" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(card_resp.status(), 200);
+
+    let room_view: Value = h
+        .client
+        .get(format!("{base}/api/rooms/{room_id}"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let msgs = room_view["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 2, "empty card must not be stored");
+    assert_eq!(msgs[0]["kind"], "talk");
+    assert_eq!(msgs[0]["text"], "작업 결과를 뒤늦게 올립니다.");
+    assert!(msgs[1]["card"].get("injectedField").is_none());
+
+    // 4) Owner answers with numeric option ID = 1 (previously failed numeric/string mismatch!)
+    let ans_resp = h
+        .client
+        .post(format!("{base}/api/rooms/{room_id}/answer"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "card": "c_num", "option": 1, "action": "answer" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ans_resp.status(), 200);
+
+    // 5) Dismissing card without note must clear previous note
+    let dismiss_resp = h
+        .client
+        .post(format!("{base}/api/rooms/{room_id}/card"))
+        .header("x-agenttalk", &p_tok)
+        .json(&json!({ "id": "c_num", "kind": "choice", "state": "dismissed" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dismiss_resp.status(), 200);
+
+    let room_after: Value = h
+        .client
+        .get(format!("{base}/api/rooms/{room_id}"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(room_after["messages"][1]["card"].get("note").is_none());
+
+    // 6) Participant leaves & is re-added -> must reuse existing slot (no duplicate person!)
+    let leave_resp = h
+        .client
+        .post(format!("{base}/api/rooms/{room_id}/leave"))
+        .header("x-agenttalk", &p_tok)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(leave_resp.status(), 200);
+
+    let readd_resp: Value = h
+        .client
+        .post(format!("{base}/api/rooms/{room_id}/add"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "who": [{ "machine": "pickle", "key": "pickle:피클 - 피클" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(readd_resp["ok"], true);
+    let people_after = h.state.rooms.read().await.get(&room_id).unwrap().people.clone();
+    assert_eq!(people_after.len(), 1, "re-added left member must reuse slot");
+    assert_eq!(people_after[0].id, p_id);
+}
+
+#[tokio::test]
+async fn guest_csrf_null_origin_mcp_batch_and_dots_parity() {
+    let h = spawn_test_servers().await;
+    let owner_base = format!("http://127.0.0.1:{}", h.owner_port);
+    let guest_base = format!("http://127.0.0.1:{}", h.guest_port);
+
+    // Configure web guest & Dots config (non-secret dummy channel)
+    h.state.web_store.add_guest("openbot").unwrap();
+    let _ = h.state.web_store.new_pass("openbot").unwrap();
+    let mut wcfg = h.state.web_store.read();
+    wcfg.on = true;
+    wcfg.url = Some(guest_base.clone());
+    h.state.web_store.write(&wcfg).unwrap();
+
+    fs::write(
+        h.dir.join("dots.json"),
+        json!({ "channel": "C12345678", "name": "DotBot" }).to_string(),
+    )
+    .unwrap();
+
+    // 1) Origin: null CSRF attempt must be rejected with 403
+    let csrf_res = h
+        .client
+        .post(format!("{guest_base}/login"))
+        .header("origin", "null")
+        .body("user=openbot&pass=wrong")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(csrf_res.status(), 403);
+
+    // 2) Dots appears in /api/peers?v=2 & /api/setup
+    let peers: Value = h
+        .client
+        .get(format!("{owner_base}/api/peers?v=2"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sessions = peers["machines"][0]["sessions"].as_array().unwrap();
+    assert!(
+        sessions.iter().any(|s| s["machine"] == "dots" && s["name"] == "Dots - DotBot"),
+        "dots session must be exposed in peers v2"
+    );
+
+    let setup: Value = h
+        .client
+        .get(format!("{owner_base}/api/setup"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(setup["agents"]["dots"]["connected"], true);
+    assert_eq!(setup["agents"]["dots"]["ready"], true);
+
+    // 3) MCP JSON-RPC batch rejected & generic notifications accepted (202)
+    let client_reg = h
+        .state
+        .guest_mcp
+        .register_client("Test", &["http://127.0.0.1:9999/cb".into()])
+        .unwrap()
+        .0;
+    let code = h.state.guest_mcp.issue_auth_code(
+        "openbot".into(),
+        h.state.web_store.read().guests[0].salt.clone().unwrap(),
+        client_reg.clone(),
+        "http://127.0.0.1:9999/cb".into(),
+        pkce_s256("verifier-1234567890-verifier-1234567890-verifier"),
+    );
+    let (access, _) = h
+        .state
+        .guest_mcp
+        .exchange_code(
+            &code,
+            "verifier-1234567890-verifier-1234567890-verifier",
+            &client_reg,
+            "http://127.0.0.1:9999/cb",
+            |_| h.state.web_store.read().guests[0].salt.clone(),
+        )
+        .unwrap();
+
+    let batch_res = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access}"))
+        .json(&json!([{ "jsonrpc": "2.0", "id": 1, "method": "ping" }]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(batch_res.status(), 400);
+
+    let notif_res = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access}"))
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(notif_res.status(), 202);
+}

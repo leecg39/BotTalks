@@ -17,7 +17,7 @@ use bottalks_core::models::{Person, Room, now_ms};
 use bottalks_core::room_logic::{WakeMode, chat_post, normalize_name, rid, short_name};
 use chrono::{FixedOffset, TimeZone};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use url::Url;
@@ -226,12 +226,40 @@ fn parse_form(bytes: &[u8]) -> HashMap<String, String> {
         .collect()
 }
 
+struct CheckingGuard<'a>(&'a AtomicUsize);
+
+impl Drop for CheckingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn percent_decode_oauth(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn check_same_origin(app: &AppState, headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };
     if origin == "null" {
-        return true;
+        return false;
     }
     let Ok(ou) = Url::parse(origin) else {
         return false;
@@ -530,8 +558,15 @@ async fn oauth_authorize_post(
             Some(&fa),
         );
     }
-    let gid = gs.app.web_store.check_credentials(user, pass);
-    gs.checking.fetch_sub(1, Ordering::SeqCst);
+    let gid = {
+        let _guard = CheckingGuard(&gs.checking);
+        let app = gs.app.clone();
+        let u_s = user.to_string();
+        let p_s = pass.to_string();
+        tokio::task::spawn_blocking(move || app.web_store.check_credentials(&u_s, &p_s))
+            .await
+            .unwrap_or(None)
+    };
 
     let Some(gid) = gid else {
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -609,12 +644,13 @@ async fn oauth_token(
     let mut client_id = params.get("client_id").cloned().unwrap_or_default();
     if client_id.is_empty()
         && let Some(auth) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok())
-        && let Some(b64) = auth.strip_prefix("Basic ")
-        && let Ok(raw) = STANDARD.decode(b64.trim())
+        && auth.len() > 6
+        && auth[..6].eq_ignore_ascii_case("basic ")
+        && let Ok(raw) = STANDARD.decode(auth[6..].trim())
         && let Ok(pair) = String::from_utf8(raw)
-        && let Some((cid, _)) = pair.split_once(':')
     {
-        client_id = cid.to_string();
+        let raw_cid = pair.split(':').next().unwrap_or("");
+        client_id = percent_decode_oauth(raw_cid);
     }
 
     let salt_lookup = |gid: &str| {
@@ -744,14 +780,19 @@ async fn mcp_post(
             json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } }),
         );
     };
+    if req.is_array() {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "batch not supported" } }),
+        );
+    }
+    if req.get("id").is_none() {
+        return StatusCode::ACCEPTED.into_response();
+    }
 
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-
-    if method == "notifications/initialized" {
-        return StatusCode::ACCEPTED.into_response();
-    }
 
     let result = match method {
         "initialize" => Ok(json!({
@@ -765,30 +806,7 @@ async fn mcp_post(
         "events/list" => Ok(json!({
             "events": [{ "name": "room.message", "description": "초대된 대화방에 새 글이 올라올 때" }],
         })),
-        "events/subscribe" => {
-            let url = params
-                .get("webhookUrl")
-                .or_else(|| params.get("url"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let salt = gs
-                .app
-                .web_store
-                .ready_guests()
-                .into_iter()
-                .find(|g| g.id == guest.guest_id())
-                .and_then(|g| g.salt)
-                .unwrap_or_default();
-            match gs.app.guest_mcp.subscribe(guest.guest_id(), &salt, url) {
-                Ok((sub_id, sub)) => Ok(json!({
-                    "id": sub_id,
-                    "event": "room.message",
-                    "url": sub.url,
-                    "secret": sub.secret,
-                })),
-                Err(e) => Err((-32602, e.message)),
-            }
-        }
+        "events/subscribe" => handle_mcp_subscribe(&gs.app, &guest, &params).await,
         "events/unsubscribe" => {
             let sub_id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let removed = gs.app.guest_mcp.unsubscribe(guest.guest_id(), sub_id);
@@ -806,6 +824,144 @@ async fn mcp_post(
             StatusCode::OK,
             json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
         ),
+    }
+}
+
+async fn handle_mcp_subscribe(
+    app: &Arc<AppState>,
+    guest: &GuestSession,
+    params: &Value,
+) -> Result<Value, (i32, String)> {
+    let gid = guest.guest_id();
+    let salt = app
+        .web_store
+        .ready_guests()
+        .into_iter()
+        .find(|g| g.id == gid)
+        .and_then(|g| g.salt)
+        .unwrap_or_default();
+
+    let mut clean_args: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(args) = params.get("arguments") {
+        let Some(obj) = args.as_object() else {
+            return Err((-32602, "arguments가 맞지 않습니다".to_string()));
+        };
+        for (k, v) in obj {
+            match k.as_str() {
+                "room" => {
+                    if let Some(s) = v.as_str() {
+                        let clipped: String = s.chars().take(40).collect();
+                        clean_args.insert("room".into(), Value::String(clipped));
+                    }
+                }
+                "only" => {
+                    let s = v.as_str().unwrap_or("");
+                    if !matches!(s, "owner_or_mention" | "mention" | "all") {
+                        return Err((-32602, "only가 맞지 않습니다".to_string()));
+                    }
+                    clean_args.insert("only".into(), Value::String(s.to_string()));
+                }
+                _ => return Err((-32602, format!("모르는 인자: {k}"))),
+            }
+        }
+    }
+    let room_filter = clean_args.get("room").and_then(|v| v.as_str()).map(str::to_string);
+    if let Some(ref rf) = room_filter {
+        let ok = app
+            .rooms
+            .read()
+            .await
+            .get(rf)
+            .is_some_and(|r| r.is_chat() && r.archived != Some(true) && r.people.iter().any(|p| is_guest_slot(p, gid)));
+        if !ok {
+            return Err((-32602, "초대된 대화가 아닙니다".to_string()));
+        }
+    }
+
+    let seed_seen: HashMap<String, usize> = {
+        let rooms = app.rooms.read().await;
+        rooms
+            .values()
+            .filter(|r| {
+                r.is_chat()
+                    && r.archived != Some(true)
+                    && room_filter.as_deref().is_none_or(|rf| rf == r.id)
+                    && r.people.iter().any(|p| is_guest_slot(p, gid))
+            })
+            .map(|r| (r.id.clone(), r.messages.len()))
+            .collect()
+    };
+
+    if let Some(delivery) = params.get("delivery").and_then(|v| v.as_object()) {
+        if let Some(ev) = params.get("name").and_then(|v| v.as_str())
+            && ev != "room.message"
+        {
+            return Err((-32602, "없는 이벤트입니다".to_string()));
+        }
+        let mode = delivery.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+        let url = delivery.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let secret = delivery.get("secret").and_then(|v| v.as_str()).unwrap_or("");
+        if mode != "webhook" {
+            return Err((-32602, "webhook delivery만 지원합니다".to_string()));
+        }
+        let sub_id = bottalks_connectors::guestmcp::subscription_id(
+            gid,
+            url.trim(),
+            "room.message",
+            &clean_args,
+        );
+        let verified_now = app
+            .guest_mcp
+            .verify_webhook_challenge(gid, url, secret, &sub_id)
+            .await
+            .map_err(|e| (-32015, e.message))?;
+        let ttl_ms = params.get("ttlMs").and_then(|v| v.as_i64());
+        let (final_id, sub) = app
+            .guest_mcp
+            .subscribe_with_options(
+                gid,
+                &salt,
+                url,
+                Some(secret),
+                clean_args,
+                seed_seen,
+                ttl_ms,
+                verified_now,
+            )
+            .map_err(|e| (-32602, e.message))?;
+        let refresh_before = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(sub.exp)
+            .unwrap_or_else(chrono::Utc::now)
+            .to_rfc3339();
+        return Ok(json!({
+            "id": final_id,
+            "refreshBefore": refresh_before,
+            "cursor": Value::Null,
+            "truncated": false,
+        }));
+    }
+
+    let url = params
+        .get("webhookUrl")
+        .or_else(|| params.get("url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    match app.guest_mcp.subscribe_with_options(
+        gid,
+        &salt,
+        url,
+        None,
+        clean_args,
+        seed_seen,
+        None,
+        false,
+    ) {
+        Ok((sub_id, sub)) => Ok(json!({
+            "id": sub_id,
+            "event": "room.message",
+            "url": sub.url,
+            "secret": sub.secret,
+        })),
+        Err(e) => Err((-32602, e.message)),
     }
 }
 
@@ -880,12 +1036,30 @@ async fn handle_mcp_tool_call(
                         && r.people.iter().any(|p| is_guest_slot(p, gid))
                 })
                 .map(|r| {
-                    let me = r.people.iter().find(|p| is_guest_slot(p, gid)).unwrap();
+                    let mcp_read = r
+                        .people
+                        .iter()
+                        .filter(|p| is_guest_slot(p, gid))
+                        .filter_map(|p| p.mcp_read)
+                        .max()
+                        .unwrap_or(0);
+                    let my_ids: std::collections::HashSet<&str> = r
+                        .people
+                        .iter()
+                        .filter(|p| is_guest_slot(p, gid))
+                        .map(|p| p.id.as_str())
+                        .collect();
                     let unread = r
                         .messages
                         .iter()
-                        .skip(me.mcp_read.unwrap_or(0))
-                        .filter(|m| m.kind != "note" && m.by.as_deref() != Some(me.id.as_str()))
+                        .skip(mcp_read)
+                        .filter(|m| {
+                            m.kind != "note"
+                                && m.by
+                                    .as_deref()
+                                    .map(|b| !my_ids.contains(b))
+                                    .unwrap_or(true)
+                        })
                         .count();
                     json!({
                         "id": r.id,
@@ -1008,11 +1182,24 @@ async fn handle_mcp_tool_call(
                 };
                 chat_post(room, &chosen_pid, &text, WakeMode::Hops)
                     .map_err(|e| (-32602, e.message))?;
-                if let Some(p) = room.people.iter_mut().find(|x| x.id == chosen_pid) {
-                    p.mcp_read = Some(room.messages.len());
+                let new_len = room.messages.len();
+                for p in &mut room.people {
+                    if is_guest_slot(p, gid) {
+                        p.mcp_read = Some(new_len);
+                    }
                 }
                 room.clone()
             };
+            {
+                let mut bridges = app.bridges.lock().await;
+                if let Some(bm) = bridges.busy_guests.get_mut(&saved.id) {
+                    for p in &saved.people {
+                        if is_guest_slot(p, gid) {
+                            bm.remove(&p.id);
+                        }
+                    }
+                }
+            }
             app.save_room(&saved).await;
             app.bump_room(&saved.id).await;
             app.dispatch_turns(&saved.id).await;
@@ -1078,8 +1265,15 @@ async fn login_post(
             None,
         );
     }
-    let gid = gs.app.web_store.check_credentials(user, pass);
-    gs.checking.fetch_sub(1, Ordering::SeqCst);
+    let gid = {
+        let _guard = CheckingGuard(&gs.checking);
+        let app = gs.app.clone();
+        let u_s = user.to_string();
+        let p_s = pass.to_string();
+        tokio::task::spawn_blocking(move || app.web_store.check_credentials(&u_s, &p_s))
+            .await
+            .unwrap_or(None)
+    };
 
     let Some(gid) = gid else {
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -1107,6 +1301,13 @@ async fn login_post(
 }
 
 async fn logout_post(State(gs): State<GuestState>, headers: HeaderMap) -> Response {
+    if !check_same_origin(&gs.app, &headers) {
+        return html_resp(
+            StatusCode::FORBIDDEN,
+            render_page("BotTalks", "<p class=\"bad\">다른 사이트에서 온 요청은 받지 않습니다.</p>"),
+            None,
+        );
+    }
     if let Some(tok) = extract_cookie(&headers) {
         let _ = gs.app.web_store.logout(&tok);
     }
@@ -1350,7 +1551,16 @@ async fn portal_room_say(
         .map(|s| s.trim().chars().take(8000).collect())
         .unwrap_or_default();
     if text.is_empty() {
-        return redirect_resp(&format!("/r/{id}"), None);
+        let valid_room = gs.app.rooms.read().await.contains_key(&id);
+        return if valid_room {
+            redirect_resp(&format!("/r/{id}"), None)
+        } else {
+            html_resp(
+                StatusCode::NOT_FOUND,
+                render_page("없는 대화", "<p>초대된 대화가 아닙니다.</p>"),
+                None,
+            )
+        };
     }
     let req_id = form.get("req").cloned();
 

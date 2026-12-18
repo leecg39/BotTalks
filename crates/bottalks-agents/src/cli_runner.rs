@@ -282,22 +282,33 @@ pub fn format_tool_prompt(owner_name: &str, msgs: Option<&[TurnMsg]>, fallback: 
 }
 
 #[cfg(unix)]
-fn kill_process_group(pid: u32) {
-    let pgid = -(pid as libc::pid_t);
-    // SAFETY: sends SIGTERM then SIGKILL to the child's own process group created via process_group(0).
-    unsafe {
-        libc::kill(pgid, libc::SIGTERM);
-    }
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(800));
+async fn terminate_process_group(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        let pgid = -(pid as libc::pid_t);
+        // SAFETY: sends SIGTERM then SIGKILL to the child's own process group created via process_group(0)
+        // BEFORE reaping `child.wait()` so the OS cannot reuse `pid`.
+        unsafe {
+            libc::kill(pgid, libc::SIGTERM);
+        }
+        if tokio::time::timeout(Duration::from_millis(800), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
         unsafe {
             libc::kill(pgid, libc::SIGKILL);
         }
-    });
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
 }
 
 #[cfg(not(unix))]
-fn kill_process_group(_pid: u32) {}
+async fn terminate_process_group(child: &mut tokio::process::Child) {
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
 
 async fn run_command_with_timeout(
     bin: &Path,
@@ -319,7 +330,6 @@ async fn run_command_with_timeout(
         Ok(c) => c,
         Err(e) => return (None, String::new(), String::new(), false, Some(e.to_string())),
     };
-    let pid = child.id();
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
 
@@ -345,20 +355,13 @@ async fn run_command_with_timeout(
             (status.code(), out, err, false, None)
         }
         Ok(Err(e)) => {
-            if let Some(id) = pid {
-                kill_process_group(id);
-            }
-            let _ = child.kill().await;
+            terminate_process_group(&mut child).await;
             let out = out_task.await.unwrap_or_default();
             let err = err_task.await.unwrap_or_default();
             (None, out, err, false, Some(e.to_string()))
         }
         Err(_) => {
-            if let Some(id) = pid {
-                kill_process_group(id);
-            }
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            terminate_process_group(&mut child).await;
             let out = out_task.await.unwrap_or_default();
             let err = err_task.await.unwrap_or_default();
             (None, out, err, true, None)

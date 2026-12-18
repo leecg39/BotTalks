@@ -12,9 +12,11 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
+use std::collections::HashMap;
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 pub const DEFAULT_EVENT_TYPE: &str = "bottalks.message";
@@ -133,9 +135,16 @@ pub fn validate_webhook_input(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OpenBotWebhookState {
+    #[serde(default)]
+    pub seen: HashMap<String, usize>,
+}
+
 pub struct OpenBotWebhookStore {
     file: PathBuf,
     state_file: PathBuf,
+    file_lock: Mutex<()>,
 }
 
 impl OpenBotWebhookStore {
@@ -143,10 +152,12 @@ impl OpenBotWebhookStore {
         Self {
             file: home.join("openbot.json"),
             state_file: home.join("openbot-state.json"),
+            file_lock: Mutex::new(()),
         }
     }
 
     pub fn read(&self) -> Option<OpenBotWebhookConfig> {
+        let _g = self.file_lock.lock().unwrap();
         let raw = fs::read_to_string(&self.file).ok()?;
         let cfg: OpenBotWebhookConfig = serde_json::from_str(&raw).ok()?;
         if cfg.url.is_empty() || cfg.secret.is_empty() {
@@ -162,7 +173,12 @@ impl OpenBotWebhookStore {
         event_type: Option<&str>,
         allow_test_http: bool,
     ) -> CoreResult<OpenBotWebhookPublic> {
-        let cfg = validate_webhook_input(url, secret, event_type, self.read().as_ref(), allow_test_http)?;
+        let _g = self.file_lock.lock().unwrap();
+        let existing = fs::read_to_string(&self.file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<OpenBotWebhookConfig>(&raw).ok())
+            .filter(|c| !c.url.is_empty() && !c.secret.is_empty());
+        let cfg = validate_webhook_input(url, secret, event_type, existing.as_ref(), allow_test_http)?;
         let raw = serde_json::to_string(&cfg)
             .map_err(|e| CoreError::internal(format!("OpenBot 설정 직렬화 실패: {e}")))?;
         write_file_atomic_600(&self.file, raw.as_bytes())
@@ -171,12 +187,43 @@ impl OpenBotWebhookStore {
     }
 
     pub fn clear(&self) {
+        let _g = self.file_lock.lock().unwrap();
         let _ = fs::remove_file(&self.file);
         let _ = fs::remove_file(&self.state_file);
     }
 
     pub fn status(&self) -> OpenBotWebhookPublic {
         OpenBotWebhookPublic::from_config(self.read().as_ref())
+    }
+
+    pub fn read_state(&self) -> OpenBotWebhookState {
+        let _g = self.file_lock.lock().unwrap();
+        fs::read_to_string(&self.state_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Atomically reads `seen[room_id]` (defaulting to `msg_len.saturating_sub(1)`) and advances
+    /// the stored cursor to `msg_len` in `openbot-state.json` so concurrent bumps do not double-send.
+    pub fn advance_seen(&self, room_id: &str, msg_len: usize) -> usize {
+        let _g = self.file_lock.lock().unwrap();
+        let mut st: OpenBotWebhookState = fs::read_to_string(&self.state_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let from = st
+            .seen
+            .get(room_id)
+            .copied()
+            .unwrap_or_else(|| msg_len.saturating_sub(1));
+        if st.seen.get(room_id).copied() != Some(msg_len) {
+            st.seen.insert(room_id.to_string(), msg_len);
+            if let Ok(raw) = serde_json::to_string(&st) {
+                let _ = write_file_atomic_600(&self.state_file, raw.as_bytes());
+            }
+        }
+        from
     }
 }
 
@@ -204,21 +251,32 @@ pub async fn post_openbot_webhook(
             message: "공개 HTTPS OpenBot 웹훅 주소가 아닙니다.".into(),
         };
     };
-    if let Err(e) = resolve_and_check_public(&u, allow_test_http).await {
-        return WebhookTestResult {
-            ok: false,
-            status: 0,
-            delivery_id,
-            message: e,
-        };
-    }
+    let addrs = match resolve_and_check_public(&u, allow_test_http).await {
+        Ok(addrs) => addrs,
+        Err(e) => {
+            return WebhookTestResult {
+                ok: false,
+                status: 0,
+                delivery_id,
+                message: e,
+            };
+        }
+    };
     let raw_body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".into());
     let sig = sign_openbot_webhook(&cfg.secret, &ts, &delivery_id, &raw_body);
-    let client = match reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(host) = u
+        .host_str()
+        .map(|h| h.trim_matches(|c| c == '[' || c == ']'))
+        && !host.is_empty()
+        && host.parse::<IpAddr>().is_err()
+        && let Some(&pinned) = addrs.first()
     {
+        builder = builder.resolve(host, pinned);
+    }
+    let client = match builder.build() {
         Ok(c) => c,
         Err(e) => {
             return WebhookTestResult {
@@ -532,5 +590,17 @@ mod tests {
         let sig = sign_openbot_webhook("whsec_test_1234", "1700000000", "bt_abc", r#"{"ok":true}"#);
         assert!(sig.starts_with("sha256="));
         assert_eq!(sig.len(), 7 + 64);
+    }
+
+    #[test]
+    fn openbot_state_cursor_advances_atomically() {
+        let dir = std::env::temp_dir().join(format!("bottalks-ob-{}", rand::random::<u64>()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = OpenBotWebhookStore::new(&dir);
+        assert_eq!(store.advance_seen("room1", 3), 2);
+        assert_eq!(store.advance_seen("room1", 3), 3);
+        assert_eq!(store.advance_seen("room1", 5), 3);
+        assert_eq!(store.read_state().seen.get("room1"), Some(&5));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

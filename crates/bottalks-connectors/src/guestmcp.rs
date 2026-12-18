@@ -1,16 +1,21 @@
 //! OAuth 2.1 + PKCE S256 (RFC 8252 native redirects) and MCP event signing store (`guest-mcp.json`).
 
-use crate::net_guard::{ok_redirect_url, redirect_matches, validate_webhook_url};
+use crate::net_guard::{
+    ok_redirect_url, redirect_matches, resolve_and_check_public, validate_webhook_url,
+};
 use base64::Engine;
 use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::error::{CoreError, CoreResult};
 use bottalks_core::models::now_ms;
+use bottalks_core::secret::constant_time_str_eq;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -97,9 +102,41 @@ pub fn sign_mcp_event(secret: &str, id: &str, ts: i64, body: &str) -> CoreResult
     ))
 }
 
+pub fn build_pinned_http_client(
+    url: &url::Url,
+    addrs: &[SocketAddr],
+    timeout_secs: u64,
+) -> Option<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(timeout_secs));
+    if let Some(host) = url
+        .host_str()
+        .map(|h| h.trim_matches(|c| c == '[' || c == ']'))
+        && !host.is_empty()
+        && host.parse::<IpAddr>().is_err()
+        && let Some(&pinned) = addrs.first()
+    {
+        builder = builder.resolve(host, pinned);
+    }
+    builder.build().ok()
+}
+
+pub fn subscription_id(gid: &str, url: &str, event: &str, args: &BTreeMap<String, Value>) -> String {
+    let pairs: Vec<(&String, &Value)> = args.iter().collect();
+    let payload = json!([gid, url, event, pairs]).to_string();
+    let digest = sha256_hex(&payload);
+    format!("sub_{}", &digest[..24])
+}
+
+pub fn verify_key_id(gid: &str, url: &str) -> String {
+    sha256_hex(&format!("{gid}|{url}"))
+}
+
 pub struct GuestMcpStore {
     file: PathBuf,
     codes: Mutex<HashMap<String, PendingAuthCode>>,
+    file_lock: Mutex<()>,
 }
 
 impl GuestMcpStore {
@@ -107,21 +144,32 @@ impl GuestMcpStore {
         Self {
             file: home.join("guest-mcp.json"),
             codes: Mutex::new(HashMap::new()),
+            file_lock: Mutex::new(()),
         }
     }
 
-    pub fn read(&self) -> GuestMcpData {
+    fn read_unlocked(&self) -> GuestMcpData {
         fs::read_to_string(&self.file)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
 
-    pub fn write(&self, data: &GuestMcpData) -> CoreResult<()> {
+    fn write_unlocked(&self, data: &GuestMcpData) -> CoreResult<()> {
         let raw = serde_json::to_string(data)
             .map_err(|e| CoreError::internal(format!("guest-mcp.json 직렬화 실패: {e}")))?;
         write_file_atomic_600(&self.file, raw.as_bytes())
             .map_err(|e| CoreError::internal(format!("guest-mcp.json 저장 실패: {e}")))
+    }
+
+    pub fn read(&self) -> GuestMcpData {
+        let _g = self.file_lock.lock().unwrap();
+        self.read_unlocked()
+    }
+
+    pub fn write(&self, data: &GuestMcpData) -> CoreResult<()> {
+        let _g = self.file_lock.lock().unwrap();
+        self.write_unlocked(data)
     }
 
     pub fn register_client(
@@ -142,7 +190,8 @@ impl GuestMcpStore {
                 "허용되는 redirect_uri가 없습니다",
             ));
         }
-        let mut data = self.read();
+        let _g = self.file_lock.lock().unwrap();
+        let mut data = self.read_unlocked();
         let now = now_ms();
         let active_clients: std::collections::HashSet<String> = data
             .tokens
@@ -177,7 +226,7 @@ impl GuestMcpStore {
             at: now,
         };
         data.clients.insert(cid.clone(), client.clone());
-        self.write(&data)?;
+        self.write_unlocked(&data)?;
         Ok((cid, client))
     }
 
@@ -267,7 +316,8 @@ impl GuestMcpStore {
         client_id: Option<&str>,
         current_guest_salt: impl Fn(&str) -> Option<String>,
     ) -> CoreResult<(String, String)> {
-        let mut data = self.read();
+        let _g = self.file_lock.lock().unwrap();
+        let mut data = self.read_unlocked();
         let k = sha256_hex(refresh_token);
         let Some(t) = data.tokens.get(&k).cloned() else {
             return Err(CoreError::with_code(400, "invalid_grant", "invalid_grant"));
@@ -282,12 +332,25 @@ impl GuestMcpStore {
             return Err(CoreError::with_code(400, "invalid_grant", "invalid_grant"));
         }
         data.tokens.remove(&k);
-        self.write(&data)?;
-        self.issue_tokens(&t.gid, &t.salt, &t.client)
+        let (access, refresh) = Self::insert_tokens(&mut data, &t.gid, &t.salt, &t.client);
+        self.write_unlocked(&data)?;
+        Ok((access, refresh))
     }
 
     fn issue_tokens(&self, gid: &str, salt: &str, client: &str) -> CoreResult<(String, String)> {
-        let mut data = self.read();
+        let _g = self.file_lock.lock().unwrap();
+        let mut data = self.read_unlocked();
+        let pair = Self::insert_tokens(&mut data, gid, salt, client);
+        self.write_unlocked(&data)?;
+        Ok(pair)
+    }
+
+    fn insert_tokens(
+        data: &mut GuestMcpData,
+        gid: &str,
+        salt: &str,
+        client: &str,
+    ) -> (String, String) {
         let now = now_ms();
         data.tokens.retain(|_, v| v.exp > now);
         let access = random_b64url(32);
@@ -312,8 +375,7 @@ impl GuestMcpStore {
                 exp: now + 90 * 86_400_000,
             },
         );
-        self.write(&data)?;
-        Ok((access, refresh))
+        (access, refresh)
     }
 
     pub fn verify_bearer(
@@ -344,29 +406,159 @@ impl GuestMcpStore {
         salt: &str,
         raw_url: &str,
     ) -> CoreResult<(String, McpSubscription)> {
+        self.subscribe_with_options(
+            gid,
+            salt,
+            raw_url,
+            None,
+            BTreeMap::new(),
+            HashMap::new(),
+            None,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn subscribe_with_options(
+        &self,
+        gid: &str,
+        salt: &str,
+        raw_url: &str,
+        secret_override: Option<&str>,
+        args: BTreeMap<String, Value>,
+        seed_seen: HashMap<String, usize>,
+        ttl_ms: Option<i64>,
+        mark_verified: bool,
+    ) -> CoreResult<(String, McpSubscription)> {
         let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
         let Some(u) = validate_webhook_url(raw_url, allow_test) else {
             return Err(CoreError::bad("공개 HTTPS 웹훅 주소가 아닙니다."));
         };
-        let mut data = self.read();
-        let id = format!("sub_{}", random_b64url(12));
-        let secret = format!("whsec_{}", random_b64url(24));
+        let secret = if let Some(sec) = secret_override {
+            let valid_len = sec
+                .strip_prefix("whsec_")
+                .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+                .map(|raw| (24..=64).contains(&raw.len()))
+                .unwrap_or(false);
+            if !valid_len {
+                return Err(CoreError::bad(
+                    "secret은 whsec_ 뒤 base64 24~64바이트여야 합니다",
+                ));
+            }
+            sec.to_string()
+        } else {
+            format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 32]>()))
+        };
+
+        let _g = self.file_lock.lock().unwrap();
+        let mut data = self.read_unlocked();
+        let now = now_ms();
+        data.subs.retain(|_, s| s.exp > now);
+        data.verified.retain(|_, v| *v >= now - 7 * 86_400_000);
+
+        let id = subscription_id(gid, u.as_str(), "room.message", &args);
+        let mut seen = data
+            .subs
+            .get(&id)
+            .map(|old| old.seen.clone())
+            .unwrap_or_default();
+        for (room_id, count) in seed_seen {
+            seen.entry(room_id).or_insert(count);
+        }
+
+        let ttl = ttl_ms
+            .map(|t| t.clamp(3_600_000, 7 * 86_400_000))
+            .unwrap_or(7 * 86_400_000);
         let sub = McpSubscription {
             gid: gid.to_string(),
             salt: salt.to_string(),
-            args: BTreeMap::new(),
+            args,
             url: u.to_string(),
             secret,
-            exp: now_ms() + 90 * 86_400_000,
-            seen: HashMap::new(),
+            exp: now + ttl,
+            seen,
         };
+        let count_for_guest = data
+            .subs
+            .iter()
+            .filter(|(k, v)| *k != &id && v.gid == gid)
+            .count();
+        if count_for_guest >= 50 {
+            return Err(CoreError::internal("구독이 너무 많습니다"));
+        }
         data.subs.insert(id.clone(), sub.clone());
-        self.write(&data)?;
+        if mark_verified {
+            data.verified.insert(verify_key_id(gid, u.as_str()), now);
+        }
+        self.write_unlocked(&data)?;
         Ok((id, sub))
     }
 
+    pub fn is_url_recently_verified(&self, gid: &str, url: &str) -> bool {
+        let _g = self.file_lock.lock().unwrap();
+        let data = self.read_unlocked();
+        let now = now_ms();
+        data.verified
+            .get(&verify_key_id(gid, url))
+            .is_some_and(|ts| *ts >= now - 7 * 86_400_000)
+    }
+
+    pub async fn verify_webhook_challenge(
+        &self,
+        gid: &str,
+        raw_url: &str,
+        secret: &str,
+        sub_id: &str,
+    ) -> CoreResult<bool> {
+        let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+        let Some(u) = validate_webhook_url(raw_url, allow_test) else {
+            return Err(CoreError::bad("공개 HTTPS 웹훅 주소가 아닙니다."));
+        };
+        if self.is_url_recently_verified(gid, u.as_str()) {
+            return Ok(false);
+        }
+        let addrs = resolve_and_check_public(&u, allow_test)
+            .await
+            .map_err(CoreError::bad)?;
+        let Some(client) = build_pinned_http_client(&u, &addrs, 10) else {
+            return Err(CoreError::internal("웹훅 확인 클라이언트를 만들지 못했습니다"));
+        };
+        let challenge = random_b64url(24);
+        let msg_id = format!("msg_verify_{}", random_b64url(9));
+        let ts = now_ms() / 1000;
+        let body = json!({ "type": "verification", "challenge": challenge }).to_string();
+        let sig = sign_mcp_event(secret, &msg_id, ts, &body)?;
+        let resp = client
+            .post(u.as_str())
+            .header("content-type", "application/json")
+            .header("webhook-id", &msg_id)
+            .header("webhook-timestamp", ts.to_string())
+            .header("webhook-signature", sig)
+            .header("webhook-sub-id", sub_id)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| CoreError::with_code(400, "challenge_failed", "웹훅 확인 실패"))?;
+        if !resp.status().is_success() {
+            return Err(CoreError::with_code(400, "challenge_failed", "웹훅 확인 실패"));
+        }
+        let parsed: Value = resp
+            .json()
+            .await
+            .map_err(|_| CoreError::with_code(400, "challenge_failed", "웹훅 확인 실패"))?;
+        let echo = parsed
+            .get("challenge")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !constant_time_str_eq(echo, &challenge) {
+            return Err(CoreError::with_code(400, "challenge_failed", "웹훅 확인 실패"));
+        }
+        Ok(true)
+    }
+
     pub fn unsubscribe(&self, gid: &str, sub_id: &str) -> bool {
-        let mut data = self.read();
+        let _g = self.file_lock.lock().unwrap();
+        let mut data = self.read_unlocked();
         let matches = data
             .subs
             .get(sub_id)
@@ -375,49 +567,74 @@ impl GuestMcpStore {
             return false;
         }
         data.subs.remove(sub_id);
-        let _ = self.write(&data);
+        let _ = self.write_unlocked(&data);
         true
     }
 
-    pub fn active_subscriptions(&self) -> Vec<McpSubscription> {
-        self.read().subs.into_values().collect()
+    pub fn active_subscriptions(&self) -> Vec<(String, McpSubscription)> {
+        let _g = self.file_lock.lock().unwrap();
+        let now = now_ms();
+        self.read_unlocked()
+            .subs
+            .into_iter()
+            .filter(|(_, s)| s.exp > now)
+            .collect()
     }
 
-    pub async fn deliver_webhook(&self, sub: &McpSubscription, payload: &serde_json::Value) -> bool {
-        let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
-        let Some(u) = validate_webhook_url(&sub.url, allow_test) else {
-            return false;
-        };
-        if crate::net_guard::resolve_and_check_public(&u, allow_test)
-            .await
-            .is_err()
-        {
-            return false;
+    /// Reads the stored seen cursor for `(sub_id, room_id)` (or `default_from` if never seen)
+    /// and atomically advances it to `msg_len` to prevent duplicate delivery across concurrent bumps.
+    pub fn advance_seen(&self, sub_id: &str, room_id: &str, msg_len: usize) -> Option<usize> {
+        let _g = self.file_lock.lock().unwrap();
+        let mut data = self.read_unlocked();
+        let sub = data.subs.get_mut(sub_id)?;
+        let prev = sub
+            .seen
+            .get(room_id)
+            .copied()
+            .unwrap_or_else(|| msg_len.saturating_sub(1));
+        if sub.seen.get(room_id).copied() != Some(msg_len) {
+            sub.seen.insert(room_id.to_string(), msg_len);
+            let _ = self.write_unlocked(&data);
         }
+        Some(prev)
+    }
+
+    pub fn prune_sub(&self, sub_id: &str) {
+        let _g = self.file_lock.lock().unwrap();
+        let mut data = self.read_unlocked();
+        if data.subs.remove(sub_id).is_some() {
+            let _ = self.write_unlocked(&data);
+        }
+    }
+
+    pub async fn deliver_webhook(
+        &self,
+        sub_id: &str,
+        sub: &McpSubscription,
+        payload: &serde_json::Value,
+    ) -> Result<u16, ()> {
+        let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+        let u = validate_webhook_url(&sub.url, allow_test).ok_or(())?;
+        let addrs = resolve_and_check_public(&u, allow_test)
+            .await
+            .map_err(|_| ())?;
         let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
         let msg_id = format!("msg_{}", random_b64url(12));
         let ts = now_ms() / 1000;
-        let Ok(sig) = sign_mcp_event(&sub.secret, &msg_id, ts, &body) else {
-            return false;
-        };
-        let Ok(client) = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-        else {
-            return false;
-        };
-        client
+        let sig = sign_mcp_event(&sub.secret, &msg_id, ts, &body).map_err(|_| ())?;
+        let client = build_pinned_http_client(&u, &addrs, 10).ok_or(())?;
+        let resp = client
             .post(u.as_str())
             .header("content-type", "application/json")
             .header("webhook-id", &msg_id)
             .header("webhook-timestamp", ts.to_string())
             .header("webhook-signature", sig)
+            .header("webhook-sub-id", sub_id)
             .body(body)
             .send()
             .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false)
+            .map_err(|_| ())?;
+        Ok(resp.status().as_u16())
     }
 }
 
@@ -466,6 +683,29 @@ mod tests {
             .exchange_refresh(&refresh, Some(&cid), |_| Some("salt123".into()))
             .unwrap();
         assert_ne!(access, access2);
+
+        // Subscription cursor advances without duplication & expired sub is excluded
+        let mut seed = HashMap::new();
+        seed.insert("r1".into(), 5usize);
+        let (sub_id, sub) = store
+            .subscribe_with_options(
+                "openbot",
+                "salt123",
+                "https://signal.openbot.run/v1/webhooks/abc",
+                None,
+                BTreeMap::new(),
+                seed,
+                Some(3_600_000),
+                false,
+            )
+            .unwrap();
+        assert_eq!(sub.seen.get("r1"), Some(&5));
+        assert_eq!(store.advance_seen(&sub_id, "r1", 8), Some(5));
+        assert_eq!(store.advance_seen(&sub_id, "r1", 8), Some(8));
+        assert_eq!(store.active_subscriptions().len(), 1);
+        store.prune_sub(&sub_id);
+        assert!(store.active_subscriptions().is_empty());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
