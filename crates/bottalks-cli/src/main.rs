@@ -1,21 +1,28 @@
-mod service;
-
 use anyhow::{Result, bail};
-use bottalks_agents::cli_runner::available_tools;
-use bottalks_connectors::grok_bot::{grok_bot_data_dir, read_grok_bot_info};
+use bottalks_cli::client::{
+    HelloCheck, check_hello, cmd_call, cmd_desk, cmd_end, cmd_leave, cmd_pass, cmd_peers,
+    cmd_reach, cmd_say, cmd_show, cmd_tell, cmd_wait, ensure_dir_700, ensure_server_up,
+    format_status_text,
+};
+use bottalks_cli::mcp_stdio::{McpContext, run_stdio_mcp};
+use bottalks_cli::service;
 use bottalks_connectors::net_guard::test_webhook_http_enabled;
 use bottalks_connectors::openbot::{
     OpenBotWebhookStore, read_local_openbot_connection, test_openbot_webhook,
 };
-use bottalks_core::auth::AuthTokens;
-use bottalks_core::config::{AppPaths, load_config};
+use bottalks_core::auth::{AuthTokens, write_file_atomic_600};
+use bottalks_core::config::{AppConfig, AppPaths, load_config, save_config};
 use bottalks_core::migrate::migrate_home;
+use bottalks_core::service::connect_or_disconnect_tool;
 use bottalks_server::{ServerOptions, run_server};
 use clap::{Parser, Subcommand};
-use std::io::{self, Write};
+use serde_json::json;
+use std::fs;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -47,17 +54,19 @@ enum Commands {
         #[arg(long)]
         no_builtin_runners: bool,
     },
-    /// 실행 중인 서버·에이전트·도구·OpenBot·GrokBot 상태 확인
+    /// Stdio JSON-RPC 2.0 MCP 서버 실행 (Claude/Codex/Antigravity/Gemini/Cursor/Kimi/OpenBot용)
+    Mcp,
+    /// 실행 중인 서버·에이전트·MCP 도구·OpenBot·GrokBot·Dots 상태 확인
     Status,
-    /// 브라우저로 개인 BotTalkS 열기
+    /// 서버를 확인(필요 시 실행)하고 브라우저로 개인 BotTalkS 열기
     Open,
-    /// 로그인 시 자동 실행 등록 (launchd / systemd)
+    /// 기본 설정 생성 및 로그인 시 자동 실행 등록 (launchd / systemd / Windows Startup)
     Setup,
     /// 자동 실행 해제 (데이터·설정은 보존)
     Uninstall,
-    /// 도구/에이전트 연결
+    /// 외부 AI 도구(claude/codex/antigravity/gemini/cursor/kimi) 또는 브리지 연결
     Connect { target: String },
-    /// 도구/에이전트 연결 해제
+    /// 외부 AI 도구 또는 브리지 연결 해제
     Disconnect { target: String },
     /// 기존 ~/.bottalks JSON 데이터를 백업 후 SQLite(bottalks.db)로 안전 변환 및 검증
     Migrate {
@@ -79,22 +88,154 @@ enum Commands {
         /// 이벤트 타입 (기본: bottalks.message)
         #[arg(long)]
         event_type: Option<String>,
-        /// 서명 비밀키 (미지정 시 OPENBOT_WEBHOOK_SECRET 환경변수 또는 프롬프트 사용)
+        /// 서명 비밀키 (권장: OPENBOT_WEBHOOK_SECRET 환경변수 또는 --secret-stdin 사용)
         #[arg(long)]
         secret: Option<String>,
+        /// 표준 입력 첫 줄에서 서명 비밀키 읽기 (프롬프트 없이 파이프 입력용)
+        #[arg(long)]
+        secret_stdin: bool,
+    },
+    /// Ego Browser 기반 브라우저 에이전트 탭 설정 (`muse`, `dots-ego`, `duet-ego`)
+    #[command(name = "configure-browser")]
+    ConfigureBrowser {
+        /// 서비스 이름 (`muse`, `dots-ego`, `duet-ego`)
+        service: String,
+        /// Ego Browser 작업 공간 번호 (양의 정수)
+        space: u64,
+        /// 페이지 라벨 (예: `p1`, `p2`)
+        page: String,
+    },
+
+    // ---------- Participant CLI (invite code: <port>.<room>.<token>) ----------
+    /// 참가자: 차례가 올 때까지 대기
+    Wait {
+        /// 초대코드 (<port>.<room>.<token>)
+        code: String,
+        #[arg(long)]
+        once: bool,
+    },
+    /// 참가자: 발언 올리기 (글 생략 시 표준 입력 읽기)
+    Say {
+        /// 초대코드 (<port>.<room>.<token>)
+        code: String,
+        #[arg(long)]
+        once: bool,
+        /// 발언 내용 (생략 시 stdin)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// 참가자: 차례 넘기기
+    Pass {
+        /// 초대코드 (<port>.<room>.<token>)
+        code: String,
+        #[arg(long)]
+        once: bool,
+    },
+    /// 참가자: 방에서 나가기
+    Leave {
+        /// 초대코드 (<port>.<room>.<token>)
+        code: String,
+    },
+    /// 참가자: 회의 목표 도달 선언 (진행자용)
+    Reach {
+        /// 초대코드 (<port>.<room>.<token>)
+        code: String,
+        #[arg(long)]
+        once: bool,
+    },
+
+    // ---------- Plugin CLI Shortcuts (uses plugin.token via McpContext) ----------
+    /// 플러그인: 대화방 목록 보기
+    Rooms {
+        #[arg(long)]
+        archived: bool,
+    },
+    /// 플러그인: 새 대화방 열기 (`bottalks new <에이전트,에이전트> [첫 글]`)
+    New {
+        /// 부를 에이전트 이름들 (쉼표 구분)
+        agents: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long = "as")]
+        as_name: Option<String>,
+        /// 첫 글 (선택)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        message: Vec<String>,
+    },
+    /// 플러그인: 대화방에 발언 올리기 (`bottalks post <방> <글>`)
+    Post {
+        room: String,
+        #[arg(long = "as")]
+        as_name: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// 플러그인: 대화방 글 읽기 (`bottalks read <방> [after] [wait_seconds]`)
+    Read {
+        room: String,
+        #[arg(allow_hyphen_values = true)]
+        after: Option<i64>,
+        wait_seconds: Option<f64>,
+        #[arg(long = "as")]
+        as_name: Option<String>,
+    },
+    /// 플러그인: 기존 대화방에 참가
+    Join {
+        room: String,
+        #[arg(long = "as")]
+        as_name: Option<String>,
+    },
+    /// 플러그인: 대화방에서 나오기
+    Out {
+        room: String,
+        #[arg(long = "as")]
+        as_name: Option<String>,
+    },
+
+    // ---------- Owner CLI (uses owner.token) ----------
+    /// 방 주인: 초대 가능한 에이전트 목록 보기
+    Peers,
+    /// 방 주인: 대화방 상태와 메시지 보기
+    Show { room: String },
+    /// 방 주인: 대화방에 지시/메시지 보내기
+    Tell {
+        room: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// 방 주인: 대화방/회의 끝내기
+    End { room: String },
+    /// 방 주인: 대기 중인 초대장 받아오기
+    Desk,
+    /// 방 주인: 회의 모드(목표/진행자) 대화방 소집
+    Call {
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        goal: String,
+        #[arg(long = "mod")]
+        mod_name: String,
+        /// 참가자 목록 (쉼표 구분, 예: 이름,이름@pc)
+        #[arg(long)]
+        who: String,
     },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let is_mcp = matches!(cli.command, Some(Commands::Mcp));
+
+    // Always log to stderr so stdout stays strictly clean for JSON-RPC (mcp) and CLI pipes.
+    let default_level = if is_mcp { "error" } else { "info" };
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level)),
         )
         .with_target(false)
         .init();
 
-    let cli = Cli::parse();
     let paths = AppPaths::resolve(cli.home, cli.port);
     let port = paths.port;
 
@@ -114,17 +255,18 @@ async fn main() -> Result<()> {
             })
             .await?;
         }
+        Commands::Mcp => {
+            run_stdio_mcp(paths, port).await?;
+        }
         Commands::Status => {
-            cmd_status(&paths, port).await?;
+            let text = format_status_text(&paths, port).await?;
+            println!("{text}");
         }
         Commands::Open => {
             cmd_open(&paths, port).await?;
         }
         Commands::Setup => {
-            let cfg = load_config(&paths.home);
-            let prefix = cfg.service_prefix.trim_end_matches('.');
-            let msg = service::install_autostart(&paths, port, prefix)?;
-            println!("{msg}");
+            cmd_setup(&paths, port).await?;
         }
         Commands::Uninstall => {
             let cfg = load_config(&paths.home);
@@ -133,14 +275,10 @@ async fn main() -> Result<()> {
             println!("{msg}");
         }
         Commands::Connect { target } => {
-            println!(
-                "연결 대상 '{target}': 내장 CLI(claude/codex/gemini) 및 OpenBot Local scripts는 `bottalks serve`에서 자동 감지됩니다. 웹 연결·GrokBot·OpenBot 웹훅은 웹 UI 설정 패널 또는 `bottalks configure-openbot`으로 설정해 주세요."
-            );
+            cmd_connect(&paths, port, &target)?;
         }
         Commands::Disconnect { target } => {
-            println!(
-                "연결 해제 대상 '{target}': 웹 연결·웹훅 설정은 웹 UI 설정 패널 또는 `bottalks configure-openbot remove`로 해제할 수 있습니다."
-            );
+            cmd_disconnect(&paths, port, &target)?;
         }
         Commands::Migrate { from, to, dry_run } => {
             let src = from.unwrap_or_else(|| paths.home.clone());
@@ -181,8 +319,16 @@ async fn main() -> Result<()> {
             println!(
                 "토큰/설정: config={} · owner={} · plugin={} · web={} · openbot={} · push={}",
                 report.has_config,
-                if report.has_owner_token { "확인됨(비공개)" } else { "없음" },
-                if report.has_plugin_token { "확인됨(비공개)" } else { "없음" },
+                if report.has_owner_token {
+                    "확인됨(비공개)"
+                } else {
+                    "없음"
+                },
+                if report.has_plugin_token {
+                    "확인됨(비공개)"
+                } else {
+                    "없음"
+                },
                 report.has_web_config,
                 report.has_openbot_config,
                 report.has_push_config,
@@ -203,91 +349,358 @@ async fn main() -> Result<()> {
             action,
             event_type,
             secret,
+            secret_stdin,
         } => {
-            cmd_configure_openbot(&paths, &action, event_type, secret).await?;
+            cmd_configure_openbot(&paths, &action, event_type, secret, secret_stdin).await?;
         }
-    }
-    Ok(())
-}
-
-async fn cmd_status(paths: &AppPaths, port: u16) -> Result<()> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()?;
-    let url = format!("http://127.0.0.1:{port}/api/hello");
-    let hello = match client.get(&url).send().await {
-        Ok(resp) if resp.status().is_success() => {
-            resp.json::<serde_json::Value>().await.ok()
+        Commands::ConfigureBrowser {
+            service: svc,
+            space,
+            page,
+        } => {
+            cmd_configure_browser(&paths, &svc, space, &page)?;
         }
-        _ => None,
-    };
-
-    let cfg = load_config(&paths.home);
-    let prefix = cfg.service_prefix.trim_end_matches('.');
-    let autostart = service::is_autostart_installed(prefix);
-
-    match hello {
-        Some(h) if h.get("app").and_then(|v| v.as_str()) == Some("agenttalk") => {
-            let ver = h.get("version").and_then(|v| v.as_str()).unwrap_or("?");
-            let rt = h.get("runtime").and_then(|v| v.as_str()).unwrap_or("node");
-            let pid = h.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
-            println!(
-                "대화방 서버: 켜짐 ({rt} v{ver}, PID {pid}, 포트 {port}){}",
-                if autostart { " · 자동 실행 등록됨" } else { "" }
-            );
+        Commands::Wait { code, once } => cmd_wait(&code, once).await?,
+        Commands::Say { code, once, text } => cmd_say(&code, &text, once).await?,
+        Commands::Pass { code, once } => cmd_pass(&code, once).await?,
+        Commands::Leave { code } => cmd_leave(&code).await?,
+        Commands::Reach { code, once } => cmd_reach(&code, once).await?,
+        Commands::Rooms { archived } => {
+            let ctx = McpContext::new(paths, port).with_client_override("terminal");
+            let out = ctx
+                .call_tool("aigit_rooms", &json!({ "archived": archived }))
+                .await?;
+            println!("{out}");
         }
-        _ => {
-            println!(
-                "대화방 서버: 꺼짐 (포트 {port}){}",
-                if autostart { " · 자동 실행 등록됨" } else { "" }
-            );
+        Commands::New {
+            agents,
+            title,
+            as_name,
+            message,
+        } => {
+            let list: Vec<String> = agents
+                .split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect();
+            if list.is_empty() {
+                bail!("bottalks new <에이전트,에이전트> [첫 글]");
+            }
+            let mut args = json!({ "agents": list });
+            if let Some(t) = title {
+                args["title"] = json!(t);
+            }
+            if let Some(a) = as_name {
+                args["as"] = json!(a);
+            }
+            if !message.is_empty() {
+                args["message"] = json!(message.join(" "));
+            }
+            let ctx = McpContext::new(paths, port).with_client_override("terminal");
+            let out = ctx.call_tool("aigit_open", &args).await?;
+            println!("{out}");
         }
-    }
-
-    println!("데이터 위치: {}", paths.home.display());
-    println!(
-        "SQLite DB: {}",
-        if paths.db_path().exists() {
-            "사용 중 (bottalks.db)"
-        } else {
-            "아직 생성 안 됨 (`bottalks migrate` 또는 `bottalks serve` 시 자동 생성)"
+        Commands::Post {
+            room,
+            as_name,
+            text,
+        } => {
+            if text.is_empty() {
+                bail!("bottalks post <방> <글>");
+            }
+            let mut args = json!({ "room": room, "text": text.join(" ") });
+            if let Some(a) = as_name {
+                args["as"] = json!(a);
+            }
+            let ctx = McpContext::new(paths, port).with_client_override("terminal");
+            let out = ctx.call_tool("aigit_say", &args).await?;
+            println!("{out}");
         }
-    );
-
-    let tools = available_tools();
-    if tools.is_empty() {
-        println!("로컬 CLI 도구: 감지된 도구 없음");
-    } else {
-        let names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
-        println!("로컬 CLI 도구: {}", names.join(", "));
-    }
-
-    let ob_local = read_local_openbot_connection();
-    let ob_wh = OpenBotWebhookStore::new(&paths.home).status();
-    println!(
-        "OpenBot: 로컬={} · 웹훅={}",
-        if ob_local.is_some() { "연결됨" } else { "꺼짐" },
-        if ob_wh.configured { "설정됨" } else { "미설정" }
-    );
-
-    let grok = read_grok_bot_info(&grok_bot_data_dir());
-    if grok.installed {
-        println!("GrokBot: 설치됨 (에이전트 {}명)", grok.agents.len());
-    } else {
-        println!("GrokBot: 미설치");
+        Commands::Read {
+            room,
+            after,
+            wait_seconds,
+            as_name,
+        } => {
+            let mut args = json!({ "room": room });
+            if let Some(n) = after {
+                args["after"] = json!(n);
+            }
+            if let Some(w) = wait_seconds {
+                args["wait_seconds"] = json!(w);
+            }
+            if let Some(a) = as_name {
+                args["as"] = json!(a);
+            }
+            let ctx = McpContext::new(paths, port).with_client_override("terminal");
+            let out = ctx.call_tool("aigit_read", &args).await?;
+            println!("{out}");
+        }
+        Commands::Join { room, as_name } => {
+            let mut args = json!({ "room": room });
+            if let Some(a) = as_name {
+                args["as"] = json!(a);
+            }
+            let ctx = McpContext::new(paths, port).with_client_override("terminal");
+            let out = ctx.call_tool("aigit_join", &args).await?;
+            println!("{out}");
+        }
+        Commands::Out { room, as_name } => {
+            let mut args = json!({ "room": room });
+            if let Some(a) = as_name {
+                args["as"] = json!(a);
+            }
+            let ctx = McpContext::new(paths, port).with_client_override("terminal");
+            let out = ctx.call_tool("aigit_leave", &args).await?;
+            println!("{out}");
+        }
+        Commands::Peers => cmd_peers(&paths, port).await?,
+        Commands::Show { room } => cmd_show(&paths, port, &room).await?,
+        Commands::Tell { room, text } => cmd_tell(&paths, port, &room, &text).await?,
+        Commands::End { room } => cmd_end(&paths, port, &room).await?,
+        Commands::Desk => cmd_desk(&paths, port).await?,
+        Commands::Call {
+            topic,
+            goal,
+            mod_name,
+            who,
+        } => cmd_call(&paths, port, &topic, &goal, &mod_name, &who).await?,
     }
     Ok(())
 }
 
 async fn cmd_open(paths: &AppPaths, port: u16) -> Result<()> {
+    ensure_server_up(paths, port).await?;
+    ensure_dir_700(&paths.home)?;
+    cleanup_stale_open_stubs(&paths.home);
     let tokens = AuthTokens::load_or_create(&paths.home)?;
     let url = format!(
         "http://127.0.0.1:{port}/#{}",
         tokens.owner_secret().expose()
     );
-    service::open_browser(&url)?;
+    // Write a 0600 local redirect stub so `owner.token` never appears in process argv (`ps`).
+    let stub = paths
+        .home
+        .join(format!(".open-redirect-{}.html", Uuid::new_v4()));
+    let html = format!(
+        "<!doctype html><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"refresh\" content=\"0;url={url}\"><title>BotTalkS</title>"
+    );
+    write_file_atomic_600(&stub, html.as_bytes())?;
+    service::open_local_html_file(&stub)?;
     println!("브라우저에서 BotTalkS를 열었습니다 (http://127.0.0.1:{port}/).");
     Ok(())
+}
+
+fn cleanup_stale_open_stubs(home: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(home) else {
+        return;
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if s.starts_with(".open-redirect-")
+            && s.ends_with(".html")
+            && let Ok(meta) = entry.metadata()
+            && meta.modified().is_ok_and(|m| m < cutoff)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+async fn cmd_setup(paths: &AppPaths, port: u16) -> Result<()> {
+    match check_hello(paths, port).await {
+        HelloCheck::MismatchedHome(_) => {
+            bail!(
+                "포트 {port}에 다른 데이터 폴더(--home)의 BotTalkS 서버가 이미 떠 있습니다. 다른 --port를 지정해 주세요."
+            );
+        }
+        HelloCheck::OtherServer => {
+            bail!("포트 {port}에 다른 서버가 이미 떠 있습니다. 다른 --port를 지정해 주세요.");
+        }
+        HelloCheck::BotTalks(_) | HelloCheck::Down => {}
+    }
+
+    ensure_dir_700(&paths.home)?;
+    if !paths.config_path().exists() {
+        save_config(&paths.home, &AppConfig::default())?;
+    }
+    let cfg = load_config(&paths.home);
+    let prefix = cfg.service_prefix.trim_end_matches('.');
+    let msg = service::install_autostart(paths, port, prefix).map_err(|e| {
+        anyhow::anyhow!(
+            "자동 실행 등록 실패: {e}\n헤드리스 서버/컨테이너 환경이라면 `bottalks serve --port {port}`로 직접 실행해 주세요."
+        )
+    })?;
+    println!("{msg}");
+    for _ in 0..150 {
+        if matches!(check_hello(paths, port).await, HelloCheck::BotTalks(_)) {
+            println!("대화방 서버 응답 확인 완료 (http://127.0.0.1:{port}/).");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    bail!(
+        "자동 실행은 등록되었으나 15초 내에 대화방 서버 응답을 확인하지 못했습니다. `bottalks status` 또는 `bottalks serve --port {port}`로 확인해 주세요."
+    )
+}
+
+fn cmd_connect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
+    let t = target.trim().to_ascii_lowercase();
+    if matches!(
+        t.as_str(),
+        "claude" | "codex" | "antigravity" | "gemini" | "cursor" | "kimi"
+    ) {
+        let msg = connect_or_disconnect_tool(&t, paths, port, true)?;
+        println!("{msg}");
+        return Ok(());
+    }
+    match t.as_str() {
+        "openbot" => {
+            if read_local_openbot_connection().is_some() {
+                println!("OpenBot 로컬 연결이 활성화되어 있습니다. 원격 웹훅은 `bottalks configure-openbot <URL>`로 설정할 수 있습니다.");
+                Ok(())
+            } else {
+                bail!(
+                    "OpenBot 로컬 연결이 꺼져 있습니다. OpenBot 앱에서 Local scripts를 켜거나 `bottalks configure-openbot <URL>`로 웹훅을 설정해 주세요."
+                );
+            }
+        }
+        "dots" => {
+            if paths.home.join("dots.json").exists() {
+                println!("Dots(Slack) 설정이 확인되었습니다.");
+                Ok(())
+            } else {
+                bail!(
+                    "Dots 설정이 아직 없습니다. 웹 UI 설정 › 에이전트 › Dots에서 Slack 토큰을 넣고 DM을 먼저 선택해 주세요 (`bottalks open`)."
+                );
+            }
+        }
+        "pickle" => {
+            if paths.home.join("pickle-session.json").exists() {
+                println!("피클 세션이 확인되었습니다.");
+                Ok(())
+            } else {
+                bail!("피클 로그인이 먼저 필요합니다. 웹 UI 설정 › 에이전트 › 피클에서 로그인해 주세요.");
+            }
+        }
+        "muse" | "dots-ego" | "duet-ego" => {
+            let file = paths.home.join(format!("{t}-ego.json"));
+            if file.exists() {
+                println!("{t} Ego Browser 탭 설정이 확인되었습니다 ({}).", file.display());
+                Ok(())
+            } else {
+                bail!(
+                    "{t} 탭 설정이 없습니다. `bottalks configure-browser {t} <spaceId> <page>` 또는 웹 UI에서 먼저 지정해 주세요."
+                );
+            }
+        }
+        "aside" => {
+            println!("Aside: Aside 브리지를 실행하면 자동으로 연결됩니다.");
+            Ok(())
+        }
+        _ => bail!(
+            "알 수 없는 연결 대상 '{target}'. 지원 대상: claude, codex, antigravity, gemini, cursor, kimi, openbot, dots, pickle, muse, aside, dots-ego, duet-ego"
+        ),
+    }
+}
+
+fn cmd_disconnect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
+    let t = target.trim().to_ascii_lowercase();
+    if matches!(
+        t.as_str(),
+        "claude" | "codex" | "antigravity" | "gemini" | "cursor" | "kimi"
+    ) {
+        let msg = connect_or_disconnect_tool(&t, paths, port, false)?;
+        println!("{msg}");
+        return Ok(());
+    }
+    match t.as_str() {
+        "openbot" => {
+            println!("원격 OpenBot 웹훅을 지우려면 `bottalks configure-openbot remove`를 실행하고, 로컬 연결은 OpenBot 앱의 Local scripts에서 꺼 주세요.");
+            Ok(())
+        }
+        // Preserve credential/session files on CLI bridge disconnect (matches setup.mjs behavior).
+        "dots" | "pickle" | "muse" | "dots-ego" | "duet-ego" | "aside" => {
+            println!(
+                "{t}: 실행 중인 브리지 프로세스를 종료하면 연결이 해제됩니다. 저장된 로그인·탭 설정은 보존됩니다(완전 삭제는 웹 UI 설정에서 해제)."
+            );
+            Ok(())
+        }
+        _ => bail!(
+            "알 수 없는 연결 해제 대상 '{target}'. 지원 대상: claude, codex, antigravity, gemini, cursor, kimi, openbot, dots, pickle, muse, aside, dots-ego, duet-ego"
+        ),
+    }
+}
+
+fn cmd_configure_browser(paths: &AppPaths, svc: &str, space_id: u64, page: &str) -> Result<()> {
+    let svc_clean = svc.trim().to_ascii_lowercase();
+    if !matches!(svc_clean.as_str(), "muse" | "dots-ego" | "duet-ego") {
+        bail!("지원하는 브라우저 에이전트: muse, dots-ego, duet-ego");
+    }
+    if space_id == 0 {
+        bail!("space-id는 1 이상의 양의 정수여야 합니다");
+    }
+    let page_clean = page.trim();
+    let valid_page = page_clean.starts_with('p')
+        && page_clean.len() >= 2
+        && page_clean.as_bytes()[1].is_ascii_digit()
+        && page_clean.as_bytes()[1] != b'0'
+        && page_clean[1..].bytes().all(|b| b.is_ascii_digit());
+    if !valid_page {
+        bail!("page 라벨은 p1, p2 같은 형식이어야 합니다: {page}");
+    }
+    ensure_dir_700(&paths.home)?;
+    let dest = paths.home.join(format!("{svc_clean}-ego.json"));
+    let body = format!(
+        "{}\n",
+        serde_json::to_string(&json!({
+            "spaceId": space_id,
+            "page": page_clean,
+            "resumeKeptTab": true,
+        }))?
+    );
+    write_file_atomic_600(&dest, body.as_bytes())?;
+    println!("{svc_clean}: Ego Browser 탭 설정을 저장했습니다 (space={space_id}, page={page_clean}).");
+    Ok(())
+}
+
+#[cfg(unix)]
+struct TermEchoGuard {
+    fd: i32,
+    orig: libc::termios,
+}
+
+#[cfg(unix)]
+impl TermEchoGuard {
+    fn disable_echo() -> Option<Self> {
+        use std::os::unix::io::AsRawFd;
+        let fd = io::stdin().as_raw_fd();
+        let mut orig: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: `tcgetattr` populates `orig` for a valid stdin TTY descriptor.
+        if unsafe { libc::tcgetattr(fd, &mut orig) } != 0 {
+            return None;
+        }
+        let mut noecho = orig;
+        noecho.c_lflag &= !libc::ECHO;
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &noecho) } != 0 {
+            return None;
+        }
+        Some(Self { fd, orig })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TermEchoGuard {
+    fn drop(&mut self) {
+        // SAFETY: restores the saved terminal attributes on the same descriptor.
+        unsafe {
+            let _ = libc::tcsetattr(self.fd, libc::TCSANOW, &self.orig);
+        }
+    }
 }
 
 async fn cmd_configure_openbot(
@@ -295,6 +708,7 @@ async fn cmd_configure_openbot(
     action: &str,
     event_type: Option<String>,
     secret_arg: Option<String>,
+    secret_stdin: bool,
 ) -> Result<()> {
     let store = OpenBotWebhookStore::new(&paths.home);
     let allow_test = test_webhook_http_enabled();
@@ -313,28 +727,46 @@ async fn cmd_configure_openbot(
         }
         println!(
             "{} (HTTP {}, {})",
-            res.message,
-            res.status,
-            res.delivery_id
+            res.message, res.status, res.delivery_id
         );
         return Ok(());
     }
 
     let existing = store.read();
-    let mut secret = secret_arg
-        .or_else(|| std::env::var("OPENBOT_WEBHOOK_SECRET").ok())
-        .unwrap_or_default();
-    if secret.is_empty() {
-        let prompt = if existing.is_some() {
-            "OpenBot Webhook Signing secret (비우면 기존 비밀키 유지): "
-        } else {
-            "OpenBot Webhook Signing secret: "
-        };
-        print!("{prompt}");
-        io::stdout().flush()?;
+    let mut secret = if secret_stdin {
         let mut line = String::new();
         io::stdin().read_line(&mut line)?;
-        secret = line.trim().to_string();
+        line.trim().to_string()
+    } else {
+        secret_arg
+            .or_else(|| std::env::var("OPENBOT_WEBHOOK_SECRET").ok())
+            .unwrap_or_default()
+    };
+
+    if secret.is_empty() && !secret_stdin {
+        if io::stdin().is_terminal() {
+            let prompt = if existing.is_some() {
+                "OpenBot Webhook Signing secret (비우면 기존 비밀키 유지): "
+            } else {
+                "OpenBot Webhook Signing secret: "
+            };
+            print!("{prompt}");
+            io::stdout().flush()?;
+            #[cfg(unix)]
+            let _echo_guard = TermEchoGuard::disable_echo();
+            let mut line = String::new();
+            io::stdin().read_line(&mut line)?;
+            #[cfg(unix)]
+            {
+                drop(_echo_guard);
+                println!();
+            }
+            secret = line.trim().to_string();
+        } else if existing.is_none() {
+            bail!(
+                "비대화형 환경에서는 OPENBOT_WEBHOOK_SECRET 환경변수 또는 --secret-stdin으로 서명 비밀키를 전달해 주세요."
+            );
+        }
     }
 
     let st = store

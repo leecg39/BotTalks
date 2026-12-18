@@ -348,6 +348,7 @@ async fn get_hello(
         "dir": app_dir_string(),
         "pid": std::process::id(),
         "runtime": "rust",
+        "homeHash": bottalks_core::config::home_fingerprint(&state.paths.home),
     })))
 }
 
@@ -3827,11 +3828,7 @@ async fn post_setup_disconnect(
             Ok(json_no_store(json!({ "ok": true, "msg": "피클 연결을 뺐습니다." })))
         }
         "muse" | "dots-ego" | "duet-ego" => {
-            let file = if name == "muse" {
-                "muse-ego.json".to_string()
-            } else {
-                format!("{name}.json")
-            };
+            let file = format!("{name}-ego.json");
             let _ = fs::remove_file(state.paths.home.join(file));
             state.peer_cache.lock().await.at = 0;
             Ok(json_no_store(json!({ "ok": true, "msg": format!("{name} 연결을 뺐습니다.") })))

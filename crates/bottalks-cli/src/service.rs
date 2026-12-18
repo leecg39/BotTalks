@@ -1,5 +1,6 @@
 pub use bottalks_core::service::{
-    install_autostart, is_autostart_installed, open_browser, uninstall_autostart,
+    install_autostart, is_autostart_installed, open_browser, open_local_html_file,
+    uninstall_autostart,
 };
 
 #[cfg(test)]

@@ -422,6 +422,38 @@ pub fn open_browser(url: &str) -> CoreResult<()> {
     Ok(())
 }
 
+/// Opens a local `.html` file (e.g. a `0600` one-shot redirect stub) in the user's browser
+/// without passing sensitive URL fragments on the process command line.
+pub fn open_local_html_file(path: &Path) -> CoreResult<()> {
+    let canonical = fs::canonicalize(path)
+        .map_err(|e| CoreError::bad(format!("열 파일을 찾지 못했습니다: {e}")))?;
+    if !canonical.is_file() || canonical.extension().and_then(|e| e.to_str()) != Some("html") {
+        return Err(CoreError::bad("로컬 HTML 파일만 열 수 있습니다"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&canonical)
+            .spawn()
+            .map_err(|e| CoreError::internal(format!("브라우저 열기 실패: {e}")))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(&canonical)
+            .spawn()
+            .map_err(|e| CoreError::internal(format!("브라우저 열기 실패: {e}")))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer.exe")
+            .arg(&canonical)
+            .spawn()
+            .map_err(|e| CoreError::internal(format!("브라우저 열기 실패: {e}")))?;
+    }
+    Ok(())
+}
+
 // ---------- External AI Tool MCP Connection (`claude`, `codex`, `antigravity`, `gemini`, `cursor`, `kimi`) ----------
 
 #[derive(Debug, Clone, Serialize)]

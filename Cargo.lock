@@ -220,17 +220,21 @@ name = "bottalks-cli"
 version = "1.0.2"
 dependencies = [
  "anyhow",
+ "axum",
  "bottalks-agents",
  "bottalks-connectors",
  "bottalks-core",
  "bottalks-remote",
  "bottalks-server",
+ "chrono",
  "clap",
+ "libc",
  "reqwest",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -269,6 +273,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "subtle",
  "thiserror",
  "unicode-normalization",

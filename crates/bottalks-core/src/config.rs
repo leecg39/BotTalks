@@ -179,3 +179,14 @@ pub fn owner_name(cfg: &AppConfig, lang: &str) -> String {
         "방 주인".to_string()
     }
 }
+
+/// Non-secret SHA-256 prefix identifying a BotTalkS data home directory so local CLI clients can
+/// verify they are talking to the instance for their own `--home` without leaking filesystem paths.
+pub fn home_fingerprint(home: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let canonical = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(&digest[..8])
+}
