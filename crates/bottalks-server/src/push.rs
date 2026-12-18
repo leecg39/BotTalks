@@ -29,7 +29,7 @@ fn endpoint_re() -> &'static Regex {
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct VapidJwk {
     pub kty: String,
@@ -37,6 +37,18 @@ pub struct VapidJwk {
     pub d: String,
     pub x: String,
     pub y: String,
+}
+
+impl std::fmt::Debug for VapidJwk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VapidJwk")
+            .field("kty", &self.kty)
+            .field("crv", &self.crv)
+            .field("d", &"[REDACTED]")
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

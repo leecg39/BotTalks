@@ -205,7 +205,7 @@ pub fn read_grok_bot_info(data_dir: &Path) -> GrokBotInfo {
         }
     }
 
-    rosters.sort_by(|a, b| b.2.cmp(&a.2));
+    rosters.sort_by_key(|r| std::cmp::Reverse(r.2));
     let mut agents = Vec::new();
     let mut primary = None;
 

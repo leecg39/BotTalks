@@ -1,6 +1,6 @@
-use crate::auth::{set_dir_mode_700, set_file_mode_600};
+use crate::auth::{set_dir_mode_700, write_file_atomic_600};
 use crate::error::{CoreError, CoreResult};
-use crate::models::{ProfileEntry, Room, SelfChatState};
+use crate::models::{parse_room_json, ProfileEntry, SelfChatState};
 use crate::store::Store;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,7 @@ pub fn migrate_home(
             }
             match fs::read_to_string(&p)
                 .ok()
-                .and_then(|s| serde_json::from_str::<Room>(&s).ok())
+                .and_then(|s| parse_room_json(&s).ok())
             {
                 Some(r) => rooms.push(r),
                 None => warnings.push(format!("방 파일 파싱 건너뜀: {}", p.file_name().unwrap_or_default().to_string_lossy())),
@@ -78,18 +78,45 @@ pub fn migrate_home(
 
     let messages_source: usize = rooms.iter().map(|r| r.messages.len()).sum();
 
-    let self_chat: SelfChatState = fs::read_to_string(source_dir.join("self-chat.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let self_chat_notes_source = self_chat.notes.len();
-    let self_chat_drafts_source: usize = self_chat.notes.iter().map(|n| n.drafts.len()).sum();
-
-    let profiles: BTreeMap<String, ProfileEntry> =
-        fs::read_to_string(source_dir.join("profiles.json"))
+    let mut parse_errors = !warnings.is_empty();
+    let self_chat_path = source_dir.join("self-chat.json");
+    let self_chat: Option<SelfChatState> = if self_chat_path.is_file() {
+        match fs::read_to_string(&self_chat_path)
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+            .and_then(|s| serde_json::from_str::<SelfChatState>(&s).ok())
+        {
+            Some(sc) => Some(sc),
+            None => {
+                parse_errors = true;
+                warnings.push("self-chat.json 파싱 실패".to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let self_chat_notes_source = self_chat.as_ref().map(|s| s.notes.len()).unwrap_or(0);
+    let self_chat_drafts_source: usize = self_chat
+        .as_ref()
+        .map(|s| s.notes.iter().map(|n| n.drafts.len()).sum())
+        .unwrap_or(0);
+
+    let profiles_path = source_dir.join("profiles.json");
+    let profiles: BTreeMap<String, ProfileEntry> = if profiles_path.is_file() {
+        match fs::read_to_string(&profiles_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<BTreeMap<String, ProfileEntry>>(&s).ok())
+        {
+            Some(p) => p,
+            None => {
+                parse_errors = true;
+                warnings.push("profiles.json 파싱 실패".to_string());
+                BTreeMap::new()
+            }
+        }
+    } else {
+        BTreeMap::new()
+    };
 
     let media_dir = source_dir.join("media");
     let media_files = if media_dir.is_dir() {
@@ -130,14 +157,18 @@ pub fn migrate_home(
             has_web_config,
             has_openbot_config,
             has_push_config,
-            verified: true,
+            verified: !parse_errors,
             warnings,
         });
     }
 
     // Step 1: Full backup before writing SQLite (skip existing `backups/` and `app/` to avoid recursion)
     let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let backup_dir = source_dir.join("backups").join(format!("pre-rust-{stamp}"));
+    let backups_root = source_dir.join("backups");
+    fs::create_dir_all(&backups_root)
+        .map_err(|e| CoreError::internal(format!("백업 상위 폴더 생성 실패: {e}")))?;
+    set_dir_mode_700(&backups_root);
+    let backup_dir = backups_root.join(format!("pre-rust-{stamp}"));
     copy_data_backup(source_dir, &backup_dir)?;
 
     // Step 2: Write into SQLite
@@ -145,7 +176,9 @@ pub fn migrate_home(
     for room in &rooms {
         store.save_room(room)?;
     }
-    store.save_self_chat(&self_chat)?;
+    if let Some(ref sc) = self_chat {
+        store.save_self_chat(sc)?;
+    }
     for (k, v) in &profiles {
         store.save_profile(k, v)?;
     }
@@ -172,7 +205,8 @@ pub fn migrate_home(
     let self_chat_drafts_migrated: usize = loaded_sc.notes.iter().map(|n| n.drafts.len()).sum();
     let loaded_profiles = store.load_profiles()?;
 
-    let verified = loaded_rooms.len() == rooms.len()
+    let verified = !parse_errors
+        && loaded_rooms.len() == rooms.len()
         && messages_migrated == messages_source
         && loaded_sc.notes.len() == self_chat_notes_source
         && self_chat_drafts_migrated == self_chat_drafts_source
@@ -228,9 +262,8 @@ fn copy_data_backup(src: &Path, dst: &Path) -> CoreResult<()> {
         if from.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else if from.is_file() {
-            fs::copy(&from, &to)
+            copy_file_600(&from, &to)
                 .map_err(|e| CoreError::internal(format!("파일 백업 실패({name_str}): {e}")))?;
-            set_file_mode_600(&to);
         }
     }
     Ok(())
@@ -248,12 +281,16 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> CoreResult<()> {
         if from.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else if from.is_file() {
-            fs::copy(&from, &to)
+            copy_file_600(&from, &to)
                 .map_err(|e| CoreError::internal(format!("하위 파일 백업 실패: {e}")))?;
-            set_file_mode_600(&to);
         }
     }
     Ok(())
+}
+
+fn copy_file_600(from: &Path, to: &Path) -> std::io::Result<()> {
+    let bytes = fs::read(from)?;
+    write_file_atomic_600(to, &bytes)
 }
 
 #[cfg(test)]
@@ -312,6 +349,22 @@ mod tests {
         assert!(!json.contains(&"a".repeat(48)));
         assert!(!json.contains(&"b".repeat(48)));
         assert!(PathBuf::from(report.backup_dir.unwrap()).join("owner.token").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrate_dry_run_makes_no_writes_and_corrupt_json_fails_verification() {
+        let dir = std::env::temp_dir().join(format!("bottalks-mig-edge-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("self-chat.json"), "{ broken json").unwrap();
+
+        let dry = migrate_home(&dir, None, true).unwrap();
+        assert!(dry.dry_run);
+        assert!(!dry.verified);
+        assert!(!dry.warnings.is_empty());
+        assert!(!dir.join("bottalks.db").exists());
+        assert!(!dir.join("backups").exists());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

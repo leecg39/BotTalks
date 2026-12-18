@@ -1,6 +1,11 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use url::Url;
 
+/// Returns `true` only when `AGENTTALK_TEST_WEBHOOK_HTTP=1` (matching Node.js `=== '1'`).
+pub fn test_webhook_http_enabled() -> bool {
+    std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").as_deref() == Ok("1")
+}
+
 const BLOCKED_REDIRECT_SCHEMES: &[&str] = &[
     "javascript",
     "data",
@@ -24,6 +29,7 @@ pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 169 && b == 254)
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && (b == 168 || b == 0))
+        || (a == 192 && b == 88 && c == 99)
         || (a == 198 && (b == 18 || b == 19))
         || (a == 198 && b == 51 && c == 100)
         || (a == 203 && b == 0 && c == 113)
@@ -159,32 +165,44 @@ pub fn redirect_matches(registered_uris: &[String], request_uri: &str) -> bool {
     })
 }
 
+/// Validates a set of resolved socket addresses: rejects if empty or if ANY address is non-public,
+/// returning all verified public addresses for DNS-pinning via `reqwest::ClientBuilder::resolve_to_addrs`.
+pub fn validate_resolved_addrs(addrs: &[SocketAddr]) -> Result<Vec<SocketAddr>, String> {
+    if addrs.is_empty() {
+        return Err("공개 주소가 아닙니다".to_string());
+    }
+    if addrs.iter().any(|sa| !is_public_ip(sa.ip())) {
+        return Err("공개 주소가 아닙니다".to_string());
+    }
+    Ok(addrs.to_vec())
+}
+
 pub async fn resolve_and_check_public(
     url: &Url,
     allow_test_http: bool,
 ) -> Result<Vec<SocketAddr>, String> {
-    let host = url
-        .host_str()
-        .map(|h| h.trim_matches(|c| c == '[' || c == ']'))
-        .ok_or_else(|| "호스트가 없습니다".to_string())?;
     let port = url.port_or_known_default().unwrap_or(443);
-    if allow_test_http && host == "127.0.0.1" {
-        return Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)]);
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if !is_public_ip(ip) {
-            return Err("공개 주소가 아닙니다".to_string());
+    match url.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            let sa = SocketAddr::new(IpAddr::V4(v4), port);
+            if allow_test_http && v4 == Ipv4Addr::LOCALHOST {
+                return Ok(vec![sa]);
+            }
+            validate_resolved_addrs(&[sa])
         }
-        return Ok(vec![SocketAddr::new(ip, port)]);
+        Some(url::Host::Ipv6(v6)) => {
+            let sa = SocketAddr::new(IpAddr::V6(v6), port);
+            validate_resolved_addrs(&[sa])
+        }
+        Some(url::Host::Domain(host)) => {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|e| format!("DNS 조회 실패: {e}"))?
+                .collect();
+            validate_resolved_addrs(&addrs)
+        }
+        None => Err("호스트가 없습니다".to_string()),
     }
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| format!("DNS 조회 실패: {e}"))?
-        .collect();
-    if addrs.is_empty() || !addrs.iter().all(|sa| is_public_ip(sa.ip())) {
-        return Err("공개 주소가 아닙니다".to_string());
-    }
-    Ok(addrs)
 }
 
 #[cfg(test)]
@@ -221,6 +239,24 @@ mod tests {
         assert!(validate_webhook_url("https://203.0.113.1/hook", false).is_none());
         assert!(validate_webhook_url("https://foo.ts.net/hook", false).is_none());
         assert!(validate_webhook_url("http://127.0.0.1:8080/hook", true).is_some());
+        assert!(!is_public_ipv4(Ipv4Addr::new(192, 88, 99, 1)));
+        assert!(!is_public_ipv4(Ipv4Addr::new(198, 51, 100, 10)));
+        assert!(!is_public_ipv4(Ipv4Addr::new(203, 0, 113, 5)));
+    }
+
+    #[test]
+    fn mixed_private_and_public_dns_answers_are_rejected() {
+        let mixed = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 443),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+        ];
+        assert!(validate_resolved_addrs(&mixed).is_err());
+
+        let public_only = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+            SocketAddr::new(IpAddr::V6("2606:4700:4700::1111".parse().unwrap()), 443),
+        ];
+        assert_eq!(validate_resolved_addrs(&public_only).unwrap(), public_only.to_vec());
     }
 
     #[tokio::test]

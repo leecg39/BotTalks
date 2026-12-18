@@ -1,9 +1,37 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 pub const WEB_MUX: &str = "웹 연결";
 pub const HOST_NAME: &str = "주최자";
+
+/// Deserializes JSON `null` as `T::default()` so legacy Node.js JSON files with explicit `null`
+/// fields never silently fail deserialization.
+pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_null_default_state<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(default_state))
+}
+
+fn deserialize_null_default_room_status<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(default_room_status))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -35,13 +63,13 @@ pub struct Person {
     pub harness: Option<String>,
     #[serde(default)]
     pub mux: Option<String>,
-    #[serde(default = "default_state")]
+    #[serde(default = "default_state", deserialize_with = "deserialize_null_default_state")]
     pub state: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub seen: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub given: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub strikes: u32,
     #[serde(default)]
     pub error: Option<String>,
@@ -98,8 +126,11 @@ pub struct Message {
     pub from: String,
     #[serde(default)]
     pub by: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub text: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub kind: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at2: Option<i64>,
@@ -139,17 +170,20 @@ pub struct Room {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub topic: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub goal: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u32>,
-    #[serde(default = "default_room_status")]
+    #[serde(
+        default = "default_room_status",
+        deserialize_with = "deserialize_null_default_room_status"
+    )]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at2: Option<i64>,
@@ -157,23 +191,23 @@ pub struct Room {
     pub handed_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub round: u32,
     #[serde(default)]
     pub turn: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub turn_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<HashMap<String, i64>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub queue: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub hops: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub had: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tried: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub calls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spoke: Option<u32>,
@@ -185,9 +219,9 @@ pub struct Room {
     pub resumed: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#mod: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub messages: Vec<Message>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub people: Vec<Person>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_n: Option<usize>,
@@ -317,23 +351,47 @@ pub struct SelfChatDraft {
 #[serde(rename_all = "camelCase")]
 pub struct SelfChatNote {
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub text: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub drafts: BTreeMap<String, SelfChatDraft>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub attachments: Vec<SelfChatAttachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SelfChatState {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub version: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub notes: Vec<SelfChatNote>,
 }
 
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// Parses a room JSON string (including legacy Node.js rooms where `person.given` may be
+/// absent or `null`, migrating `given = seen` to match `server.mjs`).
+pub fn parse_room_json(raw: &str) -> Result<Room, serde_json::Error> {
+    let val: Value = serde_json::from_str(raw)?;
+    let mut room: Room = serde_json::from_value(val.clone())?;
+    if let Some(arr) = val.get("people").and_then(|v| v.as_array()) {
+        for (p, raw_p) in room.people.iter_mut().zip(arr.iter()) {
+            let given_missing_or_null = raw_p
+                .get("given")
+                .is_none_or(|g| g.is_null());
+            if given_missing_or_null && p.seen > 0 {
+                p.given = p.seen;
+            }
+        }
+    }
+    Ok(room)
 }

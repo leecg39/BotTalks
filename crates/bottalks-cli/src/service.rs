@@ -1,4 +1,6 @@
-use anyhow::{Context, Result, bail};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use anyhow::bail;
+use anyhow::{Context, Result};
 use bottalks_core::config::AppPaths;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,12 +17,14 @@ fn user_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn plist_path(prefix: &str) -> PathBuf {
     user_home()
         .join("Library")
@@ -66,6 +70,7 @@ pub fn is_autostart_installed(prefix: &str) -> bool {
 pub fn install_autostart(paths: &AppPaths, port: u16, prefix: &str) -> Result<String> {
     fs::create_dir_all(&paths.home)?;
     let exe = std::env::current_exe().context("bottalks 바이너리 경로를 찾지 못했습니다")?;
+    #[cfg(target_os = "macos")]
     let log_file = paths.home.join("server-rust.out");
 
     #[cfg(target_os = "macos")]
@@ -158,7 +163,7 @@ pub fn install_autostart(paths: &AppPaths, port: u16, prefix: &str) -> Result<St
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (exe, log_file, port, prefix);
+        let _ = (exe, port, prefix);
         Ok("이 운영체제에서는 `bottalks serve`를 직접 실행해 주세요.".to_string())
     }
 }
@@ -241,4 +246,16 @@ pub fn open_browser(url: &str) -> Result<()> {
         Command::new("cmd").args(["/c", "start", "", url]).spawn()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_escape_and_plist_path_work() {
+        assert_eq!(xml_escape("a&b<c>d"), "a&amp;b&lt;c&gt;d");
+        let p = plist_path("com.bottalks");
+        assert!(p.to_string_lossy().ends_with("com.bottalks.server.plist"));
+    }
 }

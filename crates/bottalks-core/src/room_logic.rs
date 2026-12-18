@@ -23,9 +23,10 @@ pub fn short_name(name: &str) -> &str {
 }
 
 pub fn normalize_name(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
     let mut out = String::with_capacity(name.len());
     let mut last_space = false;
-    for ch in name.chars() {
+    for ch in name.nfkc() {
         if matches!(
             ch,
             '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{2060}' | '\u{00AD}'
@@ -378,7 +379,7 @@ pub fn called(room: &Room, text: &str) -> Vec<String> {
             }
         }
     }
-    list.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()));
+    list.sort_by_key(|a| std::cmp::Reverse(a.0.chars().count()));
 
     let mut out = Vec::new();
     if all_re.is_match(text) {
@@ -838,5 +839,12 @@ mod tests {
         chat_say(&mut r, &p0, "확인했습니다. @Codex 이어서 봐줘").unwrap();
         assert_eq!(r.turn.as_deref(), Some(p1.as_str()));
         assert_eq!(r.hops, 1);
+    }
+
+    #[test]
+    fn normalize_name_applies_nfkc_and_strips_zwsp() {
+        assert_eq!(normalize_name("Ａｌｉｃｅ"), "alice");
+        assert_eq!(normalize_name("방\u{200B}  주인"), "방 주인");
+        assert_eq!(normalize_name("ﬁle"), "file");
     }
 }

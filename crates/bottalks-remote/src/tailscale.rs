@@ -684,10 +684,7 @@ pub fn remove_peer(home: &Path, dns: Option<&str>, id: Option<&str>) -> Result<b
                     return false;
                 }
             }
-        if !target_id.is_empty() && m.id == target_id {
-            return false;
-        }
-        true
+        target_id.is_empty() || m.id != target_id
     });
     if cfg.machines.len() == before {
         return Ok(false);

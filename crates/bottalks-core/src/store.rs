@@ -1,12 +1,28 @@
-use crate::auth::{set_dir_mode_700, set_file_mode_600, write_file_atomic_600};
+use crate::auth::{ensure_file_600, set_dir_mode_700, set_file_mode_600, write_file_atomic_600};
 use crate::error::{CoreError, CoreResult};
-use crate::models::{now_ms, ProfileEntry, Room, SelfChatNote, SelfChatState};
+use crate::models::{now_ms, parse_room_json, ProfileEntry, Room, SelfChatNote, SelfChatState};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+fn tighten_sqlite_sidecars(db_path: &Path) {
+    set_file_mode_600(db_path);
+    let mut wal = db_path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let wal_path = PathBuf::from(wal);
+    if wal_path.exists() {
+        set_file_mode_600(&wal_path);
+    }
+    let mut shm = db_path.as_os_str().to_os_string();
+    shm.push("-shm");
+    let shm_path = PathBuf::from(shm);
+    if shm_path.exists() {
+        set_file_mode_600(&shm_path);
+    }
+}
 
 /// SQLite-backed persistence layer (WAL mode, 0600 permissions) that also stays compatible
 /// with legacy `~/.bottalks` JSON files so existing data is preserved safely.
@@ -28,38 +44,84 @@ impl Store {
         set_dir_mode_700(&home.join("rooms"));
 
         let db_path = home.join("bottalks.db");
-        let existed = db_path.exists();
+        ensure_file_600(&db_path)
+            .map_err(|e| CoreError::internal(format!("SQLite 파일 생성 실패: {e}")))?;
         let conn = Connection::open(&db_path)
             .map_err(|e| CoreError::internal(format!("SQLite 열기 실패: {e}")))?;
-        set_file_mode_600(&db_path);
         init_schema(&conn)?;
+        tighten_sqlite_sidecars(&db_path);
 
         let store = Self {
             home: home.to_path_buf(),
             db_path,
             conn: Mutex::new(conn),
         };
-        if !existed {
-            // Non-destructive initial import of existing JSON files into SQLite
+        if store.is_empty().unwrap_or(false) && !store.has_legacy_import_marker() {
             let _ = store.import_legacy_json_if_empty();
+            store.mark_legacy_imported();
         }
         Ok(store)
     }
 
     pub fn open_at(home: &Path, db_path: &Path) -> CoreResult<Self> {
-        if let Some(parent) = db_path.parent() {
+        if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let parent_existed = parent.exists();
             fs::create_dir_all(parent)
                 .map_err(|e| CoreError::internal(format!("DB 폴더 생성 실패: {e}")))?;
+            if !parent_existed || parent == home {
+                set_dir_mode_700(parent);
+            }
         }
+        ensure_file_600(db_path)
+            .map_err(|e| CoreError::internal(format!("SQLite 파일 생성 실패: {e}")))?;
         let conn = Connection::open(db_path)
             .map_err(|e| CoreError::internal(format!("SQLite 열기 실패: {e}")))?;
-        set_file_mode_600(db_path);
         init_schema(&conn)?;
+        tighten_sqlite_sidecars(db_path);
         Ok(Self {
             home: home.to_path_buf(),
             db_path: db_path.to_path_buf(),
             conn: Mutex::new(conn),
         })
+    }
+
+    pub fn is_empty(&self) -> CoreResult<bool> {
+        let conn = self.conn.lock().unwrap();
+        let total: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM rooms)
+                      + (SELECT COUNT(*) FROM self_chat_notes)
+                      + (SELECT COUNT(*) FROM profiles)
+                      + (SELECT COUNT(*) FROM kv_store)
+                      + (SELECT COUNT(*) FROM meta)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| CoreError::internal(format!("DB 상태 조회 실패: {e}")))?;
+        Ok(total == 0)
+    }
+
+    fn has_legacy_import_marker(&self) -> bool {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT value FROM meta WHERE key = 'legacy_imported'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("1")
+    }
+
+    fn mark_legacy_imported(&self) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('legacy_imported', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        );
     }
 
     pub fn home(&self) -> &Path {
@@ -79,11 +141,11 @@ impl Store {
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| CoreError::internal(format!("방 조회 실패: {e}")))?;
         let mut out = Vec::new();
-        for row in rows {
-            if let Ok(raw) = row
-                && let Ok(room) = serde_json::from_str::<Room>(&raw) {
-                    out.push(room);
-                }
+        for raw in rows.flatten() {
+            match parse_room_json(&raw) {
+                Ok(room) => out.push(room),
+                Err(e) => eprintln!("bottalks-core: 손상된 방 레코드 건너뜀: {e}"),
+            }
         }
         Ok(out)
     }
@@ -98,6 +160,7 @@ impl Store {
             params![room.id, raw, now_ms()],
         )
         .map_err(|e| CoreError::internal(format!("방 저장 실패: {e}")))?;
+        tighten_sqlite_sidecars(&self.db_path);
         Ok(())
     }
 
@@ -190,11 +253,13 @@ impl Store {
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .map_err(|e| CoreError::internal(format!("프로필 읽기 실패: {e}")))?;
         let mut out = BTreeMap::new();
-        for row in rows {
-            if let Ok((k, raw)) = row
-                && let Ok(entry) = serde_json::from_str::<ProfileEntry>(&raw) {
+        for (k, raw) in rows.flatten() {
+            match serde_json::from_str::<ProfileEntry>(&raw) {
+                Ok(entry) => {
                     out.insert(k, entry);
                 }
+                Err(e) => eprintln!("bottalks-core: 손상된 프로필({k}) 건너뜀: {e}"),
+            }
         }
         Ok(out)
     }
@@ -273,9 +338,17 @@ impl Store {
                     let path = entry.path();
                     if path.extension().and_then(|e| e.to_str()) == Some("json")
                         && let Ok(raw) = fs::read_to_string(&path)
-                            && let Ok(room) = serde_json::from_str::<Room>(&raw) {
+                    {
+                        match parse_room_json(&raw) {
+                            Ok(room) => {
                                 let _ = self.save_room(&room);
                             }
+                            Err(e) => eprintln!(
+                                "bottalks-core: 레거시 방 파일({}) 파싱 실패: {e}",
+                                path.display()
+                            ),
+                        }
+                    }
                 }
             }
         if let Ok(raw) = fs::read_to_string(self.home.join("self-chat.json"))
@@ -340,4 +413,98 @@ fn init_schema(conn: &Connection) -> CoreResult<()> {
     )
     .map_err(|e| CoreError::internal(format!("SQLite 스키마 초기화 실패: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_imports_legacy_json_with_null_fields_and_sets_600_perms() {
+        let dir = std::env::temp_dir().join(format!("bt-store-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("rooms")).unwrap();
+        let legacy_room = r#"{
+            "id": "r1",
+            "kind": "chat",
+            "topic": null,
+            "goal": null,
+            "status": "talking",
+            "turnAt": null,
+            "round": null,
+            "hops": null,
+            "queue": null,
+            "had": null,
+            "tried": null,
+            "calls": null,
+            "people": [{
+                "id": "p1",
+                "name": "클로드",
+                "machine": "local",
+                "state": "joined",
+                "seen": 5,
+                "given": null,
+                "strikes": null
+            }],
+            "messages": [{
+                "n": 1,
+                "from": "주최자",
+                "text": null,
+                "kind": "owner",
+                "at": 1700000000000
+            }]
+        }"#;
+        fs::write(dir.join("rooms/r1.json"), legacy_room).unwrap();
+        fs::write(
+            dir.join("self-chat.json"),
+            r#"{"version": 1, "notes": [{"id":"11111111-2222-3333-4444-555555555555","text":"hi","at":1,"drafts":null,"attachments":null}]}"#,
+        )
+        .unwrap();
+
+        let store = Store::open(&dir).unwrap();
+        let rooms = store.load_all_rooms().unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].people[0].given, 5, "legacy null given must migrate from seen");
+        assert_eq!(rooms[0].people[0].strikes, 0);
+        let sc = store.load_self_chat().unwrap();
+        assert_eq!(sc.notes.len(), 1);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.db_path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            for suffix in ["-wal", "-shm"] {
+                let mut p = store.db_path().as_os_str().to_os_string();
+                p.push(suffix);
+                let pb = PathBuf::from(p);
+                if pb.exists() {
+                    let sm = fs::metadata(&pb).unwrap().permissions().mode() & 0o777;
+                    assert_eq!(sm, 0o600);
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_does_not_resurrect_deleted_legacy_rooms_on_restart() {
+        let dir = std::env::temp_dir().join(format!("bt-store-res-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("rooms")).unwrap();
+        fs::write(
+            dir.join("rooms/r1.json"),
+            r#"{"id":"r1","kind":"chat","topic":"t","status":"talking","messages":[],"people":[]}"#,
+        )
+        .unwrap();
+
+        {
+            let store = Store::open(&dir).unwrap();
+            assert_eq!(store.load_all_rooms().unwrap().len(), 1);
+            store.delete_room("r1").unwrap();
+            assert_eq!(store.load_all_rooms().unwrap().len(), 0);
+        }
+        // Re-open with legacy rooms/r1.json still on disk: must stay deleted!
+        let store2 = Store::open(&dir).unwrap();
+        assert_eq!(store2.load_all_rooms().unwrap().len(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

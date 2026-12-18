@@ -1,7 +1,17 @@
-use serde::{Deserialize, Serialize};
+use crate::models::deserialize_null_default;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+fn deserialize_null_service_prefix<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(default_service_prefix))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -16,23 +26,25 @@ pub struct MachineConfig {
 #[serde(rename_all = "camelCase")]
 #[derive(Default)]
 pub struct OfficeConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub enabled: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub owner: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub machines: Vec<MachineConfig>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub office: OfficeConfig,
-    #[serde(default = "default_service_prefix")]
+    #[serde(
+        default = "default_service_prefix",
+        deserialize_with = "deserialize_null_service_prefix"
+    )]
     pub service_prefix: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,

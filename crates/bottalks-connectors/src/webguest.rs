@@ -3,7 +3,7 @@
 use base64::Engine;
 use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::error::{CoreError, CoreResult};
-use bottalks_core::models::now_ms;
+use bottalks_core::models::{deserialize_null_default, now_ms};
 use bottalks_core::secret::constant_time_str_eq;
 use rand::RngCore;
 use scrypt::{scrypt, Params};
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const PRESETS: &[(&str, &str, &str)] = &[
     ("pickle", "피클 (웹)", "aigit"),
@@ -52,7 +53,7 @@ pub struct WebGuestRecord {
     pub salt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub sessions: Vec<GuestSessionRecord>,
 }
 
@@ -66,12 +67,68 @@ impl WebGuestRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct WebConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub on: bool,
     #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub guests: Vec<WebGuestRecord>,
+}
+
+/// Legacy single-guest `web.json` shape (`webguest.mjs` `norm()` compatibility).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyWebConfigRaw {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    on: bool,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    guests: Option<Vec<WebGuestRecord>>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    salt: Option<String>,
+    #[serde(default)]
+    hash: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    sessions: Vec<GuestSessionRecord>,
+}
+
+impl LegacyWebConfigRaw {
+    fn into_config(self) -> WebConfig {
+        if let Some(guests) = self.guests.filter(|g| !g.is_empty()) {
+            return WebConfig {
+                on: self.on,
+                url: self.url,
+                guests,
+            };
+        }
+        let mut guests = Vec::new();
+        if self.salt.is_some() || self.hash.is_some() || self.user.is_some() {
+            guests.push(WebGuestRecord {
+                id: "pickle".to_string(),
+                name: self
+                    .name
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "피클 (웹)".to_string()),
+                user: self
+                    .user
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "aigit".to_string()),
+                salt: self.salt,
+                hash: self.hash,
+                sessions: self.sessions,
+            });
+        }
+        WebConfig {
+            on: self.on,
+            url: self.url,
+            guests,
+        }
+    }
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -92,27 +149,40 @@ pub fn scrypt_hash_node_compat(pass: &str, salt: &str) -> String {
 
 pub struct WebStore {
     file: PathBuf,
+    io_lock: Mutex<()>,
 }
 
 impl WebStore {
     pub fn new(home: &Path) -> Self {
         Self {
             file: home.join("web.json"),
+            io_lock: Mutex::new(()),
         }
     }
 
-    pub fn read(&self) -> WebConfig {
+    fn read_unlocked(&self) -> WebConfig {
         fs::read_to_string(&self.file)
             .ok()
-            .and_then(|s| serde_json::from_str::<WebConfig>(&s).ok())
+            .and_then(|s| serde_json::from_str::<LegacyWebConfigRaw>(&s).ok())
+            .map(LegacyWebConfigRaw::into_config)
             .unwrap_or_default()
     }
 
-    pub fn write(&self, cfg: &WebConfig) -> CoreResult<()> {
+    fn write_unlocked(&self, cfg: &WebConfig) -> CoreResult<()> {
         let raw = serde_json::to_string(cfg)
             .map_err(|e| CoreError::internal(format!("web.json 직렬화 실패: {e}")))?;
         write_file_atomic_600(&self.file, raw.as_bytes())
             .map_err(|e| CoreError::internal(format!("web.json 저장 실패: {e}")))
+    }
+
+    pub fn read(&self) -> WebConfig {
+        let _guard = self.io_lock.lock().unwrap();
+        self.read_unlocked()
+    }
+
+    pub fn write(&self, cfg: &WebConfig) -> CoreResult<()> {
+        let _guard = self.io_lock.lock().unwrap();
+        self.write_unlocked(cfg)
     }
 
     pub fn ready_guests(&self) -> Vec<WebGuestRecord> {
@@ -126,7 +196,8 @@ impl WebStore {
     pub fn add_guest(&self, id: &str) -> CoreResult<()> {
         let (name, user) =
             preset_info(id).ok_or_else(|| CoreError::bad("더할 수 없는 손님입니다"))?;
-        let mut cfg = self.read();
+        let _guard = self.io_lock.lock().unwrap();
+        let mut cfg = self.read_unlocked();
         if !cfg.guests.iter().any(|g| g.id == id) {
             cfg.guests.push(WebGuestRecord {
                 id: id.to_string(),
@@ -136,19 +207,21 @@ impl WebStore {
                 hash: None,
                 sessions: Vec::new(),
             });
-            self.write(&cfg)?;
+            self.write_unlocked(&cfg)?;
         }
         Ok(())
     }
 
     pub fn remove_guest(&self, id: &str) -> CoreResult<()> {
-        let mut cfg = self.read();
+        let _guard = self.io_lock.lock().unwrap();
+        let mut cfg = self.read_unlocked();
         cfg.guests.retain(|g| g.id != id);
-        self.write(&cfg)
+        self.write_unlocked(&cfg)
     }
 
     pub fn new_pass(&self, id: &str) -> CoreResult<(String, String)> {
-        let mut cfg = self.read();
+        let _guard = self.io_lock.lock().unwrap();
+        let mut cfg = self.read_unlocked();
         let g = cfg
             .guests
             .iter_mut()
@@ -165,7 +238,7 @@ impl WebStore {
         g.hash = Some(hash);
         g.sessions.clear();
         let user = g.user.clone();
-        self.write(&cfg)?;
+        self.write_unlocked(&cfg)?;
         Ok((user, pass))
     }
 
@@ -186,7 +259,8 @@ impl WebStore {
     }
 
     pub fn create_session(&self, guest_id: &str) -> CoreResult<String> {
-        let mut cfg = self.read();
+        let _guard = self.io_lock.lock().unwrap();
+        let mut cfg = self.read_unlocked();
         let g = cfg
             .guests
             .iter_mut()
@@ -205,7 +279,7 @@ impl WebStore {
             h: sha256_hex(&token),
             exp: now + 30 * 86_400_000,
         });
-        self.write(&cfg)?;
+        self.write_unlocked(&cfg)?;
         Ok(token)
     }
 
@@ -227,19 +301,21 @@ impl WebStore {
             return Ok(());
         }
         let h = sha256_hex(cookie_token);
-        let mut cfg = self.read();
+        let _guard = self.io_lock.lock().unwrap();
+        let mut cfg = self.read_unlocked();
         for g in &mut cfg.guests {
             g.sessions.retain(|s| s.h != h);
         }
-        self.write(&cfg)
+        self.write_unlocked(&cfg)
     }
 
     pub fn end_all_sessions(&self) -> CoreResult<()> {
-        let mut cfg = self.read();
+        let _guard = self.io_lock.lock().unwrap();
+        let mut cfg = self.read_unlocked();
         for g in &mut cfg.guests {
             g.sessions.clear();
         }
-        self.write(&cfg)
+        self.write_unlocked(&cfg)
     }
 }
 
@@ -261,6 +337,34 @@ mod tests {
         assert_eq!(store.who(&tok).unwrap().0, "grok");
         store.logout(&tok).unwrap();
         assert!(store.who(&tok).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_single_guest_web_json_migrates_to_pickle_guest() {
+        let dir = std::env::temp_dir().join(format!("bottalks-web-leg-{}", rand::random::<u64>()));
+        fs::create_dir_all(&dir).unwrap();
+        let salt = "0123456789abcdef0123456789abcdef";
+        let hash = scrypt_hash_node_compat("secret-pass", salt);
+        let legacy = serde_json::json!({
+            "on": true,
+            "url": "https://box.tail.ts.net",
+            "user": "aigit",
+            "salt": salt,
+            "hash": hash,
+            "sessions": []
+        });
+        fs::write(dir.join("web.json"), legacy.to_string()).unwrap();
+
+        let store = WebStore::new(&dir);
+        let cfg = store.read();
+        assert!(cfg.on);
+        assert_eq!(cfg.guests.len(), 1);
+        assert_eq!(cfg.guests[0].id, "pickle");
+        assert_eq!(
+            store.check_credentials("aigit", "secret-pass").as_deref(),
+            Some("pickle")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

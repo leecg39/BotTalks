@@ -3,6 +3,7 @@ mod service;
 use anyhow::{Result, bail};
 use bottalks_agents::cli_runner::available_tools;
 use bottalks_connectors::grok_bot::{grok_bot_data_dir, read_grok_bot_info};
+use bottalks_connectors::net_guard::test_webhook_http_enabled;
 use bottalks_connectors::openbot::{
     OpenBotWebhookStore, read_local_openbot_connection, test_openbot_webhook,
 };
@@ -296,7 +297,7 @@ async fn cmd_configure_openbot(
     secret_arg: Option<String>,
 ) -> Result<()> {
     let store = OpenBotWebhookStore::new(&paths.home);
-    let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+    let allow_test = test_webhook_http_enabled();
     if action == "remove" {
         store.clear();
         println!("OpenBot 웹훅 설정을 지웠습니다.");

@@ -9,6 +9,7 @@ use bottalks_connectors::grok_bot::{
     find_grok_bot_avatar, grok_bot_data_dir, read_grok_bot_info, watch_grok_bot_dir,
 };
 use bottalks_connectors::guestmcp::GuestMcpStore;
+use bottalks_connectors::net_guard::test_webhook_http_enabled;
 use bottalks_connectors::openbot::{
     LocalOpenBotAgent, OpenBotWebhookStore, find_local_openbot_avatar, list_local_openbot_agents,
     openbot_automation_dir, post_openbot_webhook, read_local_openbot_connection,
@@ -572,14 +573,14 @@ impl AppState {
             let rid = room.id.clone();
             let gid = sub.gid.clone();
             tokio::spawn(async move {
-                let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+                let allow_test = test_webhook_http_enabled();
                 let waits: &[u64] = if allow_test { &[0] } else { &[0, 2, 8] };
                 for &secs in waits {
                     if secs > 0 {
                         tokio::time::sleep(Duration::from_secs(secs)).await;
                     }
                     match state.guest_mcp.deliver_webhook(&sub_id, &sub, &payload).await {
-                        Ok(code) if (200..300).contains(&code) => {
+                        Some(code) if (200..300).contains(&code) => {
                             let saved = {
                                 let mut rooms = state.rooms.write().await;
                                 if let Some(r) = rooms.get_mut(&rid) {
@@ -608,11 +609,11 @@ impl AppState {
                             }
                             return;
                         }
-                        Ok(410) => {
+                        Some(410) => {
                             state.guest_mcp.prune_sub(&sub_id);
                             return;
                         }
-                        Ok(code) if (400..500).contains(&code) && code != 408 && code != 429 => {
+                        Some(code) if (400..500).contains(&code) && code != 408 && code != 429 => {
                             return;
                         }
                         _ => continue,
@@ -694,7 +695,7 @@ impl AppState {
                     let state = self.clone();
                     let rid = room.id.clone();
                     tokio::spawn(async move {
-                        let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+                        let allow_test = test_webhook_http_enabled();
                         let waits: &[u64] = if allow_test { &[0] } else { &[0, 2, 8] };
                         for &secs in waits {
                             if secs > 0 {
@@ -2162,10 +2163,12 @@ pub fn is_owner_like(name: &str, owner_base: &str) -> bool {
     let re = RESERVED.get_or_init(|| {
         Regex::new(r"(?i)^(주최자|방\s*주인|안내|owner|host|system|시스템|나)$").unwrap()
     });
-    if re.is_match(name.trim()) {
+    let norm = normalize_name(name);
+    if re.is_match(&norm) {
         return true;
     }
-    !owner_base.is_empty() && name.trim().starts_with(owner_base)
+    let norm_owner = normalize_name(owner_base);
+    !norm_owner.is_empty() && norm.starts_with(&norm_owner)
 }
 
 pub fn plug_harness(raw: Option<&str>) -> String {

@@ -171,16 +171,63 @@ fn load_or_generate_hex_token(path: &Path) -> std::io::Result<SecretString> {
 }
 
 pub fn write_file_atomic_600(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
+    use std::io::Write;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension(format!(
-        "{}.tmp",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("dat")
-    ));
-    fs::write(&tmp, bytes)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("bottalks");
+    let pid = std::process::id();
+    let mut rnd = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
+    let tmp_name = format!(".{file_name}.{pid}.{}.tmp", hex::encode(rnd));
+    let tmp = path.with_file_name(tmp_name);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+
     set_file_mode_600(&tmp);
-    fs::rename(&tmp, path)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    set_file_mode_600(path);
+    Ok(())
+}
+
+/// Ensures an existing or new file is created with mode `0600` (without world-readable window).
+pub fn ensure_file_600(path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    if !path.exists() {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let _ = opts.open(path)?;
+    }
     set_file_mode_600(path);
     Ok(())
 }

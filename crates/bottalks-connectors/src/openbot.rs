@@ -4,7 +4,7 @@ use crate::net_guard::{resolve_and_check_public, validate_webhook_url};
 use base64::Engine;
 use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::error::{CoreError, CoreResult};
-use bottalks_core::models::now_ms;
+use bottalks_core::models::{deserialize_null_default, now_ms};
 use bottalks_core::secret::SecretString;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
@@ -32,15 +32,26 @@ fn agent_id_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_.-]{1,80}$").unwrap())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenBotWebhookConfig {
     pub url: String,
     pub secret: String,
-    #[serde(default = "default_event_type")]
+    #[serde(default = "default_event_type", deserialize_with = "deserialize_null_default")]
     pub event_type: String,
     #[serde(default)]
     pub updated_at: Option<i64>,
+}
+
+impl fmt::Debug for OpenBotWebhookConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenBotWebhookConfig")
+            .field("url", &self.url)
+            .field("secret", &"[REDACTED]")
+            .field("event_type", &self.event_type)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 fn default_event_type() -> String {
@@ -156,14 +167,21 @@ impl OpenBotWebhookStore {
         }
     }
 
-    pub fn read(&self) -> Option<OpenBotWebhookConfig> {
-        let _g = self.file_lock.lock().unwrap();
+    fn read_unlocked(&self) -> Option<OpenBotWebhookConfig> {
         let raw = fs::read_to_string(&self.file).ok()?;
-        let cfg: OpenBotWebhookConfig = serde_json::from_str(&raw).ok()?;
+        let mut cfg: OpenBotWebhookConfig = serde_json::from_str(&raw).ok()?;
         if cfg.url.is_empty() || cfg.secret.is_empty() {
             return None;
         }
+        if !event_type_re().is_match(cfg.event_type.trim()) {
+            cfg.event_type = DEFAULT_EVENT_TYPE.to_string();
+        }
         Some(cfg)
+    }
+
+    pub fn read(&self) -> Option<OpenBotWebhookConfig> {
+        let _g = self.file_lock.lock().unwrap();
+        self.read_unlocked()
     }
 
     pub fn save(
@@ -174,11 +192,13 @@ impl OpenBotWebhookStore {
         allow_test_http: bool,
     ) -> CoreResult<OpenBotWebhookPublic> {
         let _g = self.file_lock.lock().unwrap();
-        let existing = fs::read_to_string(&self.file)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<OpenBotWebhookConfig>(&raw).ok())
-            .filter(|c| !c.url.is_empty() && !c.secret.is_empty());
-        let cfg = validate_webhook_input(url, secret, event_type, existing.as_ref(), allow_test_http)?;
+        let cfg = validate_webhook_input(
+            url,
+            secret,
+            event_type,
+            self.read_unlocked().as_ref(),
+            allow_test_http,
+        )?;
         let raw = serde_json::to_string(&cfg)
             .map_err(|e| CoreError::internal(format!("OpenBot 설정 직렬화 실패: {e}")))?;
         write_file_atomic_600(&self.file, raw.as_bytes())
@@ -267,14 +287,10 @@ pub async fn post_openbot_webhook(
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
-    if let Some(host) = u
-        .host_str()
-        .map(|h| h.trim_matches(|c| c == '[' || c == ']'))
-        && !host.is_empty()
-        && host.parse::<IpAddr>().is_err()
-        && let Some(&pinned) = addrs.first()
+    if let Some(url::Host::Domain(host)) = u.host()
+        && !addrs.is_empty()
     {
-        builder = builder.resolve(host, pinned);
+        builder = builder.resolve_to_addrs(host, &addrs);
     }
     let client = match builder.build() {
         Ok(c) => c,
@@ -353,10 +369,20 @@ pub fn openbot_automation_dir() -> PathBuf {
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
-        std::env::var_os("XDG_CONFIG_HOME")
+        let primary = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"))
-            .join("OpenBot/automation")
+            .join("OpenBot/automation");
+        if primary.join("url").is_file() {
+            primary
+        } else {
+            let system = PathBuf::from("/var/lib/openbot/.config/OpenBot/automation");
+            if system.join("url").is_file() {
+                system
+            } else {
+                primary
+            }
+        }
     }
 }
 

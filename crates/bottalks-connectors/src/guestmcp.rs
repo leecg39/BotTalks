@@ -1,12 +1,13 @@
 //! OAuth 2.1 + PKCE S256 (RFC 8252 native redirects) and MCP event signing store (`guest-mcp.json`).
 
 use crate::net_guard::{
-    ok_redirect_url, redirect_matches, resolve_and_check_public, validate_webhook_url,
+    ok_redirect_url, redirect_matches, resolve_and_check_public, test_webhook_http_enabled,
+    validate_webhook_url,
 };
 use base64::Engine;
 use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::error::{CoreError, CoreResult};
-use bottalks_core::models::now_ms;
+use bottalks_core::models::{deserialize_null_default, now_ms};
 use bottalks_core::secret::constant_time_str_eq;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
@@ -14,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::fs;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -35,28 +37,39 @@ pub struct OAuthTokenRecord {
     pub exp: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct McpSubscription {
     pub gid: String,
     pub salt: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub args: BTreeMap<String, serde_json::Value>,
     pub url: String,
     pub secret: String,
     pub exp: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub seen: HashMap<String, usize>,
+}
+
+impl fmt::Debug for McpSubscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpSubscription")
+            .field("gid", &self.gid)
+            .field("url", &self.url)
+            .field("secret", &"[REDACTED]")
+            .field("exp", &self.exp)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GuestMcpData {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub clients: HashMap<String, OAuthClient>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tokens: HashMap<String, OAuthTokenRecord>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub subs: HashMap<String, McpSubscription>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub verified: HashMap<String, i64>,
 }
 
@@ -110,14 +123,10 @@ pub fn build_pinned_http_client(
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(timeout_secs));
-    if let Some(host) = url
-        .host_str()
-        .map(|h| h.trim_matches(|c| c == '[' || c == ']'))
-        && !host.is_empty()
-        && host.parse::<IpAddr>().is_err()
-        && let Some(&pinned) = addrs.first()
+    if let Some(url::Host::Domain(host)) = url.host()
+        && !addrs.is_empty()
     {
-        builder = builder.resolve(host, pinned);
+        builder = builder.resolve_to_addrs(host, addrs);
     }
     builder.build().ok()
 }
@@ -430,7 +439,7 @@ impl GuestMcpStore {
         ttl_ms: Option<i64>,
         mark_verified: bool,
     ) -> CoreResult<(String, McpSubscription)> {
-        let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+        let allow_test = test_webhook_http_enabled();
         let Some(u) = validate_webhook_url(raw_url, allow_test) else {
             return Err(CoreError::bad("공개 HTTPS 웹훅 주소가 아닙니다."));
         };
@@ -447,7 +456,10 @@ impl GuestMcpStore {
             }
             sec.to_string()
         } else {
-            format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 32]>()))
+            format!(
+                "whsec_{}",
+                base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 32]>())
+            )
         };
 
         let _g = self.file_lock.lock().unwrap();
@@ -510,7 +522,7 @@ impl GuestMcpStore {
         secret: &str,
         sub_id: &str,
     ) -> CoreResult<bool> {
-        let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
+        let allow_test = test_webhook_http_enabled();
         let Some(u) = validate_webhook_url(raw_url, allow_test) else {
             return Err(CoreError::bad("공개 HTTPS 웹훅 주소가 아닙니다."));
         };
@@ -612,17 +624,15 @@ impl GuestMcpStore {
         sub_id: &str,
         sub: &McpSubscription,
         payload: &serde_json::Value,
-    ) -> Result<u16, ()> {
-        let allow_test = std::env::var("AGENTTALK_TEST_WEBHOOK_HTTP").is_ok();
-        let u = validate_webhook_url(&sub.url, allow_test).ok_or(())?;
-        let addrs = resolve_and_check_public(&u, allow_test)
-            .await
-            .map_err(|_| ())?;
+    ) -> Option<u16> {
+        let allow_test = test_webhook_http_enabled();
+        let u = validate_webhook_url(&sub.url, allow_test)?;
+        let addrs = resolve_and_check_public(&u, allow_test).await.ok()?;
         let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
         let msg_id = format!("msg_{}", random_b64url(12));
         let ts = now_ms() / 1000;
-        let sig = sign_mcp_event(&sub.secret, &msg_id, ts, &body).map_err(|_| ())?;
-        let client = build_pinned_http_client(&u, &addrs, 10).ok_or(())?;
+        let sig = sign_mcp_event(&sub.secret, &msg_id, ts, &body).ok()?;
+        let client = build_pinned_http_client(&u, &addrs, 10)?;
         let resp = client
             .post(u.as_str())
             .header("content-type", "application/json")
@@ -633,8 +643,8 @@ impl GuestMcpStore {
             .body(body)
             .send()
             .await
-            .map_err(|_| ())?;
-        Ok(resp.status().as_u16())
+            .ok()?;
+        Some(resp.status().as_u16())
     }
 }
 
