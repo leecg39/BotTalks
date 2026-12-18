@@ -227,8 +227,9 @@ pub fn install_autostart_opts(
 ) -> CoreResult<String> {
     fs::create_dir_all(&paths.home)
         .map_err(|e| CoreError::internal(format!("홈 디렉터리를 만들지 못했습니다: {e}")))?;
-    let exe = std::env::current_exe()
-        .map_err(|e| CoreError::internal(format!("bottalks 바이너리 경로를 찾지 못했습니다: {e}")))?;
+    let exe = std::env::current_exe().map_err(|e| {
+        CoreError::internal(format!("bottalks 바이너리 경로를 찾지 못했습니다: {e}"))
+    })?;
     let path_env = build_service_path();
 
     #[cfg(target_os = "macos")]
@@ -240,8 +241,7 @@ pub fn install_autostart_opts(
         }
         let lbl = service_label(prefix);
         let plist = render_launchd_plist(&exe, paths, port, prefix, &path_env);
-        fs::write(&p, plist)
-            .map_err(|e| CoreError::internal(format!("plist 저장 실패: {e}")))?;
+        fs::write(&p, plist).map_err(|e| CoreError::internal(format!("plist 저장 실패: {e}")))?;
         if !in_server {
             let uid = unsafe { libc_uid() };
             let _ = Command::new("launchctl")
@@ -290,10 +290,7 @@ pub fn install_autostart_opts(
             .map_err(|e| CoreError::bad(format!("systemctl 실행 실패: {e}")))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            return Err(CoreError::bad(format!(
-                "systemd 등록 실패: {}",
-                err.trim()
-            )));
+            return Err(CoreError::bad(format!("systemd 등록 실패: {}", err.trim())));
         }
         Ok(format!(
             "대화방 서버(Rust)를 systemd 사용자 서비스로 등록했습니다 ({}).",
@@ -331,11 +328,7 @@ pub fn uninstall_autostart(home: &Path, prefix: &str) -> CoreResult<String> {
     uninstall_autostart_opts(home, prefix, false)
 }
 
-pub fn uninstall_autostart_opts(
-    home: &Path,
-    prefix: &str,
-    in_server: bool,
-) -> CoreResult<String> {
+pub fn uninstall_autostart_opts(home: &Path, prefix: &str, in_server: bool) -> CoreResult<String> {
     let lbl = service_label(prefix);
     #[cfg(target_os = "macos")]
     {
@@ -360,9 +353,7 @@ pub fn uninstall_autostart_opts(
     #[cfg(target_os = "windows")]
     {
         let _ = lbl;
-        if !in_server
-            && let Ok(pid_raw) = fs::read_to_string(home.join("server.pid"))
-        {
+        if !in_server && let Ok(pid_raw) = fs::read_to_string(home.join("server.pid")) {
             let pid = pid_raw.trim();
             if pid.chars().all(|c| c.is_ascii_digit()) && !pid.is_empty() {
                 let _ = Command::new("taskkill").args(["/PID", pid, "/F"]).output();
@@ -654,8 +645,9 @@ pub fn edit_mcp_json_file(
     connect: bool,
 ) -> CoreResult<()> {
     let mut root: Value = if file.exists() {
-        let raw = fs::read_to_string(file)
-            .map_err(|e| CoreError::bad(format!("{}을(를) 읽지 못했습니다: {e}", file.display())))?;
+        let raw = fs::read_to_string(file).map_err(|e| {
+            CoreError::bad(format!("{}을(를) 읽지 못했습니다: {e}", file.display()))
+        })?;
         let parsed = if raw.trim().is_empty() {
             json!({})
         } else {
@@ -812,7 +804,8 @@ pub fn tool_status_all() -> BTreeMap<String, ToolStatus> {
 
     // 6) Kimi Code
     let kimi_file = home.join(".kimi-code/mcp.json");
-    let kimi_found = kimi_file.parent().is_some_and(|p| p.exists()) || find_binary("kimi").is_some();
+    let kimi_found =
+        kimi_file.parent().is_some_and(|p| p.exists()) || find_binary("kimi").is_some();
     map.insert(
         "kimi".to_string(),
         ToolStatus {
@@ -831,8 +824,9 @@ pub fn connect_or_disconnect_tool(
     port: u16,
     connect: bool,
 ) -> CoreResult<String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| CoreError::internal(format!("bottalks 바이너리 경로를 찾지 못했습니다: {e}")))?;
+    let exe = std::env::current_exe().map_err(|e| {
+        CoreError::internal(format!("bottalks 바이너리 경로를 찾지 못했습니다: {e}"))
+    })?;
     let exe_str = exe.to_string_lossy().to_string();
     let home_str = paths.home.to_string_lossy().to_string();
     let port_str = port.to_string();

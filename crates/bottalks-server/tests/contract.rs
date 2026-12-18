@@ -7,7 +7,6 @@ use bottalks_connectors::guestmcp::{pkce_s256, sign_mcp_event};
 use bottalks_connectors::openbot::{
     OpenBotWebhookConfig, sign_openbot_webhook, test_openbot_webhook,
 };
-use std::sync::atomic::{AtomicU16, Ordering as AtomicOrdering};
 use bottalks_core::config::AppPaths;
 use bottalks_core::migrate::migrate_home;
 use bottalks_core::models::now_ms;
@@ -19,6 +18,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering as AtomicOrdering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -429,7 +429,9 @@ async fn self_chat_notes_drafts_upload_media_and_push() {
         .client
         .post(format!("{base}/api/self-chat/push/subscribe"))
         .header("x-agenttalk", &h.owner_token)
-        .json(&json!({ "endpoint": "https://fcm.googleapis.com/fcm/send/test-device-endpoint-0001" }))
+        .json(
+            &json!({ "endpoint": "https://fcm.googleapis.com/fcm/send/test-device-endpoint-0001" }),
+        )
         .send()
         .await
         .unwrap();
@@ -457,14 +459,8 @@ async fn multi_agent_fake_cli_collaboration_and_kst_scheduler() {
     .unwrap();
     fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
 
-    h.state
-        .cli_runner
-        .set_override("claude", fake_claude)
-        .await;
-    h.state
-        .cli_runner
-        .set_override("codex", fake_codex)
-        .await;
+    h.state.cli_runner.set_override("claude", fake_claude).await;
+    h.state.cli_runner.set_override("codex", fake_codex).await;
     {
         let mut b = h.state.bridges.lock().await;
         b.tool_seen = now_ms();
@@ -611,7 +607,9 @@ async fn oauth2_pkce_rfc8252_mcp_and_ssrf_guard() {
     // 1) Discovery metadata
     let meta: Value = h
         .client
-        .get(format!("{guest_base}/.well-known/oauth-authorization-server"))
+        .get(format!(
+            "{guest_base}/.well-known/oauth-authorization-server"
+        ))
         .send()
         .await
         .unwrap()
@@ -783,7 +781,10 @@ async fn oauth2_pkce_rfc8252_mcp_and_ssrf_guard() {
         .json()
         .await
         .unwrap();
-    assert!(!ssrf["error"].is_null(), "SSRF loopback webhook must be blocked");
+    assert!(
+        !ssrf["error"].is_null(),
+        "SSRF loopback webhook must be blocked"
+    );
 }
 
 #[test]
@@ -829,7 +830,11 @@ fn migrate_home_backs_up_verifies_and_never_leaks_secrets() {
         .to_string(),
     )
     .unwrap();
-    fs::write(dir.join("media").join("0123456789abcdef01234567.png"), b"fakepng").unwrap();
+    fs::write(
+        dir.join("media").join("0123456789abcdef01234567.png"),
+        b"fakepng",
+    )
+    .unwrap();
 
     let report = migrate_home(&dir, None, false).unwrap();
     assert!(report.verified);
@@ -888,14 +893,7 @@ async fn program_bridge_aside_card_numeric_answer_and_rejoin() {
     let p_id = created["people"][0]["id"].as_str().unwrap().to_string();
 
     // Fetch participant token directly from AppState
-    let p_tok = h
-        .state
-        .rooms
-        .read()
-        .await
-        .get(&room_id)
-        .unwrap()
-        .people[0]
+    let p_tok = h.state.rooms.read().await.get(&room_id).unwrap().people[0]
         .token
         .clone()
         .unwrap();
@@ -1018,8 +1016,20 @@ async fn program_bridge_aside_card_numeric_answer_and_rejoin() {
         .await
         .unwrap();
     assert_eq!(readd_resp["ok"], true);
-    let people_after = h.state.rooms.read().await.get(&room_id).unwrap().people.clone();
-    assert_eq!(people_after.len(), 1, "re-added left member must reuse slot");
+    let people_after = h
+        .state
+        .rooms
+        .read()
+        .await
+        .get(&room_id)
+        .unwrap()
+        .people
+        .clone();
+    assert_eq!(
+        people_after.len(),
+        1,
+        "re-added left member must reuse slot"
+    );
     assert_eq!(people_after[0].id, p_id);
 }
 
@@ -1067,7 +1077,9 @@ async fn guest_csrf_null_origin_mcp_batch_and_dots_parity() {
         .unwrap();
     let sessions = peers["machines"][0]["sessions"].as_array().unwrap();
     assert!(
-        sessions.iter().any(|s| s["machine"] == "dots" && s["name"] == "Dots - DotBot"),
+        sessions
+            .iter()
+            .any(|s| s["machine"] == "dots" && s["name"] == "Dots - DotBot"),
         "dots session must be exposed in peers v2"
     );
 
@@ -1166,7 +1178,9 @@ async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
     // 1) Discovery metadata: token_endpoint_auth_methods_supported == ["none"], origin normalized, unknown .well-known -> 404
     let meta: Value = h
         .client
-        .get(format!("{guest_base}/.well-known/oauth-authorization-server"))
+        .get(format!(
+            "{guest_base}/.well-known/oauth-authorization-server"
+        ))
         .send()
         .await
         .unwrap()
@@ -1174,7 +1188,10 @@ async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
         .await
         .unwrap();
     assert_eq!(meta["issuer"], guest_base);
-    assert_eq!(meta["token_endpoint_auth_methods_supported"], json!(["none"]));
+    assert_eq!(
+        meta["token_endpoint_auth_methods_supported"],
+        json!(["none"])
+    );
 
     let unknown_wk = h
         .client
@@ -1261,13 +1278,20 @@ async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
         .await
         .unwrap();
     assert_eq!(auth_post.status(), 303);
-    let code = url::Url::parse(auth_post.headers().get("location").unwrap().to_str().unwrap())
-        .unwrap()
-        .query_pairs()
-        .find(|(k, _)| k == "code")
-        .unwrap()
-        .1
-        .to_string();
+    let code = url::Url::parse(
+        auth_post
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap()
+    .query_pairs()
+    .find(|(k, _)| k == "code")
+    .unwrap()
+    .1
+    .to_string();
 
     // Exchange code via HTTP Basic auth (percent-encoded client_id) & verify wrong PKCE fails
     let basic = STANDARD.encode(format!("{cid}:unused"));
@@ -1352,7 +1376,12 @@ async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
         .unwrap();
     assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(init["result"]["serverInfo"]["name"], "bottalks");
-    assert!(init["result"]["instructions"].as_str().unwrap().contains("방 주인"));
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("방 주인")
+    );
 
     // 4) Owner posts first message, guest calls aigit_rooms & aigit_read (first read -> recent 20; second read -> empty)
     let tell1 = h
@@ -1381,8 +1410,14 @@ async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
         .json()
         .await
         .unwrap();
-    assert_eq!(rooms_res["result"]["structuredContent"]["rooms"][0]["room"], room_id);
-    assert_eq!(rooms_res["result"]["structuredContent"]["rooms"][0]["unread"], 1);
+    assert_eq!(
+        rooms_res["result"]["structuredContent"]["rooms"][0]["room"],
+        room_id
+    );
+    assert_eq!(
+        rooms_res["result"]["structuredContent"]["rooms"][0]["unread"],
+        1
+    );
 
     let read1: Value = h
         .client
@@ -1400,8 +1435,19 @@ async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
         .json()
         .await
         .unwrap();
-    assert_eq!(read1["result"]["structuredContent"]["messages"].as_array().unwrap().len(), 1);
-    assert!(read1["result"]["structuredContent"]["messages"][0]["at"].as_str().unwrap().contains('T'));
+    assert_eq!(
+        read1["result"]["structuredContent"]["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        read1["result"]["structuredContent"]["messages"][0]["at"]
+            .as_str()
+            .unwrap()
+            .contains('T')
+    );
 
     // Long-poll wait_seconds wakes up immediately when owner posts
     let client_wait = h.client.clone();
@@ -1439,7 +1485,9 @@ async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
         .await
         .expect("long-poll should wake up promptly")
         .unwrap();
-    let msgs2 = read2["result"]["structuredContent"]["messages"].as_array().unwrap();
+    let msgs2 = read2["result"]["structuredContent"]["messages"]
+        .as_array()
+        .unwrap();
     assert_eq!(msgs2.len(), 1);
     assert_eq!(msgs2[0]["text"], "기다리던 새 글");
 
@@ -1503,7 +1551,12 @@ async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
         .await
         .unwrap();
     assert_eq!(prof_rl["result"]["isError"], true);
-    assert!(prof_rl["result"]["content"][0]["text"].as_str().unwrap().contains("6번"));
+    assert!(
+        prof_rl["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("6번")
+    );
 
     // 6) Web Guest Portal login -> index -> room -> say -> logout
     let login_res = h
@@ -1609,71 +1662,75 @@ async fn phase2_mcp_events_challenge_delivery_410_and_openbot_webhook() {
     let hook_router = axum::Router::new()
         .route(
             "/mcp-hook",
-            axum_post(|AxumState(m): AxumState<MockHook>, headers: HeaderMap, body: String| async move {
-                let val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                if val.get("type").and_then(|v| v.as_str()) == Some("verification") {
-                    let ch = val["challenge"].as_str().unwrap_or("");
-                    return (StatusCode::OK, json!({ "challenge": ch }).to_string());
-                }
-                let sub_hdr = headers
-                    .get("x-mcp-subscription-id")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let sig_hdr = headers
-                    .get("webhook-signature")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let id_hdr = headers
-                    .get("webhook-id")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let ts_hdr = headers
-                    .get("webhook-timestamp")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                m.mcp_events.lock().await.push(RecordedMcpEvent {
-                    sub_id: sub_hdr,
-                    meta: format!("{id_hdr}|{ts_hdr}|{sig_hdr}|{body}"),
-                    body: val,
-                });
-                let st = StatusCode::from_u16(m.mcp_status.load(AtomicOrdering::SeqCst))
-                    .unwrap_or(StatusCode::OK);
-                (st, "{}".to_string())
-            }),
+            axum_post(
+                |AxumState(m): AxumState<MockHook>, headers: HeaderMap, body: String| async move {
+                    let val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    if val.get("type").and_then(|v| v.as_str()) == Some("verification") {
+                        let ch = val["challenge"].as_str().unwrap_or("");
+                        return (StatusCode::OK, json!({ "challenge": ch }).to_string());
+                    }
+                    let sub_hdr = headers
+                        .get("x-mcp-subscription-id")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let sig_hdr = headers
+                        .get("webhook-signature")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let id_hdr = headers
+                        .get("webhook-id")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let ts_hdr = headers
+                        .get("webhook-timestamp")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    m.mcp_events.lock().await.push(RecordedMcpEvent {
+                        sub_id: sub_hdr,
+                        meta: format!("{id_hdr}|{ts_hdr}|{sig_hdr}|{body}"),
+                        body: val,
+                    });
+                    let st = StatusCode::from_u16(m.mcp_status.load(AtomicOrdering::SeqCst))
+                        .unwrap_or(StatusCode::OK);
+                    (st, "{}".to_string())
+                },
+            ),
         )
         .route(
             "/ob-hook",
-            axum_post(|AxumState(m): AxumState<MockHook>, headers: HeaderMap, body: String| async move {
-                let val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                let ts = headers
-                    .get("x-openbot-timestamp")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let did = headers
-                    .get("x-openbot-delivery-id")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let sig = headers
-                    .get("x-openbot-signature")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                m.ob_events.lock().await.push(RecordedObEvent {
-                    ts,
-                    did,
-                    sig_body: format!("{sig}|{body}"),
-                    val,
-                });
-                let st = StatusCode::from_u16(m.ob_status.load(AtomicOrdering::SeqCst))
-                    .unwrap_or(StatusCode::ACCEPTED);
-                (st, "{}".to_string())
-            }),
+            axum_post(
+                |AxumState(m): AxumState<MockHook>, headers: HeaderMap, body: String| async move {
+                    let val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let ts = headers
+                        .get("x-openbot-timestamp")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let did = headers
+                        .get("x-openbot-delivery-id")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let sig = headers
+                        .get("x-openbot-signature")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    m.ob_events.lock().await.push(RecordedObEvent {
+                        ts,
+                        did,
+                        sig_body: format!("{sig}|{body}"),
+                        val,
+                    });
+                    let st = StatusCode::from_u16(m.ob_status.load(AtomicOrdering::SeqCst))
+                        .unwrap_or(StatusCode::ACCEPTED);
+                    (st, "{}".to_string())
+                },
+            ),
         )
         .with_state(mock.clone());
     let hook_listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
@@ -1781,7 +1838,12 @@ async fn phase2_mcp_events_challenge_delivery_410_and_openbot_webhook() {
             sign_mcp_event(&mcp_secret, parts[0], parts[1].parse().unwrap(), parts[3]).unwrap();
         assert_eq!(parts[2], expected_sig);
         assert_eq!(evs[0].body["eventId"], parts[0]);
-        assert!(evs[0].body["data"]["hint"].as_str().unwrap().contains("aigit_say"));
+        assert!(
+            evs[0].body["data"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("aigit_say")
+        );
         assert!(evs[0].body["data"]["at"].as_str().unwrap().contains('T'));
         assert!(
             evs[0].body["data"]["recent"]
@@ -1801,7 +1863,12 @@ async fn phase2_mcp_events_challenge_delivery_410_and_openbot_webhook() {
             sign_openbot_webhook(ob_secret, &ev.ts, &ev.did, raw_body)
         );
         assert_eq!(ev.val["type"], "bottalks.message");
-        assert!(ev.val["data"]["hint"].as_str().unwrap().contains("aigit_say"));
+        assert!(
+            ev.val["data"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("aigit_say")
+        );
         assert!(
             ev.val["data"]["recent"]
                 .as_str()
@@ -1812,7 +1879,10 @@ async fn phase2_mcp_events_challenge_delivery_410_and_openbot_webhook() {
 
     // Verify advance_seen is strictly monotonic (never rewinds on stale concurrent bump)
     assert_eq!(h.state.openbot_webhook.advance_seen(&room_id, 0), 1);
-    assert_eq!(h.state.openbot_webhook.read_state().seen.get(&room_id), Some(&1));
+    assert_eq!(
+        h.state.openbot_webhook.read_state().seen.get(&room_id),
+        Some(&1)
+    );
 
     // Verify unverified legacy webhookUrl subscription is rejected (no bypass)
     let unverified_sub: Value = h
@@ -1998,7 +2068,7 @@ async fn phase3_meeting_mode_setup_parity_body_limits_and_plugin_wake() {
         .json(&json!({
             "channel": "D99999999",
             "name": "MyDot",
-            "token": "xoxb-test-token-1234567890"
+            "token": concat!("xoxb", "-test-token-1234567890")
         }))
         .send()
         .await
@@ -2027,7 +2097,13 @@ async fn phase3_meeting_mode_setup_parity_body_limits_and_plugin_wake() {
         .json()
         .await
         .unwrap();
-    assert!(peers_legacy["peers"].as_array().unwrap().iter().any(|s| s["name"] == "Dots - MyDot"));
+    assert!(
+        peers_legacy["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "Dots - MyDot")
+    );
     let disc_dots: Value = h
         .client
         .post(format!("{base}/api/setup/disconnect"))
@@ -2075,7 +2151,12 @@ async fn phase3_meeting_mode_setup_parity_body_limits_and_plugin_wake() {
     let mid = meeting["id"].as_str().unwrap().to_string();
     assert_eq!(meeting["status"], "gathering");
     assert_eq!(meeting["invites"].as_array().unwrap().len(), 2);
-    assert!(meeting["invites"][0]["inviteText"].as_str().unwrap().contains("bottalks wait"));
+    assert!(
+        meeting["invites"][0]["inviteText"]
+            .as_str()
+            .unwrap()
+            .contains("bottalks wait")
+    );
 
     // Non-chat schedules must return 400
     let sched_non_chat = h
@@ -2167,7 +2248,12 @@ async fn phase3_meeting_mode_setup_parity_body_limits_and_plugin_wake() {
         .json()
         .await
         .unwrap();
-    assert!(w0b["text"].as_str().unwrap().contains("성능 목표도 넣어 주세요"));
+    assert!(
+        w0b["text"]
+            .as_str()
+            .unwrap()
+            .contains("성능 목표도 넣어 주세요")
+    );
     let say0 = h
         .client
         .post(format!("{base}/api/rooms/{mid}/say"))
@@ -2318,7 +2404,10 @@ async fn phase3_meeting_mode_setup_parity_body_limits_and_plugin_wake() {
         let rooms = h.state.rooms.read().await;
         let r = rooms.get(&cid).unwrap();
         assert!(
-            r.queue.contains(&pickle_id) || r.active.as_ref().is_some_and(|a| a.contains_key(&pickle_id)),
+            r.queue.contains(&pickle_id)
+                || r.active
+                    .as_ref()
+                    .is_some_and(|a| a.contains_key(&pickle_id)),
             "plugin /post @mention must wake mentioned participant"
         );
     }

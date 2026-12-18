@@ -41,7 +41,13 @@ impl ApiError {
     }
 
     pub fn is_auth_error(&self) -> bool {
-        matches!(self, ApiError::Http { status: 401 | 403, .. })
+        matches!(
+            self,
+            ApiError::Http {
+                status: 401 | 403,
+                ..
+            }
+        )
     }
 }
 
@@ -201,9 +207,7 @@ pub async fn ensure_server_up(paths: &AppPaths, port: u16) -> Result<()> {
             HelloCheck::MismatchedHome(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!(
-                    "포트 {port}에 다른 데이터 폴더(--home)의 BotTalkS 서버가 감지되었습니다."
-                );
+                bail!("포트 {port}에 다른 데이터 폴더(--home)의 BotTalkS 서버가 감지되었습니다.");
             }
             HelloCheck::OtherServer => {
                 let _ = child.kill();
@@ -233,7 +237,10 @@ pub fn ensure_dir_700(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     let meta = fs::symlink_metadata(dir)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        bail!("데이터 폴더 경로가 일반 디렉터리가 아닙니다: {}", dir.display());
+        bail!(
+            "데이터 폴더 경로가 일반 디렉터리가 아닙니다: {}",
+            dir.display()
+        );
     }
     #[cfg(unix)]
     {
@@ -292,9 +299,7 @@ pub fn parse_invite_code(code: &str) -> Result<(u16, String, String)> {
     let token = parts[2].trim().to_string();
     if token.is_empty()
         || token.len() > 256
-        || token
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace())
+        || token.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         bail!("초대코드의 토큰이 올바르지 않습니다");
     }
@@ -526,8 +531,12 @@ async fn show_invites(paths: &AppPaths, port: u16, invites: &[Value]) -> Result<
         Some(json!({ "got": got })),
     )
     .await?;
-    println!("아래 초대를 한 통씩, message를 글자 그대로 보내세요. 받는 세션이 자기 자신이면 보내지 말고 안내대로 직접 들어오세요.");
-    println!("- 「앱」 줄: mcp__ccd_session_mgmt__send_message(session_id=to, message) — 쉬는 세션도 깨우고 권한 모드가 달라도 보류되지 않습니다.");
+    println!(
+        "아래 초대를 한 통씩, message를 글자 그대로 보내세요. 받는 세션이 자기 자신이면 보내지 말고 안내대로 직접 들어오세요."
+    );
+    println!(
+        "- 「앱」 줄: mcp__ccd_session_mgmt__send_message(session_id=to, message) — 쉬는 세션도 깨우고 권한 모드가 달라도 보류되지 않습니다."
+    );
     println!("- 「원격」·「이름」 줄: SendMessage(to, message).");
     for x in invites {
         let via = match x.get("via").and_then(|v| v.as_str()) {
@@ -605,7 +614,12 @@ pub async fn cmd_show(paths: &AppPaths, port: u16, room: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn cmd_tell(paths: &AppPaths, port: u16, room: &str, text_parts: &[String]) -> Result<()> {
+pub async fn cmd_tell(
+    paths: &AppPaths,
+    port: u16,
+    room: &str,
+    text_parts: &[String],
+) -> Result<()> {
     let rid = validate_room_id(room)?;
     let text = text_parts.join(" ");
     if text.trim().is_empty() {
@@ -766,7 +780,11 @@ pub async fn format_status_text(paths: &AppPaths, port: u16) -> Result<String> {
             let pid = h.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
             lines.push(format!(
                 "대화방 서버: 켜짐 ({rt} v{ver}, PID {pid}, 포트 {port}){}",
-                if autostart { " · 자동 실행 등록됨" } else { "" }
+                if autostart {
+                    " · 자동 실행 등록됨"
+                } else {
+                    ""
+                }
             ));
         }
         HelloCheck::MismatchedHome(h) => {
@@ -783,7 +801,11 @@ pub async fn format_status_text(paths: &AppPaths, port: u16) -> Result<String> {
         HelloCheck::Down => {
             lines.push(format!(
                 "대화방 서버: 꺼짐 (포트 {port}){}",
-                if autostart { " · 자동 실행 등록됨" } else { "" }
+                if autostart {
+                    " · 자동 실행 등록됨"
+                } else {
+                    ""
+                }
             ));
         }
     }
@@ -830,8 +852,16 @@ pub async fn format_status_text(paths: &AppPaths, port: u16) -> Result<String> {
     let ob_wh = OpenBotWebhookStore::new(&paths.home).status();
     lines.push(format!(
         "OpenBot: 로컬={} · 웹훅={}",
-        if ob_local.is_some() { "연결됨" } else { "꺼짐" },
-        if ob_wh.configured { "설정됨" } else { "미설정" }
+        if ob_local.is_some() {
+            "연결됨"
+        } else {
+            "꺼짐"
+        },
+        if ob_wh.configured {
+            "설정됨"
+        } else {
+            "미설정"
+        }
     ));
 
     let grok = read_grok_bot_info(&grok_bot_data_dir());

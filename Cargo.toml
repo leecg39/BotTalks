@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["passkey"]
 members = [
     "crates/bottalks-core",
     "crates/bottalks-scheduler",
@@ -13,8 +14,14 @@ members = [
 [workspace.package]
 version = "1.0.2"
 edition = "2024"
+rust-version = "1.91"
 license = "MIT"
 repository = "https://github.com/leecg39/BotTalks"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [workspace.dependencies]
 anyhow = "1"

@@ -1,7 +1,7 @@
 use crate::auth::{ensure_file_600, set_dir_mode_700, set_file_mode_600, write_file_atomic_600};
 use crate::error::{CoreError, CoreResult};
-use crate::models::{now_ms, parse_room_json, ProfileEntry, Room, SelfChatNote, SelfChatState};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::models::{ProfileEntry, Room, SelfChatNote, SelfChatState, now_ms, parse_room_json};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -34,7 +34,8 @@ pub struct Store {
 
 impl Store {
     pub fn open(home: &Path) -> CoreResult<Self> {
-        fs::create_dir_all(home).map_err(|e| CoreError::internal(format!("홈 폴더 생성 실패: {e}")))?;
+        fs::create_dir_all(home)
+            .map_err(|e| CoreError::internal(format!("홈 폴더 생성 실패: {e}")))?;
         set_dir_mode_700(home);
         fs::create_dir_all(home.join("media"))
             .map_err(|e| CoreError::internal(format!("미디어 폴더 생성 실패: {e}")))?;
@@ -112,7 +113,7 @@ impl Store {
         .ok()
         .flatten()
         .as_deref()
-        == Some("1")
+            == Some("1")
     }
 
     fn mark_legacy_imported(&self) {
@@ -250,7 +251,9 @@ impl Store {
             .prepare("SELECT key, json FROM profiles")
             .map_err(|e| CoreError::internal(format!("프로필 조회 실패: {e}")))?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| CoreError::internal(format!("프로필 읽기 실패: {e}")))?;
         let mut out = BTreeMap::new();
         for (k, raw) in rows.flatten() {
@@ -280,9 +283,11 @@ impl Store {
     pub fn load_kv(&self, key: &str) -> CoreResult<Option<Value>> {
         let conn = self.conn.lock().unwrap();
         let raw = conn
-            .query_row("SELECT json FROM kv_store WHERE key = ?1", params![key], |r| {
-                r.get::<_, String>(0)
-            })
+            .query_row(
+                "SELECT json FROM kv_store WHERE key = ?1",
+                params![key],
+                |r| r.get::<_, String>(0),
+            )
             .optional()
             .map_err(|e| CoreError::internal(format!("KV 조회 실패: {e}")))?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
@@ -310,12 +315,13 @@ impl Store {
 
     pub fn load_order(&self) -> Vec<String> {
         if let Ok(Some(v)) = self.load_kv("order")
-            && let Some(arr) = v.get("ids").and_then(|x| x.as_array()) {
-                return arr
-                    .iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect();
-            }
+            && let Some(arr) = v.get("ids").and_then(|x| x.as_array())
+        {
+            return arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect();
+        }
         Vec::new()
     }
 
@@ -333,34 +339,37 @@ impl Store {
     pub fn import_legacy_json_if_empty(&self) -> CoreResult<()> {
         let rooms_dir = self.home.join("rooms");
         if rooms_dir.is_dir()
-            && let Ok(entries) = fs::read_dir(&rooms_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) == Some("json")
-                        && let Ok(raw) = fs::read_to_string(&path)
-                    {
-                        match parse_room_json(&raw) {
-                            Ok(room) => {
-                                let _ = self.save_room(&room);
-                            }
-                            Err(e) => eprintln!(
-                                "bottalks-core: 레거시 방 파일({}) 파싱 실패: {e}",
-                                path.display()
-                            ),
+            && let Ok(entries) = fs::read_dir(&rooms_dir)
+        {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json")
+                    && let Ok(raw) = fs::read_to_string(&path)
+                {
+                    match parse_room_json(&raw) {
+                        Ok(room) => {
+                            let _ = self.save_room(&room);
                         }
+                        Err(e) => eprintln!(
+                            "bottalks-core: 레거시 방 파일({}) 파싱 실패: {e}",
+                            path.display()
+                        ),
                     }
                 }
             }
+        }
         if let Ok(raw) = fs::read_to_string(self.home.join("self-chat.json"))
-            && let Ok(sc) = serde_json::from_str::<SelfChatState>(&raw) {
-                let _ = self.save_self_chat(&sc);
-            }
+            && let Ok(sc) = serde_json::from_str::<SelfChatState>(&raw)
+        {
+            let _ = self.save_self_chat(&sc);
+        }
         if let Ok(raw) = fs::read_to_string(self.home.join("profiles.json"))
-            && let Ok(map) = serde_json::from_str::<BTreeMap<String, ProfileEntry>>(&raw) {
-                for (k, v) in map {
-                    let _ = self.save_profile(&k, &v);
-                }
+            && let Ok(map) = serde_json::from_str::<BTreeMap<String, ProfileEntry>>(&raw)
+        {
+            for (k, v) in map {
+                let _ = self.save_profile(&k, &v);
             }
+        }
         for (file, key) in [
             ("order.json", "order"),
             ("config.json", "config"),
@@ -372,9 +381,10 @@ impl Store {
             ("self-chat-push.json", "self_chat_push"),
         ] {
             if let Ok(raw) = fs::read_to_string(self.home.join(file))
-                && let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                    let _ = self.save_kv(key, &val);
-                }
+                && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            {
+                let _ = self.save_kv(key, &val);
+            }
         }
         Ok(())
     }
@@ -463,7 +473,10 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let rooms = store.load_all_rooms().unwrap();
         assert_eq!(rooms.len(), 1);
-        assert_eq!(rooms[0].people[0].given, 5, "legacy null given must migrate from seen");
+        assert_eq!(
+            rooms[0].people[0].given, 5,
+            "legacy null given must migrate from seen"
+        );
         assert_eq!(rooms[0].people[0].strikes, 0);
         let sc = store.load_self_chat().unwrap();
         assert_eq!(sc.notes.len(), 1);

@@ -1,5 +1,5 @@
 use crate::error::{CoreError, CoreResult};
-use crate::models::{now_ms, Message, Person, RemoteRef, Room, HOST_NAME};
+use crate::models::{HOST_NAME, Message, Person, RemoteRef, Room, now_ms};
 use rand::RngCore;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -395,9 +395,10 @@ pub fn called(room: &Room, text: &str) -> Vec<String> {
             continue;
         }
         // Check preceding char isn't alphanumeric/email-like (e.g. me@all.com)
-        if let Some((matched_name, _)) = list.iter().find(|(n, _)| {
-            part.starts_with(n.as_str()) && boundary_re.is_match(&part[n.len()..])
-        }) {
+        if let Some((matched_name, _)) = list
+            .iter()
+            .find(|(n, _)| part.starts_with(n.as_str()) && boundary_re.is_match(&part[n.len()..]))
+        {
             let matched = matched_name.clone();
             for (n, id) in &list {
                 if n == &matched && !out.contains(id) {
@@ -786,7 +787,11 @@ pub fn chat_wait_for(room: &mut Room, pid: &str, owner_label: &str) -> WaitResul
             .map(|x| {
                 format!(
                     "[{}] {}",
-                    if x.kind == "owner" { "방 주인" } else { &x.from },
+                    if x.kind == "owner" {
+                        "방 주인"
+                    } else {
+                        &x.from
+                    },
                     x.text
                 )
             })
@@ -1259,7 +1264,13 @@ where
     }
     room.created_at2 = Some(now_ms());
     room.handed_at = None;
-    let _ = post(room, "안내", "주최자가 회의를 이어서 진행합니다", "note", None);
+    let _ = post(
+        room,
+        "안내",
+        "주최자가 회의를 이어서 진행합니다",
+        "note",
+        None,
+    );
     if !trimmed.is_empty() {
         post(room, HOST_NAME, trimmed, "owner", None)?;
         for cid in called(room, trimmed) {
@@ -1309,7 +1320,10 @@ pub fn meeting_tell(room: &mut Room, text: &str) -> CoreResult<()> {
     }
     if c.is_empty()
         && let Some(ref mid) = room.r#mod
-        && room.people.iter().any(|p| p.id == *mid && p.state == "joined")
+        && room
+            .people
+            .iter()
+            .any(|p| p.id == *mid && p.state == "joined")
         && room.turn.as_deref() != Some(mid.as_str())
         && !room.calls.iter().any(|x| x == mid)
     {
@@ -1469,13 +1483,22 @@ pub fn meeting_wait_for(room: &mut Room, pid: &str) -> WaitResult {
     let job = if room.status == "closing" {
         "정리 차례입니다. 회의를 「목표 도달 여부 / 합의 / 남은 이견 / 다음 할 일(누가)」로 짧게 정리해 say로 올리세요. 나온 말에 없는 내용은 넣지 않습니다.".to_string()
     } else if let Some(max_r) = room.rounds {
-        format!("당신 차례입니다({}/{}바퀴). 앞 사람 말에 답하고 당신 일의 관점에서 새 의견을 600자 안으로 say 하세요. 더할 말이 없으면 pass 하세요.", room.round, max_r)
+        format!(
+            "당신 차례입니다({}/{}바퀴). 앞 사람 말에 답하고 당신 일의 관점에서 새 의견을 600자 안으로 say 하세요. 더할 말이 없으면 pass 하세요.",
+            room.round, max_r
+        )
     } else if is_moderator && room.round <= 1 {
         "당신은 이 회의의 진행자입니다. 목표를 다시 밝히고, 이번 바퀴에서 참가자들이 답할 질문과 순서를 600자 안으로 say 하세요. @짧은이름으로 먼저 말할 사람을 지목할 수 있습니다.".to_string()
     } else if is_moderator {
-        format!("진행자 차례입니다({}바퀴째). 앞 바퀴에 나온 말로 목표에 도달했는지 판정하세요. 도달했으면 reach 하세요(그다음 당신이 정리합니다). 아직이면 남은 쟁점과 다음 질문을 600자 안으로 say 하세요. 같은 말이 되풀이되기만 하면 한계를 밝히고 reach 하세요.", room.round)
+        format!(
+            "진행자 차례입니다({}바퀴째). 앞 바퀴에 나온 말로 목표에 도달했는지 판정하세요. 도달했으면 reach 하세요(그다음 당신이 정리합니다). 아직이면 남은 쟁점과 다음 질문을 600자 안으로 say 하세요. 같은 말이 되풀이되기만 하면 한계를 밝히고 reach 하세요.",
+            room.round
+        )
     } else {
-        format!("당신 차례입니다({}바퀴째). 진행자 질문과 앞 사람 말에 답하고 당신 일의 관점에서 목표에 가까워지는 의견을 600자 안으로 say 하세요. 더할 말이 없으면 pass 하세요.", room.round)
+        format!(
+            "당신 차례입니다({}바퀴째). 진행자 질문과 앞 사람 말에 답하고 당신 일의 관점에서 목표에 가까워지는 의견을 600자 안으로 say 하세요. 더할 말이 없으면 pass 하세요.",
+            room.round
+        )
     };
     let fresh = render_fresh(room, p_idx);
     WaitResult {

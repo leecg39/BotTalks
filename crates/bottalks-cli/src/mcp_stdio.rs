@@ -137,7 +137,12 @@ impl McpContext {
         .map_err(|e| anyhow!("참가 코드 저장 작업 실패: {e}"))?
     }
 
-    async fn get_seat_code(&self, harness: &'static str, room: &str, name: &str) -> Result<Option<String>> {
+    async fn get_seat_code(
+        &self,
+        harness: &'static str,
+        room: &str,
+        name: &str,
+    ) -> Result<Option<String>> {
         let room_s = room.to_string();
         let name_s = name.to_string();
         self.with_seat_store(harness, move |map| {
@@ -276,9 +281,8 @@ impl McpContext {
             .get("self")
             .and_then(|v| v.as_array())
             .and_then(|arr| {
-                arr.iter().find(|x| {
-                    x.get("name").and_then(|n| n.as_str()) == Some(me.name.as_str())
-                })
+                arr.iter()
+                    .find(|x| x.get("name").and_then(|n| n.as_str()) == Some(me.name.as_str()))
             })
             .and_then(|x| x.get("code"))
             .and_then(|c| c.as_str())
@@ -343,10 +347,7 @@ impl McpContext {
                     .iter()
                     .filter(|r| {
                         show_archived
-                            || !r
-                                .get("archived")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false)
+                            || !r.get("archived").and_then(|v| v.as_bool()).unwrap_or(false)
                     })
                     .collect();
                 if filtered.is_empty() {
@@ -374,11 +375,7 @@ impl McpContext {
                             .or_else(|| r.get("createdAt").and_then(|v| v.as_i64()))
                             .unwrap_or(0);
                         let when = format_kst_ms(ts);
-                        let arch = if r
-                            .get("archived")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                        {
+                        let arch = if r.get("archived").and_then(|v| v.as_bool()).unwrap_or(false) {
                             " (보관)"
                         } else {
                             ""
@@ -482,9 +479,7 @@ impl McpContext {
                 if let Some(t) = title {
                     payload["title"] = json!(t);
                 }
-                let r = self
-                    .api(Method::POST, "rooms", Some(payload), None)
-                    .await?;
+                let r = self.api(Method::POST, "rooms", Some(payload), None).await?;
                 let rid = validate_room_id(
                     r.get("id")
                         .and_then(|v| v.as_str())
@@ -509,7 +504,9 @@ impl McpContext {
                 let mut posted_n = 0u64;
                 if let Some(msg) = message {
                     let Some(code) = self_code.as_deref() else {
-                        bail!("방({rid})은 열렸으나 참가 코드를 받지 못해 첫 글을 올리지 못했습니다");
+                        bail!(
+                            "방({rid})은 열렸으나 참가 코드를 받지 못해 첫 글을 올리지 못했습니다"
+                        );
                     };
                     if self.open_message_delay_ms > 0 {
                         tokio::time::sleep(Duration::from_millis(self.open_message_delay_ms)).await;
@@ -630,12 +627,15 @@ impl McpContext {
                     }
                     "aigit_read" => {
                         let me = self.me_as(as_suffix).await.name;
-                        let after_num = parse_optional_i64(a.and_then(|m| m.get("after")), "after")?;
-                        let wait_secs =
-                            parse_optional_f64(a.and_then(|m| m.get("wait_seconds")), "wait_seconds")?
-                                .filter(|v| v.is_finite())
-                                .unwrap_or(0.0)
-                                .clamp(0.0, 50.0);
+                        let after_num =
+                            parse_optional_i64(a.and_then(|m| m.get("after")), "after")?;
+                        let wait_secs = parse_optional_f64(
+                            a.and_then(|m| m.get("wait_seconds")),
+                            "wait_seconds",
+                        )?
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 50.0);
                         let deadline = Instant::now() + Duration::from_secs_f64(wait_secs);
                         let poll_dur = Duration::from_millis(self.read_poll_ms.max(1));
                         let owner_tag = self.owner_tag();
@@ -894,11 +894,7 @@ enum LineRead {
 /// Runs the line-delimited JSON-RPC 2.0 MCP server loop over arbitrary async reader/writer.
 /// Never writes logs to stdout; reaps completed tasks continuously, validates JSON-RPC 2.0 framing,
 /// handles `initialize` synchronously before subsequent requests, and drains all in-flight tasks on EOF.
-pub async fn run_stdio_loop<R, W>(
-    ctx: Arc<McpContext>,
-    mut reader: R,
-    writer: W,
-) -> Result<()>
+pub async fn run_stdio_loop<R, W>(ctx: Arc<McpContext>, mut reader: R, writer: W) -> Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -1536,8 +1532,14 @@ mod tests {
 
     #[test]
     fn numeric_string_coercion_and_rejection() {
-        assert_eq!(parse_optional_i64(Some(&json!("12")), "after").unwrap(), Some(12));
-        assert_eq!(parse_optional_i64(Some(&json!(5)), "after").unwrap(), Some(5));
+        assert_eq!(
+            parse_optional_i64(Some(&json!("12")), "after").unwrap(),
+            Some(12)
+        );
+        assert_eq!(
+            parse_optional_i64(Some(&json!(5)), "after").unwrap(),
+            Some(5)
+        );
         assert!(parse_optional_i64(Some(&json!("abc")), "after").is_err());
         assert!(parse_optional_i64(Some(&json!(true)), "after").is_err());
         assert_eq!(

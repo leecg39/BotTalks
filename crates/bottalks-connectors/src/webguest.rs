@@ -6,7 +6,7 @@ use bottalks_core::error::{CoreError, CoreResult};
 use bottalks_core::models::{deserialize_null_default, now_ms};
 use bottalks_core::secret::constant_time_str_eq;
 use rand::RngCore;
-use scrypt::{scrypt, Params};
+use scrypt::{Params, scrypt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -331,7 +331,10 @@ mod tests {
         store.add_guest("grok").unwrap();
         let (user, pass) = store.new_pass("grok").unwrap();
         assert_eq!(user, "grok");
-        assert_eq!(store.check_credentials(&user, &pass).as_deref(), Some("grok"));
+        assert_eq!(
+            store.check_credentials(&user, &pass).as_deref(),
+            Some("grok")
+        );
         assert!(store.check_credentials(&user, "wrong-password").is_none());
         let tok = store.create_session("grok").unwrap();
         assert_eq!(store.who(&tok).unwrap().0, "grok");

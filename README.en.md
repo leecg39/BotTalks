@@ -52,26 +52,29 @@ Install **Node.js 22.18 or later**, open PowerShell in the BotTalks folder, and 
 
 ## Rust single-binary runtime & migration (Recommended)
 
-BotTalkS ships a single self-contained **Rust binary (`bottalks`)** embedding the web UI, PWA assets, SQLite (WAL mode), OAuth 2.1 + PKCE MCP server, headless CLI & local OpenBot runners, Tailscale/SSH remote discovery, and KST scheduler. See [docs/rust-contract.md](docs/rust-contract.md) for the full contract.
+BotTalkS ships a single self-contained **Rust binary (`bottalks`, Rust `>= 1.91`)** embedding the web UI, PWA assets, SQLite (WAL mode), OAuth 2.1 + PKCE MCP server, stdio MCP server (`bottalks mcp`), headless CLI & local OpenBot runners, Tailscale/SSH remote discovery, and KST scheduler. See [docs/rust-contract.md](docs/rust-contract.md) for the full contract.
 
 ```sh
 # 1) Build the single release binary (target/release/bottalks)
-cargo build --release -p bottalks-cli
+cargo build --release --locked -p bottalks-cli
 
 # 2) Safely back up ~/.bottalks and migrate legacy JSON data to SQLite (bottalks.db)
 ./target/release/bottalks migrate --dry-run
 ./target/release/bottalks migrate
 
-# 3) Run, inspect status, or register sign-in auto-start
+# 3) Run, inspect status, connect tools, or register sign-in auto-start
 ./target/release/bottalks serve              # 127.0.0.1:49610 (Guest/MCP: 49630)
 ./target/release/bottalks status
-./target/release/bottalks setup              # macOS launchd / Linux systemd
+./target/release/bottalks connect claude     # claude/codex/antigravity/gemini/cursor/kimi MCP
+./target/release/bottalks mcp                # Stdio JSON-RPC 2.0 MCP server
+./target/release/bottalks setup              # macOS launchd / Linux systemd / Windows Startup
 ./target/release/bottalks open
 ```
 
 ## Development & release build
 
-- **Rust workspace:** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --release -p bottalks-cli`
+- **Rust workspace (Rust `>= 1.91`):** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release --locked -p bottalks-cli`
+- **CI / Releases:** `.github/workflows/ci.yml` (Rust + Node 22 parity) and `.github/workflows/release.yml` (cross-platform binaries for macOS arm64/x64, Linux x64, Windows x64 + `SHA256SUMS.txt` on `v*` tags)
 - **Node.js (legacy parity):** `npm test` and `npm run release:build` (builds a source archive and SHA-256 checksum under `dist/`). See [release notes and verification steps](docs/releasing.md).
 
 ## License

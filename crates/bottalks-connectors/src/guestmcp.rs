@@ -12,15 +12,15 @@ use bottalks_core::secret::constant_time_str_eq;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OAuthClient {
@@ -188,9 +188,7 @@ pub async fn fetch_avatar_image(raw_url: &str, allow_test_http: bool) -> CoreRes
                 .get("location")
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| CoreError::bad("잘못된 넘겨주기"))?;
-            let next = u
-                .join(loc)
-                .map_err(|_| CoreError::bad("잘못된 넘겨주기"))?;
+            let next = u.join(loc).map_err(|_| CoreError::bad("잘못된 넘겨주기"))?;
             current = next.to_string();
             continue;
         }
@@ -227,7 +225,12 @@ pub async fn fetch_avatar_image(raw_url: &str, allow_test_http: bool) -> CoreRes
     Err(CoreError::bad("사진을 받지 못했습니다"))
 }
 
-pub fn subscription_id(gid: &str, url: &str, event: &str, args: &BTreeMap<String, Value>) -> String {
+pub fn subscription_id(
+    gid: &str,
+    url: &str,
+    event: &str,
+    args: &BTreeMap<String, Value>,
+) -> String {
     let pairs: Vec<(&String, &Value)> = args.iter().collect();
     let payload = json!([gid, url, event, pairs]).to_string();
     let digest = sha256_hex(&payload);
@@ -442,7 +445,9 @@ impl GuestMcpStore {
         if t.kind != "refresh"
             || t.exp < now
             || live_salt.as_deref() != Some(t.salt.as_str())
-            || client_id.map(|c| !c.is_empty() && c != t.client).unwrap_or(false)
+            || client_id
+                .map(|c| !c.is_empty() && c != t.client)
+                .unwrap_or(false)
         {
             return Err(CoreError::with_code(400, "invalid_grant", "invalid_grant"));
         }
@@ -641,7 +646,9 @@ impl GuestMcpStore {
             .await
             .map_err(CoreError::bad)?;
         let Some(client) = build_pinned_http_client(&u, &addrs, 10) else {
-            return Err(CoreError::internal("웹훅 확인 클라이언트를 만들지 못했습니다"));
+            return Err(CoreError::internal(
+                "웹훅 확인 클라이언트를 만들지 못했습니다",
+            ));
         };
         let challenge = random_b64url(24);
         let msg_id = format!("msg_verify_{}", random_b64url(9));
@@ -706,10 +713,7 @@ impl GuestMcpStore {
     pub fn unsubscribe(&self, gid: &str, sub_id: &str) -> bool {
         let _g = self.file_lock.lock().unwrap();
         let mut data = self.read_unlocked();
-        let matches = data
-            .subs
-            .get(sub_id)
-            .is_some_and(|s| s.gid == gid);
+        let matches = data.subs.get(sub_id).is_some_and(|s| s.gid == gid);
         if !matches {
             return false;
         }
@@ -811,15 +815,20 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let store = GuestMcpStore::new(&dir);
         let (cid, _) = store
-            .register_client("OpenBot Desktop", &["http://127.0.0.1:10000/mcp-auth".into()])
+            .register_client(
+                "OpenBot Desktop",
+                &["http://127.0.0.1:10000/mcp-auth".into()],
+            )
             .unwrap();
         let verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         let challenge = pkce_s256(verifier);
         // Dynamic loopback port per RFC 8252
         let dynamic_cb = "http://127.0.0.1:28417/mcp-auth";
-        assert!(store
-            .validate_authorize_request(&cid, dynamic_cb, "code", "S256", &challenge)
-            .is_ok());
+        assert!(
+            store
+                .validate_authorize_request(&cid, dynamic_cb, "code", "S256", &challenge)
+                .is_ok()
+        );
         let code = store.issue_auth_code(
             "openbot".into(),
             "salt123".into(),
@@ -828,7 +837,9 @@ mod tests {
             challenge,
         );
         let (access, refresh) = store
-            .exchange_code(&code, verifier, &cid, dynamic_cb, |_| Some("salt123".into()))
+            .exchange_code(&code, verifier, &cid, dynamic_cb, |_| {
+                Some("salt123".into())
+            })
             .unwrap();
         assert_eq!(
             store
@@ -838,9 +849,11 @@ mod tests {
             "openbot"
         );
         // Salt rotation invalidates bearer token immediately
-        assert!(store
-            .verify_bearer(&access, |_| Some(("오라클".into(), "rotated".into())))
-            .is_none());
+        assert!(
+            store
+                .verify_bearer(&access, |_| Some(("오라클".into(), "rotated".into())))
+                .is_none()
+        );
         // Refresh rotation works with matching salt
         let (access2, _) = store
             .exchange_refresh(&refresh, Some(&cid), |_| Some("salt123".into()))

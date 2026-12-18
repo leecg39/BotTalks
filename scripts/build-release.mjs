@@ -11,12 +11,18 @@ const release = json(path.join(root, 'release.json'))
 assert.equal(release.name, 'bottalks')
 assert.match(release.artifact, /^[a-z0-9-]+$/)
 assert.match(release.version, /^\d+\.\d+\.\d+(?:-[a-z0-9.]+)?$/)
+const cargoToml = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
+const cargoVerMatch = cargoToml.match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)
+assert.ok(cargoVerMatch, 'Missing [workspace.package] version in Cargo.toml')
+assert.equal(cargoVerMatch[1], release.version, `Cargo.toml version (${cargoVerMatch[1]}) must match release.json (${release.version})`)
 
 const files = [
   '.gitignore', '.mcp.json', '.claude-plugin/marketplace.json', '.claude-plugin/plugin.json',
-  '.github/workflows/passkey-helper.yml', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
+  '.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/passkey-helper.yml',
+  'Cargo.toml', 'Cargo.lock',
+  'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
   'README.en.md', 'release.json', 'package.json', 'config.example.json',
-  'docs/agents.ko.md', 'docs/releasing.md', 'docs/dots-slack-app.yaml',
+  'docs/agents.ko.md', 'docs/releasing.md', 'docs/rust-contract.md', 'docs/dots-slack-app.yaml',
   'macos/menu-bar/BotTalksMenuBar.swift', 'macos/menu-bar/install.sh',
   'scripts/build-release.mjs', 'scripts/publish.sh',
   'aigit', 'aigit.cmd', 'agenttalk', 'aigit.mjs', 'bottalks.mjs', 'bottalks.cmd', 'app.mjs',
@@ -42,6 +48,19 @@ const files = [
 for (const [directory, pattern] of [['test', /^[a-z0-9-]+\.test\.mjs$/], ['vendor/openpickle/src', /^[a-z-]+\.ts$/]]) {
   files.push(...fs.readdirSync(path.join(root, directory)).filter(file => pattern.test(file)).map(file => `${directory}/${file}`))
 }
+function collectRustWorkspaceFiles(relDir) {
+  const absDir = path.join(root, relDir)
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.name === 'target' || entry.name.startsWith('.')) continue
+    const relPath = `${relDir}/${entry.name}`
+    if (entry.isDirectory()) {
+      collectRustWorkspaceFiles(relPath)
+    } else if (entry.isFile() && (entry.name === 'Cargo.toml' || entry.name.endsWith('.rs'))) {
+      files.push(relPath)
+    }
+  }
+}
+collectRustWorkspaceFiles('crates')
 files.sort()
 
 const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'bottalks-release-'))
@@ -49,7 +68,7 @@ const prefix = `${release.artifact}-${release.version}`
 const output = path.join(staging, prefix)
 const dist = path.join(root, 'dist')
 const archiveName = `${prefix}-source.tar.gz`
-const suspicious = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|github_pat_[\w]{24,}|gh[pousr]_[\w]{25,}|xox[abprs]-[\w-]{18,}|sk-(?:proj-)?[\w-]{25,}|\/Users\/[a-z][a-z0-9._-]*\//i
+const suspicious = /-----BEGIN (?:RSA |DSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|-----BEGIN PGP PRIVATE KEY BLOCK-----|github_pat_[\w]{24,}|gh[pousr]_[\w]{25,}|xox[abprs]-[\w-]{18,}|sk-(?:proj-)?[\w-]{25,}|\/(?:Users|home)\/[a-z][a-z0-9._-]*\//i
 const epoch = new Date(0)
 
 function writeJson(file, value) {
@@ -94,12 +113,13 @@ try {
   fs.utimesSync(output, epoch, epoch)
 
   const format = execFileSync('tar', ['--version'], { encoding: 'utf8' })
-  const owners = /bsdtar/i.test(format)
+  const isBsdTar = /bsdtar/i.test(format)
+  const tarFlags = isBsdTar
     ? ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root']
-    : ['--owner=0', '--group=0', '--numeric-owner']
+    : ['--sort=name', '--owner=0', '--group=0', '--numeric-owner']
   const temporaryArchive = path.join(staging, archiveName)
-  execFileSync('tar', ['-czf', temporaryArchive, ...owners, '-C', staging, prefix], {
-    env: { ...process.env, COPYFILE_DISABLE: '1' },
+  execFileSync('tar', ['-czf', temporaryArchive, ...tarFlags, '-C', staging, prefix], {
+    env: { ...process.env, COPYFILE_DISABLE: '1', GZIP: '-n' },
   })
   const checksum = createHash('sha256').update(fs.readFileSync(temporaryArchive)).digest('hex')
   fs.mkdirSync(dist, { recursive: true })

@@ -1,5 +1,5 @@
 use crate::error::{CoreError, CoreResult};
-use crate::models::{now_ms, SelfChatAttachment, SelfChatDraft, SelfChatNote, SelfChatState};
+use crate::models::{SelfChatAttachment, SelfChatDraft, SelfChatNote, SelfChatState, now_ms};
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -10,9 +10,7 @@ const MAX_ATTACHMENTS: usize = 10;
 
 fn note_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$").unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$").unwrap())
 }
 
 fn is_valid_format(format: &str) -> bool {
@@ -118,9 +116,10 @@ pub fn save_draft(state: &mut SelfChatState, input: SaveDraftInput) -> CoreResul
     }
     let text = validate_text(Some(&input.text), false)?;
     if let Some(prev) = note.drafts.get(&input.format)
-        && prev.text == text {
-            return Ok(false);
-        }
+        && prev.text == text
+    {
+        return Ok(false);
+    }
     let current_rev = note
         .drafts
         .get(&input.format)
@@ -150,31 +149,35 @@ mod tests {
     fn notes_idempotency_and_draft_revisions() {
         let mut st = SelfChatState::default();
         let id = "11111111-2222-3333-4444-555555555555".to_string();
-        assert!(add_note(
-            &mut st,
-            AddNoteInput {
-                id: id.clone(),
-                text: Some("첫 메모".into()),
-                at: None,
-                attachments: None,
-            },
-            |_| false
-        )
-        .unwrap());
+        assert!(
+            add_note(
+                &mut st,
+                AddNoteInput {
+                    id: id.clone(),
+                    text: Some("첫 메모".into()),
+                    at: None,
+                    attachments: None,
+                },
+                |_| false
+            )
+            .unwrap()
+        );
         assert_eq!(st.version, 1);
 
         // Idempotent duplicate
-        assert!(!add_note(
-            &mut st,
-            AddNoteInput {
-                id: id.clone(),
-                text: Some("첫 메모".into()),
-                at: None,
-                attachments: None,
-            },
-            |_| false
-        )
-        .unwrap());
+        assert!(
+            !add_note(
+                &mut st,
+                AddNoteInput {
+                    id: id.clone(),
+                    text: Some("첫 메모".into()),
+                    at: None,
+                    attachments: None,
+                },
+                |_| false
+            )
+            .unwrap()
+        );
         assert_eq!(st.version, 1);
 
         // Conflicting duplicate -> 409
@@ -192,16 +195,18 @@ mod tests {
         assert_eq!(err.status, 409);
 
         // Draft revision optimistic locking
-        assert!(save_draft(
-            &mut st,
-            SaveDraftInput {
-                id: id.clone(),
-                format: "blog".into(),
-                revision: 0,
-                text: "블로그 초안".into(),
-            }
-        )
-        .unwrap());
+        assert!(
+            save_draft(
+                &mut st,
+                SaveDraftInput {
+                    id: id.clone(),
+                    format: "blog".into(),
+                    revision: 0,
+                    text: "블로그 초안".into(),
+                }
+            )
+            .unwrap()
+        );
         assert_eq!(st.version, 2);
         let conflict = save_draft(
             &mut st,

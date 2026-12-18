@@ -464,10 +464,7 @@ pub fn normalize_remote_peers(machine_id: &str, items: &[Value]) -> Vec<PeerSess
             if !seen.insert(key.clone()) {
                 continue;
             }
-            let raw_name = obj
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or(agent_id);
+            let raw_name = obj.get("name").and_then(|v| v.as_str()).unwrap_or(agent_id);
             let name: String = raw_name
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -750,9 +747,8 @@ pub async fn fetch_remote_openbot_avatars(
         return Vec::new();
     }
     let b64 = STANDARD.encode(AVATAR_FETCH_PY.as_bytes());
-    let remote_cmd = format!(
-        "python3 -c \"import base64,sys;exec(base64.b64decode(sys.argv[1]))\" '{b64}'"
-    );
+    let remote_cmd =
+        format!("python3 -c \"import base64,sys;exec(base64.b64decode(sys.argv[1]))\" '{b64}'");
     let mut cmd = clean_ssh_command(ssh_host, &remote_cmd);
     let Ok(mut child) = cmd.spawn() else {
         return Vec::new();
@@ -762,7 +758,8 @@ pub async fn fetch_remote_openbot_avatars(
         let _ = stdin.write_all(body.as_bytes()).await;
         let _ = stdin.shutdown().await;
     }
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(25), child.wait_with_output()).await
+    let Ok(Ok(output)) =
+        tokio::time::timeout(Duration::from_secs(25), child.wait_with_output()).await
     else {
         return Vec::new();
     };
@@ -832,9 +829,8 @@ impl RemoteAgentRunner {
         let _guard = lock.lock().await;
 
         let b64 = STANDARD.encode(REMOTE_RUNNER_PY.as_bytes());
-        let remote_cmd = format!(
-            "python3 -c \"import base64,sys;exec(base64.b64decode(sys.argv[1]))\" '{b64}'"
-        );
+        let remote_cmd =
+            format!("python3 -c \"import base64,sys;exec(base64.b64decode(sys.argv[1]))\" '{b64}'");
         let mut cmd = clean_ssh_command(ssh_host, &remote_cmd);
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
         if let Some(mut stdin) = child.stdin.take() {

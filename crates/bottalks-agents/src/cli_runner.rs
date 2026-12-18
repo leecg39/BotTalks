@@ -235,7 +235,11 @@ pub fn available_tools() -> Vec<AvailableTool> {
     out
 }
 
-pub fn format_tool_prompt(owner_name: &str, msgs: Option<&[TurnMsg]>, fallback: Option<&str>) -> String {
+pub fn format_tool_prompt(
+    owner_name: &str,
+    msgs: Option<&[TurnMsg]>,
+    fallback: Option<&str>,
+) -> String {
     let owner = if owner_name.trim().is_empty() {
         "방 주인"
     } else {
@@ -380,7 +384,15 @@ async fn run_command_with_timeout(
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return (None, String::new(), String::new(), false, Some(e.to_string())),
+        Err(e) => {
+            return (
+                None,
+                String::new(),
+                String::new(),
+                false,
+                Some(e.to_string()),
+            );
+        }
     };
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
@@ -434,10 +446,7 @@ impl CliRunner {
     }
 
     pub async fn set_override(&self, tool_id: &str, bin: PathBuf) {
-        self.overrides
-            .lock()
-            .await
-            .insert(tool_id.to_string(), bin);
+        self.overrides.lock().await.insert(tool_id.to_string(), bin);
     }
 
     pub async fn resolve_bin(&self, tool_id: &str) -> Option<PathBuf> {
@@ -475,12 +484,7 @@ impl CliRunner {
             .clone()
     }
 
-    pub async fn run_tool(
-        &self,
-        tool_id: &str,
-        prompt: &str,
-        timeout_ms: u64,
-    ) -> ToolRunResult {
+    pub async fn run_tool(&self, tool_id: &str, prompt: &str, timeout_ms: u64) -> ToolRunResult {
         let Some(bin) = self.resolve_bin(tool_id).await else {
             return ToolRunResult {
                 text: String::new(),

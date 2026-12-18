@@ -1,0 +1,184 @@
+name: Release BotTalkS Binary
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub Release tag (e.g. v1.0.2) to publish binaries'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: bottalks-darwin-arm64
+            ext: ''
+            macosx_deployment_target: '11.0'
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset: bottalks-darwin-x64
+            ext: ''
+            macosx_deployment_target: '11.0'
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            asset: bottalks-linux-x64
+            ext: ''
+            macosx_deployment_target: ''
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: bottalks-win32-x64.exe
+            ext: '.exe'
+            macosx_deployment_target: ''
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Run workspace tests
+        if: matrix.target != 'x86_64-apple-darwin'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macosx_deployment_target }}
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
+
+      - name: Build release binary
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macosx_deployment_target }}
+        run: cargo build --release --locked -p bottalks-cli --target ${{ matrix.target }}
+
+      - name: Stage binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+          EXT: ${{ matrix.ext }}
+          RUNNER_OS_NAME: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/${TARGET}/release/bottalks${EXT}" "dist/${ASSET}"
+          if [ "${RUNNER_OS_NAME}" != "Windows" ]; then
+            chmod 0755 "dist/${ASSET}"
+          fi
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate release tag and manifest version parity
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          expected="${TAG#v}"
+          node -e '
+            const fs = require("node:fs");
+            const assert = require("node:assert/strict");
+            const exp = process.argv[1];
+            for (const f of ["release.json", "package.json", ".claude-plugin/plugin.json"]) {
+              const v = JSON.parse(fs.readFileSync(f, "utf8")).version;
+              assert.equal(v, exp, `${f} version (${v}) != tag (${exp})`);
+            }
+            const cargo = fs.readFileSync("Cargo.toml", "utf8");
+            const m = cargo.match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
+            assert.ok(m, "Missing workspace.package version in Cargo.toml");
+            assert.equal(m[1], exp, `Cargo.toml version (${m[1]}) != tag (${exp})`);
+          ' "$expected"
+
+      - name: Build source archive
+        run: npm run release:build
+
+      - name: Download binary artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify all release assets and generate SHA256SUMS.txt
+        working-directory: dist
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          required=(
+            "bottalks-darwin-arm64"
+            "bottalks-darwin-x64"
+            "bottalks-linux-x64"
+            "bottalks-win32-x64.exe"
+            "bottalks-${ver}-source.tar.gz"
+          )
+          for f in "${required[@]}"; do
+            if [[ ! -f "$f" ]]; then
+              echo "Missing required release artifact: $f" >&2
+              exit 1
+            fi
+          done
+          sha256sum "${required[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          assets=(
+            "dist/bottalks-darwin-arm64"
+            "dist/bottalks-darwin-x64"
+            "dist/bottalks-linux-x64"
+            "dist/bottalks-win32-x64.exe"
+            "dist/bottalks-${ver}-source.tar.gz"
+            "dist/bottalks-${ver}-source.tar.gz.sha256"
+            "dist/SHA256SUMS.txt"
+          )
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --repo "$REPO" \
+              --target "$SHA" \
+              --title "BotTalkS $TAG" \
+              --notes "Single-binary Rust builds for macOS (arm64/x64), Linux (x64), Windows (x64), plus verified source archive and SHA256SUMS.txt."
+          fi

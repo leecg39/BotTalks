@@ -636,7 +636,13 @@ pub async fn add_peer(
     let mut base_id: String = first
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     base_id = base_id.trim_matches('-').chars().take(24).collect();
     if base_id.is_empty() {
@@ -678,12 +684,13 @@ pub fn remove_peer(home: &Path, dns: Option<&str>, id: Option<&str>) -> Result<b
     let before = cfg.machines.len();
     cfg.machines.retain(|m| {
         if !target_dns.is_empty()
-            && let Some(ssh) = &m.ssh {
-                let m_host = ssh.split('@').next_back().unwrap_or("");
-                if ssh == target_dns || ssh == target_host || m_host == target_host {
-                    return false;
-                }
+            && let Some(ssh) = &m.ssh
+        {
+            let m_host = ssh.split('@').next_back().unwrap_or("");
+            if ssh == target_dns || ssh == target_host || m_host == target_host {
+                return false;
             }
+        }
         target_id.is_empty() || m.id != target_id
     });
     if cfg.machines.len() == before {
@@ -748,7 +755,9 @@ pub async fn funnel_state(home: &Path, cfg: &AppConfig) -> FunnelState {
 pub async fn funnel_on(home: &Path, local_port: u16, cfg: &AppConfig) -> Result<String, String> {
     let f = funnel_state(home, cfg).await;
     if !f.available {
-        return Err(f.why.unwrap_or_else(|| "Funnel을 사용할 수 없습니다".to_string()));
+        return Err(f
+            .why
+            .unwrap_or_else(|| "Funnel을 사용할 수 없습니다".to_string()));
     }
     let flag = format!("--https={FUNNEL_PORT}");
     let target = format!("http://127.0.0.1:{local_port}");

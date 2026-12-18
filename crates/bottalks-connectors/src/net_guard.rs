@@ -17,7 +17,9 @@ const BLOCKED_REDIRECT_SCHEMES: &[&str] = &[
 ];
 
 pub fn is_loopback_host(host: &str) -> bool {
-    let h = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    let h = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
     matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1")
 }
 
@@ -104,7 +106,9 @@ pub fn validate_webhook_url(raw: &str, allow_test_http: bool) -> Option<Url> {
 pub fn ok_redirect_url(raw: &str) -> Option<Url> {
     if raw.is_empty()
         || raw.len() > 500
-        || raw.bytes().any(|b| b <= 0x1f || b == 0x7f || b.is_ascii_whitespace())
+        || raw
+            .bytes()
+            .any(|b| b <= 0x1f || b == 0x7f || b.is_ascii_whitespace())
     {
         return None;
     }
@@ -124,21 +128,14 @@ pub fn ok_redirect_url(raw: &str) -> Option<Url> {
         let host = u.host_str()?;
         return is_loopback_host(host).then_some(u);
     }
-    let valid_custom = scheme
-        .bytes()
-        .enumerate()
-        .all(|(i, b)| {
-            if i == 0 {
-                b.is_ascii_lowercase()
-            } else {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')
-            }
-        });
-    if valid_custom {
-        Some(u)
-    } else {
-        None
-    }
+    let valid_custom = scheme.bytes().enumerate().all(|(i, b)| {
+        if i == 0 {
+            b.is_ascii_lowercase()
+        } else {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')
+        }
+    });
+    if valid_custom { Some(u) } else { None }
 }
 
 /// RFC 8252 §7.3 loopback redirect matching (ignores ephemeral port on loopback http).
@@ -231,7 +228,9 @@ mod tests {
 
     #[test]
     fn webhook_blocks_private_and_loopback_ips() {
-        assert!(validate_webhook_url("https://signal.openbot.run/v1/webhooks/abc", false).is_some());
+        assert!(
+            validate_webhook_url("https://signal.openbot.run/v1/webhooks/abc", false).is_some()
+        );
         assert!(validate_webhook_url("http://127.0.0.1:8080/hook", false).is_none());
         assert!(validate_webhook_url("https://10.0.0.1/hook", false).is_none());
         assert!(validate_webhook_url("https://192.168.0.1/hook", false).is_none());
@@ -256,7 +255,10 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
             SocketAddr::new(IpAddr::V6("2606:4700:4700::1111".parse().unwrap()), 443),
         ];
-        assert_eq!(validate_resolved_addrs(&public_only).unwrap(), public_only.to_vec());
+        assert_eq!(
+            validate_resolved_addrs(&public_only).unwrap(),
+            public_only.to_vec()
+        );
     }
 
     #[tokio::test]

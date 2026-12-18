@@ -1,5 +1,5 @@
 use crate::error::{CoreError, CoreResult};
-use crate::secret::{constant_time_str_eq, SecretString};
+use crate::secret::{SecretString, constant_time_str_eq};
 use std::fs;
 use std::path::Path;
 
@@ -262,13 +262,15 @@ mod tests {
         assert!(auth.verify_owner(None).is_err());
         assert!(auth.verify_plugin(Some(&"b".repeat(48))).is_ok());
         assert!(auth.verify_plugin(Some(&"a".repeat(48))).is_err());
-        assert!(auth
-            .verify_owner_or_plugin(Some(&"a".repeat(48)))
-            .unwrap()
-            .is_owner());
-        assert!(auth
-            .verify_owner_or_plugin(Some(&"b".repeat(48)))
-            .unwrap()
-            .is_plugin());
+        assert!(
+            auth.verify_owner_or_plugin(Some(&"a".repeat(48)))
+                .unwrap()
+                .is_owner()
+        );
+        assert!(
+            auth.verify_owner_or_plugin(Some(&"b".repeat(48)))
+                .unwrap()
+                .is_plugin()
+        );
     }
 }

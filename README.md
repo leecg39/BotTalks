@@ -105,28 +105,32 @@ node bottalks.mjs uninstall  # 자동 실행 해제 (대화·메모 데이터는
 
 ## Rust 단일 바이너리 실행 및 마이그레이션 (권장)
 
-BotTalkS는 웹 UI·PWA·SQLite(WAL)·OAuth 2.1 MCP·로컬 CLI/OpenBot 실행기·Tailscale/SSH 원격 에이전트·KST 스케줄러를 하나로 담은 **단일 Rust 바이너리(`bottalks`)** 를 제공합니다. 상세 API·보안·데이터 계약은 [docs/rust-contract.md](docs/rust-contract.md)를 참고하세요.
+BotTalkS는 웹 UI·PWA·SQLite(WAL)·OAuth 2.1 MCP·Stdio MCP(`bottalks mcp`)·로컬 CLI/OpenBot 실행기·Tailscale/SSH 원격 에이전트·KST 스케줄러를 하나로 담은 **단일 Rust 바이너리(`bottalks`, Rust `>= 1.91`)** 를 제공합니다. 상세 API·보안·데이터 계약은 [docs/rust-contract.md](docs/rust-contract.md)를 참고하세요.
 
 ```sh
 # 1) 릴리즈 단일 바이너리 빌드 (target/release/bottalks)
-cargo build --release -p bottalks-cli
+cargo build --release --locked -p bottalks-cli
 
 # 2) 기존 ~/.bottalks JSON 데이터 안전 백업 + SQLite(bottalks.db) 마이그레이션
 ./target/release/bottalks migrate --dry-run
 ./target/release/bottalks migrate
 
-# 3) 실행 · 상태 확인 · 자동 실행 등록
+# 3) 실행 · 상태 확인 · 도구 연결 · 자동 실행 등록
 ./target/release/bottalks serve              # 기본 127.0.0.1:49610 (손님/MCP: 49630)
 ./target/release/bottalks status
-./target/release/bottalks setup              # macOS launchd / Linux systemd 자동 실행 등록
+./target/release/bottalks connect claude     # claude/codex/antigravity/gemini/cursor/kimi MCP 연결
+./target/release/bottalks mcp                # Stdio JSON-RPC 2.0 MCP 서버
+./target/release/bottalks setup              # macOS launchd / Linux systemd / Windows Startup
 ./target/release/bottalks open               # 브라우저에서 열기
 ```
 
 - `bottalks migrate`는 변환 전 `~/.bottalks/backups/pre-rust-<시각>/`에 전체 백업을 먼저 만들고, 기존 JSON 파일은 롤백용으로 보존합니다. 토큰·비밀키는 리포트나 로그에 출력되지 않습니다.
+- macOS 메뉴 막대 앱(`bash macos/menu-bar/install.sh`)은 빌드된 Rust `bottalks` 바이너리를 우선 사용하고, 없을 때 Node.js 경로로 자동 폴백합니다.
 
 ## 개발과 라이선스
 
-- **Rust 워크스페이스:** `cargo test --workspace` · `cargo clippy --workspace --all-targets -- -D warnings` · `cargo build --release -p bottalks-cli`
+- **Rust 워크스페이스 (Rust `>= 1.91`):** `cargo fmt --all -- --check` · `cargo clippy --workspace --all-targets --locked -- -D warnings` · `cargo test --workspace --locked` · `cargo build --release --locked -p bottalks-cli`
+- **CI / 릴리스:** `.github/workflows/ci.yml` (Rust + Node 22 회귀 검증) · `.github/workflows/release.yml` (`v*` 태그 푸시 시 macOS arm64/x64, Linux x64, Windows x64 바이너리와 `SHA256SUMS.txt` 자동 생성)
 - **Node.js (레거시 호환):** Node.js `>= 22.18` (외부 npm 패키지 없음) · `npm test` · `npm run release:build` (`dist/` 아래 배포 아카이브와 SHA-256 체크섬 생성)
 
 [릴리스 준비 안내](docs/releasing.md) · [MIT 라이선스](LICENSE) · [제3자 고지](THIRD-PARTY-NOTICES.md)

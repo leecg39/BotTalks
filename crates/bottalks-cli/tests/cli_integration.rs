@@ -184,7 +184,8 @@ async fn mcp_stdio_roundtrip_uses_only_plugin_token_and_persists_seats_600() {
     let mut all_responses = Vec::new();
     for line in &input_lines {
         let (mut out_rx, out_tx) = tokio::io::duplex(64 * 1024);
-        let reader = tokio::io::BufReader::new(std::io::Cursor::new(format!("{line}\n").into_bytes()));
+        let reader =
+            tokio::io::BufReader::new(std::io::Cursor::new(format!("{line}\n").into_bytes()));
         run_stdio_loop(Arc::clone(&ctx), reader, out_tx)
             .await
             .unwrap();
@@ -289,7 +290,8 @@ async fn mcp_stdio_roundtrip_uses_only_plugin_token_and_persists_seats_600() {
         .await
         .unwrap();
     assert_eq!(leave_out, "나왔습니다.");
-    let seats_after: Value = serde_json::from_str(&fs::read_to_string(&seat_file).unwrap()).unwrap();
+    let seats_after: Value =
+        serde_json::from_str(&fs::read_to_string(&seat_file).unwrap()).unwrap();
     assert!(seats_after.get(&rid).is_none());
 
     // Calling aigit_leave again when not seated does not join
@@ -331,7 +333,11 @@ async fn binary_cli_subcommands_status_migrate_configure_and_mcp_pipe() {
         .args(["--home", &tmp.0.to_string_lossy(), "migrate", "--dry-run"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("드라이 런"));
     assert!(!tmp.0.join("bottalks.db").exists());
@@ -341,7 +347,11 @@ async fn binary_cli_subcommands_status_migrate_configure_and_mcp_pipe() {
         .args(["--home", &tmp.0.to_string_lossy(), "migrate"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(tmp.0.join("bottalks.db").exists());
 
     // 3) Start live server on ephemeral port and test `status`, `post` with hyphen text, & piped `mcp`
@@ -442,8 +452,16 @@ async fn binary_cli_subcommands_status_migrate_configure_and_mcp_pipe() {
         .map(|l| serde_json::from_str(l).expect("stdout must contain ONLY valid JSON-RPC"))
         .collect();
     assert_eq!(lines.len(), 3);
-    assert!(lines.iter().any(|v| v["id"] == 1 && v["result"]["serverInfo"]["name"] == "bottalks"));
-    assert!(lines.iter().any(|v| v["id"] == 2 && v["result"]["tools"].as_array().unwrap().len() == 8));
+    assert!(
+        lines
+            .iter()
+            .any(|v| v["id"] == 1 && v["result"]["serverInfo"]["name"] == "bottalks")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|v| v["id"] == 2 && v["result"]["tools"].as_array().unwrap().len() == 8)
+    );
     assert!(lines.iter().any(|v| {
         v["id"] == 3
             && v["result"]["content"][0]["text"]
@@ -479,7 +497,11 @@ async fn binary_cli_subcommands_status_migrate_configure_and_mcp_pipe() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let ego_file = tmp.0.join("dots-ego-ego.json");
     assert!(ego_file.exists());
     let ego_json: Value = serde_json::from_str(&fs::read_to_string(&ego_file).unwrap()).unwrap();

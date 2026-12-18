@@ -21,11 +21,11 @@ use bottalks_core::error::CoreError;
 use bottalks_core::models::{
     Message, PeerMachine, PeerSession, Person, ProfileEntry, Room, SelfChatState, WEB_MUX, now_ms,
 };
-use bottalks_core::secret::SecretString;
 use bottalks_core::room_logic::{
     DEFAULT_JOIN_MS, DEFAULT_TURN_MS, called, chat_join, chat_leave, chat_pass, chat_say,
     chat_tick, chat_wait_for, meeting_tick, normalize_name, post, short_name,
 };
+use bottalks_core::secret::SecretString;
 use bottalks_core::store::Store;
 use bottalks_remote::ssh::{
     DEFAULT_REMOTE_CALL_MS, DEFAULT_REMOTE_REPLY_MS, RemoteAgentRunner, discover_remote_peers,
@@ -96,15 +96,9 @@ pub fn file_content_type(ext: &str) -> Option<&'static str> {
         "csv" => Some("text/csv; charset=utf-8"),
         "json" => Some("application/json"),
         "zip" => Some("application/zip"),
-        "docx" => {
-            Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-        }
-        "xlsx" => {
-            Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        }
-        "pptx" => {
-            Some("application/vnd.openxmlformats-officedocument.presentationml.presentation")
-        }
+        "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
         "hwp" => Some("application/x-hwp"),
         "mp4" => Some("video/mp4"),
         "mov" => Some("video/quicktime"),
@@ -459,10 +453,7 @@ impl AppState {
             return;
         }
         let ready_guests = self.web_store.ready_guests();
-        let owner_lbl = format!(
-            "{}님",
-            self.owner_label().await.trim_end_matches('님')
-        );
+        let owner_lbl = format!("{}님", self.owner_label().await.trim_end_matches('님'));
         let msg_targets = |m: &Message| -> Vec<String> {
             if let Some(ref sf) = m.scheduled_for {
                 vec![sf.clone()]
@@ -586,11 +577,7 @@ impl AppState {
                 .iter()
                 .skip(from_n)
                 .filter(|m| {
-                    m.kind != "note"
-                        && m.by
-                            .as_deref()
-                            .map(|b| !my_ids.contains(b))
-                            .unwrap_or(true)
+                    m.kind != "note" && m.by.as_deref().map(|b| !my_ids.contains(b)).unwrap_or(true)
                 })
                 .collect();
             let hits: Vec<&Message> = fresh
@@ -710,7 +697,8 @@ impl AppState {
                                 if let Some(r) = rooms.get_mut(&rid) {
                                     for p in &mut r.people {
                                         if guest_of(p) == Some(gid.as_str()) && p.state != "left" {
-                                            p.mcp_read = Some(p.mcp_read.unwrap_or(0).max(total_len));
+                                            p.mcp_read =
+                                                Some(p.mcp_read.unwrap_or(0).max(total_len));
                                         }
                                     }
                                     Some(r.clone())
@@ -757,10 +745,7 @@ impl AppState {
                     .skip(from_n)
                     .filter(|m| {
                         m.kind != "note"
-                            && m.by
-                                .as_deref()
-                                .map(|b| !my_ids.contains(b))
-                                .unwrap_or(true)
+                            && m.by.as_deref().map(|b| !my_ids.contains(b)).unwrap_or(true)
                     })
                     .collect();
                 let hits: Vec<&Message> = fresh
@@ -806,9 +791,10 @@ impl AppState {
                         last_hit.from.clone()
                     };
                     let last_text: String = format_line_text(last_hit).chars().take(2000).collect();
-                    let msg_iso = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(last_hit.at)
-                        .unwrap_or_else(chrono::Utc::now)
-                        .to_rfc3339();
+                    let msg_iso =
+                        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(last_hit.at)
+                            .unwrap_or_else(chrono::Utc::now)
+                            .to_rfc3339();
                     let rule_and_ask = self.guest_rule_and_ask("openbot").await;
                     let hint = format!(
                         "최근 글(recent)이 이 알림에 들어 있습니다. 그것만으로 답할 수 있으면 aigit_read 없이 바로 aigit_say(room: {})로 답하세요. {rule_and_ask}",
@@ -1021,7 +1007,10 @@ impl AppState {
         Some(fname)
     }
 
-    pub async fn missing_openbot_avatar_ids(&self, items: &[(String, Option<String>)]) -> Vec<String> {
+    pub async fn missing_openbot_avatar_ids(
+        &self,
+        items: &[(String, Option<String>)],
+    ) -> Vec<String> {
         static SAFE_ID: OnceLock<Regex> = OnceLock::new();
         let re = SAFE_ID.get_or_init(|| Regex::new(r"^[A-Za-z0-9_.-]{1,80}$").unwrap());
         let media_dir = self.paths.media_dir();
@@ -1266,7 +1255,11 @@ impl AppState {
                     let _ = this.save_openbot_avatar(&av.id, &bytes, &av.sig).await;
                 }
             }
-            this.bridges.lock().await.remote_avatar_busy.remove(&machine.id);
+            this.bridges
+                .lock()
+                .await
+                .remote_avatar_busy
+                .remove(&machine.id);
         });
     }
 
@@ -1634,11 +1627,7 @@ impl AppState {
         if name.is_empty() {
             return Err(CoreError::bad("플러그인 참가자 이름이 없습니다"));
         }
-        let owner_base = self
-            .owner_label()
-            .await
-            .trim_end_matches('님')
-            .to_string();
+        let owner_base = self.owner_label().await.trim_end_matches('님').to_string();
         if is_owner_like(&name, &owner_base) || is_owner_like(short_name(&name), &owner_base) {
             return Err(CoreError::bad("쓸 수 없는 이름입니다"));
         }
@@ -1653,9 +1642,7 @@ impl AppState {
                                 == normalize_name(short_name(&name)))
                 })
             {
-                return Err(CoreError::bad(
-                    "웹 연결 손님과 같은 이름은 쓸 수 없습니다",
-                ));
+                return Err(CoreError::bad("웹 연결 손님과 같은 이름은 쓸 수 없습니다"));
             }
         }
         if others.iter().any(|o| {
@@ -1671,7 +1658,10 @@ impl AppState {
     }
 
     pub fn web_names(&self) -> HashSet<String> {
-        let mut set: HashSet<String> = PRESETS.iter().map(|(_, name, _)| normalize_name(name)).collect();
+        let mut set: HashSet<String> = PRESETS
+            .iter()
+            .map(|(_, name, _)| normalize_name(name))
+            .collect();
         for g in self.web_store.read().guests {
             set.insert(normalize_name(&g.name));
         }
@@ -1695,7 +1685,12 @@ impl AppState {
         let cleaned: String = raw_name
             .unwrap_or("")
             .chars()
-            .filter(|c| !matches!(*c, '\u{200B}'..='\u{200D}' | '\u{FEFF}' | '\u{2060}' | '\u{00AD}'))
+            .filter(|c| {
+                !matches!(
+                    *c,
+                    '\u{200B}'..='\u{200D}' | '\u{FEFF}' | '\u{2060}' | '\u{00AD}'
+                )
+            })
             .collect::<String>()
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -1709,11 +1704,7 @@ impl AppState {
             cleaned
         };
 
-        let owner_base = self
-            .owner_label()
-            .await
-            .trim_end_matches('님')
-            .to_string();
+        let owner_base = self.owner_label().await.trim_end_matches('님').to_string();
         if is_owner_like(&name, &owner_base) || name.contains(" - ") || name.starts_with('@') {
             return Err(CoreError::bad("쓸 수 없는 이름입니다"));
         }
@@ -1721,13 +1712,11 @@ impl AppState {
             .guests
             .iter()
             .any(|x| x.id != gid && normalize_name(&x.name) == normalize_name(&name))
-            || PRESETS
-                .iter()
-                .any(|(pid, pname, _)| *pid != gid && normalize_name(pname) == normalize_name(&name))
+            || PRESETS.iter().any(|(pid, pname, _)| {
+                *pid != gid && normalize_name(pname) == normalize_name(&name)
+            })
         {
-            return Err(CoreError::bad(
-                "다른 웹 손님과 같은 이름입니다",
-            ));
+            return Err(CoreError::bad("다른 웹 손님과 같은 이름입니다"));
         }
 
         {
@@ -1768,7 +1757,10 @@ impl AppState {
             sig: None,
             at: Some(now_ms()),
         };
-        self.profiles.write().await.insert(key.clone(), entry.clone());
+        self.profiles
+            .write()
+            .await
+            .insert(key.clone(), entry.clone());
         let _ = self.store.save_profile(&key, &entry);
 
         if let Some(g) = cfg.guests.iter_mut().find(|g| g.id == gid) {
@@ -1924,20 +1916,21 @@ impl AppState {
                     room.people[idx].pushed_at = Some(at);
                     let turn = chat_wait_for(room, &pid, &owner_lbl);
                     if turn.state == "turn"
-                        && let Some(agent_id) = room.people[idx].session_id.clone() {
-                            let prompt = format_remote_prompt(
-                                turn.msgs.as_deref(),
-                                turn.text.as_deref(),
-                                &owner_lbl,
-                            );
-                            tasks_local_ob.push((
-                                pid.clone(),
-                                room.people[idx].name.clone(),
-                                agent_id,
-                                prompt,
-                            ));
-                            touched = true;
-                        }
+                        && let Some(agent_id) = room.people[idx].session_id.clone()
+                    {
+                        let prompt = format_remote_prompt(
+                            turn.msgs.as_deref(),
+                            turn.text.as_deref(),
+                            &owner_lbl,
+                        );
+                        tasks_local_ob.push((
+                            pid.clone(),
+                            room.people[idx].name.clone(),
+                            agent_id,
+                            prompt,
+                        ));
+                        touched = true;
+                    }
                 }
             }
             if touched {
@@ -2006,7 +1999,9 @@ impl AppState {
                             .finish_agent_turn(
                                 &rid,
                                 &pid,
-                                Some(clip_reply(&format!("({agent_name}에 묻지 못했습니다: {e})"))),
+                                Some(clip_reply(&format!(
+                                    "({agent_name}에 묻지 못했습니다: {e})"
+                                ))),
                             )
                             .await;
                     }
@@ -2035,7 +2030,9 @@ impl AppState {
                                     .post_aside_talk(
                                         &rid,
                                         &pid,
-                                        &clip_reply(&format!("({agent_name}에 묻지 못했습니다: {e})")),
+                                        &clip_reply(&format!(
+                                            "({agent_name}에 묻지 못했습니다: {e})"
+                                        )),
                                     )
                                     .await;
                             }
@@ -2149,7 +2146,9 @@ impl AppState {
                             .finish_agent_turn(
                                 &rid,
                                 &pid,
-                                Some(clip_reply(&format!("({agent_name}에 묻지 못했습니다: {e})"))),
+                                Some(clip_reply(&format!(
+                                    "({agent_name}에 묻지 못했습니다: {e})"
+                                ))),
                             )
                             .await;
                     }
@@ -2178,7 +2177,9 @@ impl AppState {
                                     .post_aside_talk(
                                         &rid,
                                         &pid,
-                                        &clip_reply(&format!("({agent_name}에 묻지 못했습니다: {e})")),
+                                        &clip_reply(&format!(
+                                            "({agent_name}에 묻지 못했습니다: {e})"
+                                        )),
                                     )
                                     .await;
                             }
@@ -2464,7 +2465,11 @@ pub fn is_owner_like(name: &str, owner_base: &str) -> bool {
 
 pub fn plug_harness(raw: Option<&str>) -> String {
     let x: String = raw.unwrap_or("tool").trim().chars().take(20).collect();
-    if x.is_empty() || PRESETS.iter().any(|(pid, _, _)| pid.eq_ignore_ascii_case(&x)) {
+    if x.is_empty()
+        || PRESETS
+            .iter()
+            .any(|(pid, _, _)| pid.eq_ignore_ascii_case(&x))
+    {
         "tool".to_string()
     } else {
         x
@@ -2563,11 +2568,7 @@ pub fn room_logo_harnesses(r: &Room) -> Vec<String> {
 pub fn self_codes(people: &[Person], port: u16, room_id: &str) -> Vec<Value> {
     people
         .iter()
-        .filter(|p| {
-            p.machine == "tool"
-                && p.mux.as_deref() != Some(WEB_MUX)
-                && p.state != "left"
-        })
+        .filter(|p| p.machine == "tool" && p.mux.as_deref() != Some(WEB_MUX) && p.state != "left")
         .map(|p| {
             json!({
                 "pid": p.id,

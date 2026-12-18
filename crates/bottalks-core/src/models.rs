@@ -63,7 +63,10 @@ pub struct Person {
     pub harness: Option<String>,
     #[serde(default)]
     pub mux: Option<String>,
-    #[serde(default = "default_state", deserialize_with = "deserialize_null_default_state")]
+    #[serde(
+        default = "default_state",
+        deserialize_with = "deserialize_null_default_state"
+    )]
     pub state: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub seen: usize,
@@ -385,9 +388,7 @@ pub fn parse_room_json(raw: &str) -> Result<Room, serde_json::Error> {
     let mut room: Room = serde_json::from_value(val.clone())?;
     if let Some(arr) = val.get("people").and_then(|v| v.as_array()) {
         for (p, raw_p) in room.people.iter_mut().zip(arr.iter()) {
-            let given_missing_or_null = raw_p
-                .get("given")
-                .is_none_or(|g| g.is_null());
+            let given_missing_or_null = raw_p.get("given").is_none_or(|g| g.is_null());
             if given_missing_or_null && p.seen > 0 {
                 p.given = p.seen;
             }

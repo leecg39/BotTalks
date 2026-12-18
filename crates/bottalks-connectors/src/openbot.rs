@@ -10,7 +10,7 @@ use hmac::{Hmac, Mac};
 use rand::RngCore;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::fmt;
@@ -38,7 +38,10 @@ fn agent_id_re() -> &'static Regex {
 pub struct OpenBotWebhookConfig {
     pub url: String,
     pub secret: String,
-    #[serde(default = "default_event_type", deserialize_with = "deserialize_null_default")]
+    #[serde(
+        default = "default_event_type",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub event_type: String,
     #[serde(default)]
     pub updated_at: Option<i64>,
@@ -124,9 +127,7 @@ pub fn validate_webhook_input(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| existing.map(|e| e.secret.clone()))
-        .ok_or_else(|| {
-            CoreError::bad("OpenBot 웹훅 서명 비밀키(Signing secret)를 넣어 주세요.")
-        })?;
+        .ok_or_else(|| CoreError::bad("OpenBot 웹훅 서명 비밀키(Signing secret)를 넣어 주세요."))?;
     if secret.len() < 8 || secret.len() > 512 {
         return Err(CoreError::bad("서명 비밀키는 8~512자여야 합니다."));
     }
@@ -136,7 +137,7 @@ pub fn validate_webhook_input(
         Some(_) => {
             return Err(CoreError::bad(
                 "이벤트 종류는 영문·숫자와 . _ : - 만 최대 64자까지 쓸 수 있습니다.",
-            ))
+            ));
         }
     };
     Ok(OpenBotWebhookConfig {
@@ -325,7 +326,7 @@ pub async fn post_openbot_webhook_with_id(
                 status: 0,
                 delivery_id,
                 message: format!("HTTP 클라이언트 오류: {e}"),
-            }
+            };
         }
     };
     match client
@@ -434,7 +435,10 @@ pub struct LocalOpenBotConn {
 pub fn read_local_openbot_connection() -> Option<LocalOpenBotConn> {
     let dir = openbot_automation_dir();
     let url = fs::read_to_string(dir.join("url")).ok()?.trim().to_string();
-    let token = fs::read_to_string(dir.join("token")).ok()?.trim().to_string();
+    let token = fs::read_to_string(dir.join("token"))
+        .ok()?
+        .trim()
+        .to_string();
     if url.is_empty() || token.is_empty() {
         return None;
     }
@@ -637,7 +641,10 @@ pub async fn send_local_openbot_turn(
             conn.url.trim_end_matches('/'),
             urlencoding_segment(agent_id),
         );
-        let poll_url = format!("{agent_base}/deliveries/{}", urlencoding_segment(&delivery_id));
+        let poll_url = format!(
+            "{agent_base}/deliveries/{}",
+            urlencoding_segment(&delivery_id)
+        );
         match client
             .get(&poll_url)
             .header("authorization", format!("Bearer {}", conn.token.expose()))

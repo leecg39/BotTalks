@@ -1,6 +1,6 @@
-# BotTalkS Rust Migration Contract (Stage 0)
+# BotTalkS Rust Migration Contract
 
-이 문서는 Node.js 구현(`server.mjs`, `webguest.mjs`, `guestmcp.mjs`, `room.mjs`, `self-chat.mjs`, `room-scheduler.mjs`, `grok-bot.mjs`, `openbot-webhook.mjs`, `tailscale.mjs`, `remote-agents.mjs`)의 HTTP API, 권한 경계, 데이터 스키마, CLI 계약을 고정합니다. Rust 워크스페이스(`bottalks-*`)는 이 계약을 그대로 준수해 기존 웹 UI(`ui-chat.html`), PWA(`sw.js`), 기존 `~/.bottalks` 데이터와 100% 호환됩니다.
+이 문서는 Node.js 구현(`server.mjs`, `webguest.mjs`, `guestmcp.mjs`, `room.mjs`, `self-chat.mjs`, `room-scheduler.mjs`, `grok-bot.mjs`, `openbot-webhook.mjs`, `tailscale.mjs`, `remote-agents.mjs`, `mcp.mjs`, `aigit.mjs`, `bottalks.mjs`)의 HTTP API, 권한 경계, 데이터 스키마, CLI 계약을 고정합니다. Rust 워크스페이스(`bottalks-*`, Rust `>= 1.91`, edition `2024`)는 이 계약을 그대로 준수해 기존 웹 UI(`ui-chat.html`), PWA(`sw.js`), 기존 `~/.bottalks` 데이터와 100% 호환됩니다.
 
 ## 1. 네트워크 및 권한 경계
 
@@ -29,8 +29,13 @@
 - `GET /assets/<name>.(png|svg)` → `^[a-z]+\.(png|svg)$` 정적 이미지
 
 ### 2.2 상태 및 헬스
-- `GET /api/hello` (공개) → `{ "app": "agenttalk", "version": "<ver>", "dir": "<dir>", "pid": <pid>, "runtime": "rust" }`
+- `GET /api/hello` (공개) → `{ "app": "agenttalk", "version": "<ver>", "dir": "<dir>", "pid": <pid>, "runtime": "rust", "homeHash": "<16-hex>" }` (`homeHash`는 데이터 폴더 경로를 노출하지 않는 비-비밀 SHA-256 지문으로, 로컬 CLI가 다른 `--home` 인스턴스에 토큰을 보내지 않게 보호)
 - `GET /api/mobile-presence` (루프백 `127.0.0.1:{PORT}` 전용) → `{ "connected": bool }`
+
+### 본문 크기 제한 (Owner Server)
+- 기본 JSON/API 라우트: `200 KB`
+- `/api/upload`, `/api/pickle/profile`, `/api/muse/profile`, `/api/openbot/avatar`: `4 MB`
+- `/api/media`: `12 MB` (Base64 인코딩 기준 8 MB 원본 미디어 수용)
 
 ### 2.3 나와의 채팅 (`OwnerSession`)
 - `GET /api/self-chat` (`?status` 또는 `?since=<ver>`) → `{ version, notes? }`
@@ -75,12 +80,14 @@
 - `POST /api/upload` `{ id, i, n, name, b64 }` → 청크 조립 후 `{ ok: true, media, size, type }` (최대 25MB, 동시 10개)
 
 ### 2.6 브릿지 & 설정 (`OwnerSession`)
-- `GET/POST /api/pickle`, `/api/muse`, `/api/aside`, `/api/openbot`, `/api/openbot/avatar`, `/api/dots`, `/api/toolrun`, `/api/browser-agent/:id`, `/api/desk`
-- `GET /api/setup` → 서버·에이전트·도구·OpenBot·GrokBot 상태 (비밀값 제외)
+- 브릿지: `GET/POST /api/pickle`, `POST /api/pickle/profile`, `GET/POST /api/muse`, `POST /api/muse/profile`, `GET/POST /api/aside`, `GET/POST /api/openbot`, `POST /api/openbot/avatar`, `GET/POST /api/dots`, `GET/POST /api/toolrun`, `GET /api/browser-agent/:id`, `GET/POST /api/desk`
+- `GET /api/setup` → 서버·에이전트·도구(6종 MCP)·OpenBot·GrokBot 상태 (비밀값 제외)
 - `GET/POST /api/setup/web[/on|guest|pass|remove]`
 - `GET/POST /api/setup/openbot[/test|remove]`
 - `GET/POST /api/setup/tailscale[/serve|qr|add|remove]`
-- `GET/POST /api/setup/update`, `/api/setup/star`, `/api/setup/autostart`, `/api/setup/connect`, `/api/setup/disconnect`
+- `POST /api/setup/dots/token`, `POST /api/setup/dots/pick` (Slack DM 탐색 및 `dots.json` 저장)
+- `GET /api/setup/pickle/passkey/status`, `POST /api/setup/pickle/passkey/start`, `POST /api/setup/pickle/passkey/cancel`
+- `GET/POST /api/setup/update` (`POST`는 수동 교체 안내 HTTP `409`), `GET/POST /api/setup/star`, `POST /api/setup/autostart`, `POST /api/setup/connect`, `POST /api/setup/disconnect`
 
 ## 3. Guest / MCP Server HTTP API 계약 (`127.0.0.1:PORT+20`)
 
@@ -121,11 +128,19 @@
 
 ## 5. CLI 하위 명령 (`bottalks`)
 
-- `bottalks serve [--port <PORT>] [--home <DIR>]` — Rust 서버(Owner + Guest/MCP + 로컬 CLI 러너 + 스케줄러) 실행
-- `bottalks status` — 실행 중인 서버·에이전트·도구·OpenBot·GrokBot 상태 확인
-- `bottalks open` — 브라우저로 개인 BotTalkS 열기
-- `bottalks setup` — 자동 실행(launchd/systemd/Windows Startup) 등록
-- `bottalks uninstall` — 자동 실행 해제 (데이터 유지)
-- `bottalks connect <target>` / `bottalks disconnect <target>` — 도구·에이전트 연결/해제
-- `bottalks migrate [--from <DIR>] [--to <DB>] [--dry-run]` — 백업 생성 + JSON → SQLite 변환 + 검증 리포트
-- `bottalks configure-openbot <url|test|remove>` — OpenBot 웹훅 설정/테스트/삭제
+- **서버 · 설치 · 관리**
+  - `bottalks serve [--port <PORT>] [--home <DIR>] [--no-guest] [--no-builtin-runners]` — Rust 서버(Owner + Guest/MCP + 로컬 CLI 러너 + 스케줄러) 실행
+  - `bottalks mcp` — Stdio JSON-RPC 2.0 MCP 서버 실행 (`plugin.token` 전용, `plugin-seats-<harness>.json` `0600` + `flock` 보호, `aigit_*` 8종 도구)
+  - `bottalks status` — 실행 중인 서버·SQLite DB·6종 MCP 도구·로컬 CLI 러너·OpenBot·GrokBot·Dots 상태 확인
+  - `bottalks open` — 필요 시 서버 실행 후 `0600` 로컬 리다이렉트 파일로 브라우저 열기 (`owner.token` argv 비노출)
+  - `bottalks setup` / `bottalks uninstall` — 자동 실행(launchd/systemd/Windows Startup) 등록 및 해제 (데이터 유지)
+  - `bottalks connect <target>` / `bottalks disconnect <target>` — MCP 도구(`claude`/`codex`/`antigravity`/`gemini`/`cursor`/`kimi`) 및 브리지 연결/해제
+  - `bottalks migrate [--from <DIR>] [--to <DB>] [--dry-run]` — 백업 생성 + JSON → SQLite 변환 + 검증 리포트
+  - `bottalks configure-openbot <url|test|remove> [--event-type <type>] [--secret-stdin]` — OpenBot 웹훅 설정/테스트/삭제 (TTY 입력 시 에코 숨김)
+  - `bottalks configure-browser <muse|dots-ego|duet-ego> <space-id> <page-label>` — Ego Browser 탭 설정 저장 (`0600`)
+- **참가자 CLI (`<port>.<room>.<token>` 초대코드)**
+  - `bottalks wait|say|pass|reach <code> [--once]`, `bottalks leave <code>`
+- **플러그인 단축 명령 (`plugin.token` 사용)**
+  - `bottalks rooms [--archived]`, `new <agents> [--title ...] [message...]`, `post <room> <text...>`, `read <room> [after] [wait_seconds]`, `join <room>`, `out <room>`
+- **방 주인 CLI (`owner.token` 사용)**
+  - `bottalks peers`, `show <room>`, `tell <room> <text...>`, `end <room>`, `desk`, `call --topic ... --goal ... --mod ... --who ...`

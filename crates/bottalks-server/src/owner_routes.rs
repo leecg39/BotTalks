@@ -31,7 +31,9 @@ use bottalks_core::service::{
     tool_status_all, uninstall_autostart_opts,
 };
 use bottalks_remote::tailscale;
-use bottalks_scheduler::{ScheduleActionInput, apply_schedule_action, snapshot as schedule_snapshot};
+use bottalks_scheduler::{
+    ScheduleActionInput, apply_schedule_action, snapshot as schedule_snapshot,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -42,9 +44,7 @@ use std::time::Duration;
 use crate::assets::{
     EmbeddedAssets, SW_JS, app_names, is_allowed_image_asset, is_allowed_js_asset, render_ui_html,
 };
-use crate::extractors::{
-    ApiError, ExtractOwner, ExtractOwnerOrPlugin, RoomCaller, json_no_store,
-};
+use crate::extractors::{ApiError, ExtractOwner, ExtractOwnerOrPlugin, RoomCaller, json_no_store};
 use crate::state::{
     ASIDE, AppState, AsideSessionItem, DOTS, MUSE, OPENBOT, ORCA, OpenBotItem, PICKLE, TOOL,
     ToolItem, UploadBuffer, VERSION, WEB, app_dir_string, file_content_type, is_program_machine,
@@ -143,10 +143,7 @@ pub fn build_owner_router(state: Arc<AppState>) -> Router {
         .route("/api/desk", get(get_desk).post(post_desk))
         // Setup
         .route("/api/setup", get(get_setup))
-        .route(
-            "/api/setup/star",
-            get(get_setup_star).post(post_setup_star),
-        )
+        .route("/api/setup/star", get(get_setup_star).post(post_setup_star))
         .route(
             "/api/setup/update",
             get(get_setup_update).post(post_setup_update),
@@ -524,7 +521,9 @@ async fn get_peers(
             .iter()
             .flat_map(|m| m.sessions.iter().cloned())
             .collect();
-        Ok(json_no_store(json!({ "peers": peers, "machines": machines })))
+        Ok(json_no_store(
+            json!({ "peers": peers, "machines": machines }),
+        ))
     }
 }
 
@@ -961,12 +960,18 @@ async fn post_rooms(
             }
             members.push(NewChatMember {
                 name: raw_name.chars().take(60).collect(),
-                session_id: w.get("sessionId").and_then(|v| v.as_str()).map(str::to_string),
+                session_id: w
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 machine: m_clean.to_string(),
                 bridge: None,
                 orca: None,
                 remote: None,
-                harness: w.get("harness").and_then(|v| v.as_str()).map(str::to_string),
+                harness: w
+                    .get("harness")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 mux: w.get("mux").and_then(|v| v.as_str()).map(str::to_string),
                 app_id: None,
             });
@@ -975,7 +980,9 @@ async fn post_rooms(
         }
     }
     if members.len() < 2 {
-        return Err(ApiError::bad("서로 다른 회의 참가자를 2명 이상 골라 주세요"));
+        return Err(ApiError::bad(
+            "서로 다른 회의 참가자를 2명 이상 골라 주세요",
+        ));
     }
     if explicit_mods.len() > 1 {
         return Err(ApiError::bad("진행자는 한 명만 고를 수 있습니다"));
@@ -1230,11 +1237,7 @@ async fn post_room_tell(
                     .find(|p| p.id == bid)
                     .is_some_and(|p| p.machine == MUSE)
             });
-            if let Some(src_arr) = room.messages[m_idx]
-                .src
-                .as_ref()
-                .and_then(|v| v.as_array())
-            {
+            if let Some(src_arr) = room.messages[m_idx].src.as_ref().and_then(|v| v.as_array()) {
                 let mut k = i;
                 for s in src_arr {
                     let sn = s.get("n").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -1593,9 +1596,7 @@ async fn post_room_resume(
             }
         } else {
             let now = now_ms();
-            meeting_resume(room, text, |p| {
-                p.wait_at.is_some_and(|w| now - w < 60_000)
-            })?;
+            meeting_resume(room, text, |p| p.wait_at.is_some_and(|w| now - w < 60_000))?;
         }
         room.clone()
     };
@@ -1849,7 +1850,14 @@ async fn post_room_answer(
 
         card.insert(
             "state".to_string(),
-            Value::String(if action == "text" { "pending" } else { "sending" }.to_string()),
+            Value::String(
+                if action == "text" {
+                    "pending"
+                } else {
+                    "sending"
+                }
+                .to_string(),
+            ),
         );
         card.insert("note".to_string(), Value::String(note));
 
@@ -2007,7 +2015,10 @@ async fn post_room_say(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let pid = resolve_participant_id(&state, &id, &caller.raw_token).await?;
-    let req_id = body.get("req").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let req_id = body
+        .get("req")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
     let src = keep_src(body.get("src").cloned());
 
@@ -2051,7 +2062,10 @@ async fn post_room_pass(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let pid = resolve_participant_id(&state, &id, &caller.raw_token).await?;
-    let req_id = body.get("req").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let req_id = body
+        .get("req")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let saved = {
         let mut rooms = state.rooms.write().await;
         let room = rooms
@@ -2239,10 +2253,7 @@ async fn post_room_card(
                 if !incoming_has_note
                     && (matches!(next_state, "dismissed" | "expired" | "superseded")
                         || (matches!(next_state, "answered" | "connected" | "saved")
-                            && matches!(
-                                cur_kind,
-                                "connection" | "connections" | "payment_card"
-                            )))
+                            && matches!(cur_kind, "connection" | "connections" | "payment_card")))
                 {
                     dst.remove("note");
                 }
@@ -2299,8 +2310,15 @@ fn card_has_content(c: &Value) -> bool {
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.trim().is_empty())
     };
-    let has_arr = |k: &str| c.get(k).and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty());
-    let has_truthy = |k: &str| c.get(k).is_some_and(|v| !v.is_null() && v != &Value::Bool(false) && v != &json!(""));
+    let has_arr = |k: &str| {
+        c.get(k)
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty())
+    };
+    let has_truthy = |k: &str| {
+        c.get(k)
+            .is_some_and(|v| !v.is_null() && v != &Value::Bool(false) && v != &json!(""))
+    };
     has_str("question")
         || has_str("title")
         || has_str("subject")
@@ -2518,7 +2536,10 @@ async fn post_upload(
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
 
-    let valid_id = id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+    let valid_id = id.len() == 16
+        && id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
     let (Some(i), Some(n)) = (i, n) else {
         return Err(ApiError::bad("올릴 수 없는 파일입니다(종류 또는 크기)"));
     };
@@ -2562,7 +2583,10 @@ async fn post_upload(
         u.parts[i] = Some(part);
         if u.size > 25_000_000 {
             ups.remove(id);
-            return Err(ApiError(CoreError::with_status(413, "파일은 25MB까지입니다")));
+            return Err(ApiError(CoreError::with_status(
+                413,
+                "파일은 25MB까지입니다",
+            )));
         }
         if u.parts.iter().all(|p| p.is_some()) {
             let done = ups.remove(id).unwrap();
@@ -2601,8 +2625,8 @@ async fn collect_seats(state: &AppState, machine: &str) -> Vec<Value> {
             continue;
         }
         let topic = r.title.as_deref().unwrap_or(&r.topic);
-        let solo = r.archived != Some(true)
-            && r.people.iter().filter(|x| x.state != "left").count() == 1;
+        let solo =
+            r.archived != Some(true) && r.people.iter().filter(|x| x.state != "left").count() == 1;
         for p in &r.people {
             if p.machine == machine && matches!(p.state.as_str(), "invited" | "joined") {
                 let code = format!(
@@ -2801,9 +2825,7 @@ async fn bridge_openbot(
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .chars()
-                        .filter(|c| {
-                            c.is_ascii_alphanumeric() || matches!(*c, '_' | '.' | '-')
-                        })
+                        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '_' | '.' | '-'))
                         .take(80)
                         .collect();
                     if id.is_empty() {
@@ -3019,7 +3041,12 @@ async fn lease_desk_invites(state: &AppState) -> Vec<Value> {
                 } else {
                     (p.name.clone(), "name")
                 };
-                let code = format!("{}.{}.{}", state.port, rid_s, p.token.as_deref().unwrap_or(""));
+                let code = format!(
+                    "{}.{}.{}",
+                    state.port,
+                    rid_s,
+                    p.token.as_deref().unwrap_or("")
+                );
                 let invite_txt =
                     format_invite_text(is_chat, &rid_s, &title_s, &goal_s, p, state.port);
                 out.push(json!({
@@ -3392,9 +3419,7 @@ async fn get_setup_update(
     })))
 }
 
-async fn post_setup_update(
-    _owner: ExtractOwner,
-) -> Result<Response, ApiError> {
+async fn post_setup_update(_owner: ExtractOwner) -> Result<Response, ApiError> {
     Err(ApiError(CoreError::with_status(
         409,
         "Rust 바이너리는 자동 덮어쓰기를 하지 않습니다. GitHub Releases에서 최신 버전을 받아 교체해 주세요.",
@@ -3474,10 +3499,7 @@ async fn post_setup_web_guest(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let gid = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    state
-        .web_store
-        .add_guest(gid)
-        .map_err(ApiError)?;
+    state.web_store.add_guest(gid).map_err(ApiError)?;
     let (user, pass) = state.web_store.new_pass(gid).map_err(ApiError)?;
     state.peer_cache.lock().await.at = 0;
     Ok(json_no_store(
@@ -3514,7 +3536,11 @@ async fn get_setup_openbot(
 ) -> Result<Response, ApiError> {
     let st = state.openbot_webhook.status();
     let c = state.web_store.read();
-    let has_guest = state.web_store.ready_guests().iter().any(|g| g.id == "openbot");
+    let has_guest = state
+        .web_store
+        .ready_guests()
+        .iter()
+        .any(|g| g.id == "openbot");
     let mut v = serde_json::to_value(st).unwrap_or_else(|_| json!({}));
     if let Some(obj) = v.as_object_mut() {
         obj.insert(
@@ -3555,13 +3581,16 @@ async fn post_setup_openbot_test(
 ) -> Result<Response, ApiError> {
     let existing = state.openbot_webhook.read();
     let allow_test = state.openbot_webhook.allow_test_http();
-    let cfg = if let Some(u) = body.get("url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+    let cfg = if let Some(u) = body
+        .get("url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
         let secret = body.get("secret").and_then(|v| v.as_str());
         let event_type = body.get("eventType").and_then(|v| v.as_str());
         validate_webhook_input(u, secret, event_type, existing.as_ref(), allow_test)?
     } else {
-        existing
-            .ok_or_else(|| ApiError::bad("먼저 OpenBot 웹훅 주소와 비밀키를 저장해 주세요."))?
+        existing.ok_or_else(|| ApiError::bad("먼저 OpenBot 웹훅 주소와 비밀키를 저장해 주세요."))?
     };
     let res = test_openbot_webhook(&cfg, allow_test).await;
     if !res.ok {
@@ -3723,7 +3752,9 @@ async fn post_setup_autostart(
     })
     .await
     .map_err(|_| ApiError(CoreError::internal("자동 실행 처리에 실패했습니다")))??;
-    Ok(json_no_store(json!({ "ok": true, "autostart": on, "msg": msg })))
+    Ok(json_no_store(
+        json!({ "ok": true, "autostart": on, "msg": msg }),
+    ))
 }
 
 async fn post_setup_connect(
@@ -3778,7 +3809,9 @@ async fn post_setup_connect(
             if !state.paths.home.join("pickle-session.json").exists() {
                 return Err(ApiError::bad("피클 로그인이 먼저 필요합니다."));
             }
-            Ok(json_no_store(json!({ "ok": true, "msg": "피클 세션이 확인되었습니다." })))
+            Ok(json_no_store(
+                json!({ "ok": true, "msg": "피클 세션이 확인되었습니다." }),
+            ))
         }
         "muse" | "aside" | "dots-ego" | "duet-ego" => Ok(json_no_store(json!({
             "ok": true,
@@ -3820,18 +3853,24 @@ async fn post_setup_disconnect(
             let _ = fs::remove_file(state.paths.home.join("dots.json"));
             *state.dots_pending.lock().await = None;
             state.peer_cache.lock().await.at = 0;
-            Ok(json_no_store(json!({ "ok": true, "msg": "Dots 연결을 뺐습니다." })))
+            Ok(json_no_store(
+                json!({ "ok": true, "msg": "Dots 연결을 뺐습니다." }),
+            ))
         }
         "pickle" => {
             let _ = fs::remove_file(state.paths.home.join("pickle-session.json"));
             state.peer_cache.lock().await.at = 0;
-            Ok(json_no_store(json!({ "ok": true, "msg": "피클 연결을 뺐습니다." })))
+            Ok(json_no_store(
+                json!({ "ok": true, "msg": "피클 연결을 뺐습니다." }),
+            ))
         }
         "muse" | "dots-ego" | "duet-ego" => {
             let file = format!("{name}-ego.json");
             let _ = fs::remove_file(state.paths.home.join(file));
             state.peer_cache.lock().await.at = 0;
-            Ok(json_no_store(json!({ "ok": true, "msg": format!("{name} 연결을 뺐습니다.") })))
+            Ok(json_no_store(
+                json!({ "ok": true, "msg": format!("{name} 연결을 뺐습니다.") }),
+            ))
         }
         "openbot" => Ok(json_no_store(json!({
             "ok": true,
@@ -3858,7 +3897,9 @@ async fn post_setup_dots_token(
         .map(str::trim)
         .unwrap_or("");
     if token.len() < 20 || !(token.starts_with("xoxb-") || token.starts_with("xoxp-")) {
-        return Err(ApiError::bad("유효한 Slack 토큰(xoxb- 또는 xoxp-)을 넣어 주세요."));
+        return Err(ApiError::bad(
+            "유효한 Slack 토큰(xoxb- 또는 xoxp-)을 넣어 주세요.",
+        ));
     }
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -4009,9 +4050,7 @@ async fn post_setup_dots_pick(
     })))
 }
 
-async fn post_setup_pickle_passkey_start(
-    _owner: ExtractOwner,
-) -> Result<Response, ApiError> {
+async fn post_setup_pickle_passkey_start(_owner: ExtractOwner) -> Result<Response, ApiError> {
     Ok(json_no_store(json!({
         "ok": false,
         "active": false,
@@ -4021,10 +4060,10 @@ async fn post_setup_pickle_passkey_start(
     })))
 }
 
-async fn post_setup_pickle_passkey_cancel(
-    _owner: ExtractOwner,
-) -> Result<Response, ApiError> {
-    Ok(json_no_store(json!({ "ok": true, "active": false, "state": "idle" })))
+async fn post_setup_pickle_passkey_cancel(_owner: ExtractOwner) -> Result<Response, ApiError> {
+    Ok(json_no_store(
+        json!({ "ok": true, "active": false, "state": "idle" }),
+    ))
 }
 
 async fn get_setup_pickle_passkey_status(

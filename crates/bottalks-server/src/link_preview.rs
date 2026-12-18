@@ -150,11 +150,9 @@ impl SelfChatLinks {
         let leader_tx = match role {
             Role::Follower(mut rx) => {
                 let res_opt = {
-                    let waited = tokio::time::timeout(
-                        Duration::from_secs(7),
-                        rx.wait_for(|v| v.is_some()),
-                    )
-                    .await;
+                    let waited =
+                        tokio::time::timeout(Duration::from_secs(7), rx.wait_for(|v| v.is_some()))
+                            .await;
                     match waited {
                         Ok(Ok(guard)) => guard.as_ref().cloned(),
                         _ => None,
@@ -207,15 +205,21 @@ impl SelfChatLinks {
         };
 
         let _permit = self.permits.try_acquire().ok()?;
-        let fetched =
-            fetch_public_bytes(&url, &["text/html", "application/xhtml+xml"], HTML_LIMIT, true)
-                .await;
+        let fetched = fetch_public_bytes(
+            &url,
+            &["text/html", "application/xhtml+xml"],
+            HTML_LIMIT,
+            true,
+        )
+        .await;
         let result = match fetched {
             Some((final_url, _ct, bytes)) => {
                 let html = String::from_utf8_lossy(&bytes);
                 let fields = parse_open_graph(&html);
-                let title =
-                    clean_entity_text(fields.get("og:title").map(|s| s.as_str()).unwrap_or(""), 180);
+                let title = clean_entity_text(
+                    fields.get("og:title").map(|s| s.as_str()).unwrap_or(""),
+                    180,
+                );
                 let description = clean_entity_text(
                     fields
                         .get("og:description")
@@ -233,18 +237,15 @@ impl SelfChatLinks {
                     None
                 } else {
                     let image_key = if let Some(iu) = image_url {
-                        let k = hex::encode(Sha256::digest(iu.as_str().as_bytes()))[..32]
-                            .to_string();
+                        let k =
+                            hex::encode(Sha256::digest(iu.as_str().as_bytes()))[..32].to_string();
                         self.image_urls.lock().await.insert(k.clone(), iu);
                         Some(k)
                     } else {
                         None
                     };
                     let site_raw = clean_entity_text(
-                        fields
-                            .get("og:site_name")
-                            .map(|s| s.as_str())
-                            .unwrap_or(""),
+                        fields.get("og:site_name").map(|s| s.as_str()).unwrap_or(""),
                         100,
                     );
                     let site = if site_raw.is_empty() {
@@ -283,7 +284,10 @@ impl SelfChatLinks {
             false,
         )
         .await?;
-        Some(CachedImage { content_type, bytes })
+        Some(CachedImage {
+            content_type,
+            bytes,
+        })
     }
 }
 
@@ -413,9 +417,8 @@ fn contains_head_end(bytes: &[u8]) -> bool {
 
 fn clean_entity_text(value: &str, limit: usize) -> String {
     static ENT_RE: OnceLock<Regex> = OnceLock::new();
-    let re = ENT_RE.get_or_init(|| {
-        Regex::new(r"(?i)&(#x[0-9a-f]+|#\d+|amp|quot|apos|lt|gt|nbsp);").unwrap()
-    });
+    let re = ENT_RE
+        .get_or_init(|| Regex::new(r"(?i)&(#x[0-9a-f]+|#\d+|amp|quot|apos|lt|gt|nbsp);").unwrap());
     let replaced = re.replace_all(value, |caps: &regex::Captures| {
         let name = &caps[1];
         if let Some(hex_part) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
@@ -459,9 +462,8 @@ pub fn parse_open_graph(html: &str) -> HashMap<String, String> {
     static ATTR_RE: OnceLock<Regex> = OnceLock::new();
 
     let comment_re = COMMENT_RE.get_or_init(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
-    let meta_re = META_RE.get_or_init(|| {
-        Regex::new(r#"(?i)<meta[\s/](?:[^"'<>]|"[^"]*"|'[^']*')*>"#).unwrap()
-    });
+    let meta_re = META_RE
+        .get_or_init(|| Regex::new(r#"(?i)<meta[\s/](?:[^"'<>]|"[^"]*"|'[^']*')*>"#).unwrap());
     let attr_re = ATTR_RE.get_or_init(|| {
         Regex::new(r#"([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))"#).unwrap()
     });

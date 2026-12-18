@@ -1,6 +1,6 @@
 use bottalks_core::error::{CoreError, CoreResult};
-use bottalks_core::models::{now_ms, Person, Room, RoomSchedule};
-use bottalks_core::room_logic::{chat_tell, MAX_MSG_LEN};
+use bottalks_core::models::{Person, Room, RoomSchedule, now_ms};
+use bottalks_core::room_logic::{MAX_MSG_LEN, chat_tell};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -155,7 +155,8 @@ pub fn apply_schedule_action(
 
     match input.action.as_str() {
         "remove" => {
-            let idx = existing_idx.ok_or_else(|| CoreError::not_found("예약을 찾을 수 없습니다."))?;
+            let idx =
+                existing_idx.ok_or_else(|| CoreError::not_found("예약을 찾을 수 없습니다."))?;
             schedules.remove(idx);
         }
         "toggle" => {
@@ -165,8 +166,7 @@ pub fn apply_schedule_action(
                 .ok_or_else(|| CoreError::bad("예약 상태를 확인해 주세요."))?;
             let prev = schedules[idx].clone();
             if enabled
-                && (!runnable(room)
-                    || !usable(room.people.iter().find(|p| p.id == prev.target_id)))
+                && (!runnable(room) || !usable(room.people.iter().find(|p| p.id == prev.target_id)))
             {
                 return Err(CoreError::bad(
                     "톡방과 담당 봇이 연결된 상태에서 예약을 다시 켜 주세요.",
@@ -289,12 +289,7 @@ pub fn dispatch_room_schedules(room: &mut Room, now: i64) -> bool {
         if !ready(target_opt) || busy(room, &sched.target_id) {
             continue;
         }
-        let target_name: String = target_opt
-            .unwrap()
-            .name
-            .chars()
-            .take(120)
-            .collect();
+        let target_name: String = target_opt.unwrap().name.chars().take(120).collect();
         let Ok(scheduled_at) = latest_slot(&sched.time, now) else {
             continue;
         };
@@ -322,7 +317,7 @@ pub fn dispatch_now(room: &mut Room) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bottalks_core::room_logic::{new_chat, NewChatMember};
+    use bottalks_core::room_logic::{NewChatMember, new_chat};
 
     #[test]
     fn kst_missed_runs_execute_only_latest_slot() {

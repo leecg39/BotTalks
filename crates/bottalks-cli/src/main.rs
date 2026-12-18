@@ -561,7 +561,9 @@ fn cmd_connect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
     match t.as_str() {
         "openbot" => {
             if read_local_openbot_connection().is_some() {
-                println!("OpenBot 로컬 연결이 활성화되어 있습니다. 원격 웹훅은 `bottalks configure-openbot <URL>`로 설정할 수 있습니다.");
+                println!(
+                    "OpenBot 로컬 연결이 활성화되어 있습니다. 원격 웹훅은 `bottalks configure-openbot <URL>`로 설정할 수 있습니다."
+                );
                 Ok(())
             } else {
                 bail!(
@@ -584,13 +586,18 @@ fn cmd_connect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
                 println!("피클 세션이 확인되었습니다.");
                 Ok(())
             } else {
-                bail!("피클 로그인이 먼저 필요합니다. 웹 UI 설정 › 에이전트 › 피클에서 로그인해 주세요.");
+                bail!(
+                    "피클 로그인이 먼저 필요합니다. 웹 UI 설정 › 에이전트 › 피클에서 로그인해 주세요."
+                );
             }
         }
         "muse" | "dots-ego" | "duet-ego" => {
             let file = paths.home.join(format!("{t}-ego.json"));
             if file.exists() {
-                println!("{t} Ego Browser 탭 설정이 확인되었습니다 ({}).", file.display());
+                println!(
+                    "{t} Ego Browser 탭 설정이 확인되었습니다 ({}).",
+                    file.display()
+                );
                 Ok(())
             } else {
                 bail!(
@@ -620,7 +627,9 @@ fn cmd_disconnect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
     }
     match t.as_str() {
         "openbot" => {
-            println!("원격 OpenBot 웹훅을 지우려면 `bottalks configure-openbot remove`를 실행하고, 로컬 연결은 OpenBot 앱의 Local scripts에서 꺼 주세요.");
+            println!(
+                "원격 OpenBot 웹훅을 지우려면 `bottalks configure-openbot remove`를 실행하고, 로컬 연결은 OpenBot 앱의 Local scripts에서 꺼 주세요."
+            );
             Ok(())
         }
         // Preserve credential/session files on CLI bridge disconnect (matches setup.mjs behavior).
@@ -664,7 +673,9 @@ fn cmd_configure_browser(paths: &AppPaths, svc: &str, space_id: u64, page: &str)
         }))?
     );
     write_file_atomic_600(&dest, body.as_bytes())?;
-    println!("{svc_clean}: Ego Browser 탭 설정을 저장했습니다 (space={space_id}, page={page_clean}).");
+    println!(
+        "{svc_clean}: Ego Browser 탭 설정을 저장했습니다 (space={space_id}, page={page_clean})."
+    );
     Ok(())
 }
 
@@ -725,10 +736,7 @@ async fn cmd_configure_openbot(
         if !res.ok {
             bail!("{}", res.message);
         }
-        println!(
-            "{} (HTTP {}, {})",
-            res.message, res.status, res.delivery_id
-        );
+        println!("{} (HTTP {}, {})", res.message, res.status, res.delivery_id);
         return Ok(());
     }
 

@@ -68,16 +68,39 @@ final class BotTalksMenuBar: NSObject, NSApplicationDelegate {
 
     @objc private func openChat() {
         guard opener?.isRunning != true else { return }
-        guard let node = Bundle.main.object(forInfoDictionaryKey: "BotTalksNode") as? String,
-              let entry = Bundle.main.object(forInfoDictionaryKey: "BotTalksEntry") as? String else {
+        let process = Process()
+        let port = (Bundle.main.object(forInfoDictionaryKey: "BotTalksPort") as? Int)
+            .flatMap { (1...65535).contains($0) ? $0 : nil }
+
+        var isDir: ObjCBool = false
+        if let rustBin = Bundle.main.object(forInfoDictionaryKey: "BotTalksBin") as? String,
+           !rustBin.isEmpty,
+           FileManager.default.fileExists(atPath: rustBin, isDirectory: &isDir),
+           !isDir.boolValue,
+           FileManager.default.isExecutableFile(atPath: rustBin) {
+            process.executableURL = URL(fileURLWithPath: rustBin)
+            var args = ["open"]
+            if let port = port {
+                args = ["--port", String(port), "open"]
+            }
+            process.arguments = args
+            process.currentDirectoryURL = URL(fileURLWithPath: rustBin).deletingLastPathComponent()
+        } else if let node = Bundle.main.object(forInfoDictionaryKey: "BotTalksNode") as? String,
+                  let entry = Bundle.main.object(forInfoDictionaryKey: "BotTalksEntry") as? String,
+                  !node.isEmpty, !entry.isEmpty {
+            process.executableURL = URL(fileURLWithPath: node)
+            process.arguments = [entry, "open"]
+            process.currentDirectoryURL = URL(fileURLWithPath: entry).deletingLastPathComponent()
+            if let port = port {
+                var env = ProcessInfo.processInfo.environment
+                env["AGENTTALK_PORT"] = String(port)
+                process.environment = env
+            }
+        } else {
             NSLog("봇톡스 실행 경로를 읽을 수 없습니다.")
             return
         }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: node)
-        process.arguments = [entry, "open"]
-        process.currentDirectoryURL = URL(fileURLWithPath: entry).deletingLastPathComponent()
         do {
             try process.run()
             opener = process

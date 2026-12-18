@@ -1,6 +1,6 @@
 use crate::auth::{set_dir_mode_700, write_file_atomic_600};
 use crate::error::{CoreError, CoreResult};
-use crate::models::{parse_room_json, ProfileEntry, SelfChatState};
+use crate::models::{ProfileEntry, SelfChatState, parse_room_json};
 use crate::store::Store;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -71,7 +71,10 @@ pub fn migrate_home(
                 .and_then(|s| parse_room_json(&s).ok())
             {
                 Some(r) => rooms.push(r),
-                None => warnings.push(format!("방 파일 파싱 건너뜀: {}", p.file_name().unwrap_or_default().to_string_lossy())),
+                None => warnings.push(format!(
+                    "방 파일 파싱 건너뜀: {}",
+                    p.file_name().unwrap_or_default().to_string_lossy()
+                )),
             }
         }
     }
@@ -193,9 +196,10 @@ pub fn migrate_home(
         ("self-chat-push.json", "self_chat_push"),
     ] {
         if let Ok(raw) = fs::read_to_string(source_dir.join(file))
-            && let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                store.save_kv(key, &val)?;
-            }
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        {
+            store.save_kv(key, &val)?;
+        }
     }
 
     // Step 3: Read back from SQLite and cross-check every metric
@@ -240,7 +244,8 @@ pub fn migrate_home(
 }
 
 fn copy_data_backup(src: &Path, dst: &Path) -> CoreResult<()> {
-    fs::create_dir_all(dst).map_err(|e| CoreError::internal(format!("백업 폴더 생성 실패: {e}")))?;
+    fs::create_dir_all(dst)
+        .map_err(|e| CoreError::internal(format!("백업 폴더 생성 실패: {e}")))?;
     set_dir_mode_700(dst);
     for entry in fs::read_dir(src)
         .map_err(|e| CoreError::internal(format!("백업 원본 읽기 실패: {e}")))?
@@ -270,7 +275,8 @@ fn copy_data_backup(src: &Path, dst: &Path) -> CoreResult<()> {
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> CoreResult<()> {
-    fs::create_dir_all(dst).map_err(|e| CoreError::internal(format!("하위 백업 폴더 생성 실패: {e}")))?;
+    fs::create_dir_all(dst)
+        .map_err(|e| CoreError::internal(format!("하위 백업 폴더 생성 실패: {e}")))?;
     set_dir_mode_700(dst);
     for entry in fs::read_dir(src)
         .map_err(|e| CoreError::internal(format!("하위 폴더 읽기 실패: {e}")))?
@@ -296,7 +302,7 @@ fn copy_file_600(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::room_logic::{chat_tell, new_chat, NewChatMember};
+    use crate::room_logic::{NewChatMember, chat_tell, new_chat};
 
     #[test]
     fn migrate_creates_backup_converts_sqlite_and_masks_secrets() {
@@ -305,7 +311,11 @@ mod tests {
         fs::create_dir_all(dir.join("media")).unwrap();
         fs::write(dir.join("owner.token"), "a".repeat(48)).unwrap();
         fs::write(dir.join("plugin.token"), "b".repeat(48)).unwrap();
-        fs::write(dir.join("config.json"), r#"{"owner":"지수님","machines":[]}"#).unwrap();
+        fs::write(
+            dir.join("config.json"),
+            r#"{"owner":"지수님","machines":[]}"#,
+        )
+        .unwrap();
 
         let mut room = new_chat(vec![NewChatMember {
             name: "안나".into(),
@@ -348,7 +358,11 @@ mod tests {
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains(&"a".repeat(48)));
         assert!(!json.contains(&"b".repeat(48)));
-        assert!(PathBuf::from(report.backup_dir.unwrap()).join("owner.token").is_file());
+        assert!(
+            PathBuf::from(report.backup_dir.unwrap())
+                .join("owner.token")
+                .is_file()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

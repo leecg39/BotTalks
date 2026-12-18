@@ -103,8 +103,8 @@ pub fn vapid_authorization(state: &PushStateFile, subject: &str) -> Result<Strin
 
     let header = URL_SAFE_NO_PAD.encode(json!({ "typ": "JWT", "alg": "ES256" }).to_string());
     let exp = chrono::Utc::now().timestamp() + 3600;
-    let payload = URL_SAFE_NO_PAD
-        .encode(json!({ "aud": FCM_AUD, "exp": exp, "sub": subject }).to_string());
+    let payload =
+        URL_SAFE_NO_PAD.encode(json!({ "aud": FCM_AUD, "exp": exp, "sub": subject }).to_string());
     let claims = format!("{header}.{payload}");
     let sig: Signature = signing_key.sign(claims.as_bytes());
     let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes().as_slice());
@@ -192,9 +192,7 @@ impl SelfChatPush {
                 return Err(CoreError::bad("알림 설정을 다시 열어 주세요"));
             }
             if current.endpoints.len() >= MAX_DEVICES {
-                return Err(CoreError::bad(
-                    "동기화 알림은 기기 16대까지 켤 수 있습니다",
-                ));
+                return Err(CoreError::bad("동기화 알림은 기기 16대까지 켤 수 있습니다"));
             }
             current.endpoints.push(endpoint.to_string());
             self.save_state(current).await?;
@@ -385,7 +383,11 @@ mod tests {
         assert!(auth.contains(", k="));
 
         // Reject invalid endpoint
-        assert!(push.subscribe("https://evil.example.com/wp/123").await.is_err());
+        assert!(
+            push.subscribe("https://evil.example.com/wp/123")
+                .await
+                .is_err()
+        );
         // Accept valid FCM endpoint
         let ep = "https://fcm.googleapis.com/fcm/send/abcdefghijklmnop";
         push.subscribe(ep).await.unwrap();

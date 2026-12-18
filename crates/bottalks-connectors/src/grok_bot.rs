@@ -170,8 +170,15 @@ pub fn read_grok_bot_info(data_dir: &Path) -> GrokBotInfo {
     }
 
     let st = read_json(&data_dir.join("desktop-status.json")).unwrap_or(Value::Null);
-    let running = st.get("pid").and_then(|v| v.as_i64()).map(pid_alive).unwrap_or(false);
-    let signed_in = st.get("signedIn").and_then(|v| v.as_bool()).unwrap_or(false);
+    let running = st
+        .get("pid")
+        .and_then(|v| v.as_i64())
+        .map(pid_alive)
+        .unwrap_or(false);
+    let signed_in = st
+        .get("signedIn")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let app_version = st
         .get("appVersion")
         .and_then(|v| v.as_str())
@@ -203,14 +210,14 @@ pub fn read_grok_bot_info(data_dir: &Path) -> GrokBotInfo {
                 rosters.push((account.to_string(), fp, mtime));
             } else if let Some(account) = key.strip_suffix(".selection.last-agent")
                 && let Some(j) = read_json(&fp)
-                    && let Some(aid) = j
-                        .pointer("/value/agentId")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        selections.insert(account.to_string(), aid.to_string());
-                    }
+                && let Some(aid) = j
+                    .pointer("/value/agentId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                selections.insert(account.to_string(), aid.to_string());
+            }
         }
     }
 
@@ -220,58 +227,59 @@ pub fn read_grok_bot_info(data_dir: &Path) -> GrokBotInfo {
 
     if let Some((account, fp, _)) = rosters.first() {
         if let Some(j) = read_json(fp)
-            && let Some(rows) = j.pointer("/value/rows").and_then(|v| v.as_array()) {
-                for r in rows {
-                    if r.get("isHiddenFromSidebar").and_then(|v| v.as_bool()) == Some(true)
-                        || r.get("isRemovedFromSidebar").and_then(|v| v.as_bool()) == Some(true)
-                    {
-                        continue;
-                    }
-                    let id = r
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .unwrap_or("");
-                    let name: String = r
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(60)
-                        .collect();
-                    if id.is_empty() || name.is_empty() {
-                        continue;
-                    }
-                    let description: String = r
-                        .get("description")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(140)
-                        .collect();
-                    let av_key = r
-                        .pointer("/avatarPhoto/key")
-                        .and_then(|v| v.as_str())
-                        .filter(|k| safe_key_re().is_match(k));
-                    let av = av_key.and_then(|k| find_grok_bot_avatar(k, data_dir));
-                    agents.push(GrokBotAgent {
-                        id: id.to_string(),
-                        name,
-                        description,
-                        avatar_key: av.as_ref().and_then(|_| av_key.map(str::to_string)),
-                        avatar_sig: av.map(|a| a.sig),
-                    });
-                    if agents.len() >= 50 {
-                        break;
-                    }
+            && let Some(rows) = j.pointer("/value/rows").and_then(|v| v.as_array())
+        {
+            for r in rows {
+                if r.get("isHiddenFromSidebar").and_then(|v| v.as_bool()) == Some(true)
+                    || r.get("isRemovedFromSidebar").and_then(|v| v.as_bool()) == Some(true)
+                {
+                    continue;
+                }
+                let id = r
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let name: String = r
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(60)
+                    .collect();
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                let description: String = r
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(140)
+                    .collect();
+                let av_key = r
+                    .pointer("/avatarPhoto/key")
+                    .and_then(|v| v.as_str())
+                    .filter(|k| safe_key_re().is_match(k));
+                let av = av_key.and_then(|k| find_grok_bot_avatar(k, data_dir));
+                agents.push(GrokBotAgent {
+                    id: id.to_string(),
+                    name,
+                    description,
+                    avatar_key: av.as_ref().and_then(|_| av_key.map(str::to_string)),
+                    avatar_sig: av.map(|a| a.sig),
+                });
+                if agents.len() >= 50 {
+                    break;
                 }
             }
+        }
         let sel_id = selections.get(account).map(String::as_str);
         primary = sel_id
             .and_then(|sid| agents.iter().find(|a| a.id == sid))
@@ -347,7 +355,10 @@ mod tests {
         fs::create_dir_all(&avatars).unwrap();
         fs::write(
             dir.join("desktop-status.json"),
-            format!(r#"{{"pid":{},"appVersion":"1.11.1","signedIn":true}}"#, std::process::id()),
+            format!(
+                r#"{{"pid":{},"appVersion":"1.11.1","signedIn":true}}"#,
+                std::process::id()
+            ),
         )
         .unwrap();
         fs::write(avatars.join("av1"), b"\x89PNG\r\n\x1a\n1234567890").unwrap();
