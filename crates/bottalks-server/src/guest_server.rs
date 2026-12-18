@@ -2,7 +2,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, LOCATION,
+    ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, LOCATION,
     ORIGIN, REFERRER_POLICY, SET_COOKIE, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -10,16 +10,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use bottalks_connectors::net_guard::ok_redirect_url;
+use bottalks_connectors::guestmcp::{GuestMcpStore, fetch_avatar_image};
+use bottalks_connectors::net_guard::{ok_redirect_url, validate_webhook_url};
 use bottalks_connectors::webguest::guest_of;
 use bottalks_core::auth::GuestSession;
-use bottalks_core::models::{Person, Room, now_ms};
+use bottalks_core::models::{Message, Person, Room, now_ms};
 use bottalks_core::room_logic::{WakeMode, chat_post, normalize_name, rid, short_name};
 use chrono::{FixedOffset, TimeZone};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use url::Url;
 
 use crate::state::AppState;
@@ -29,12 +30,14 @@ use crate::state::AppState;
 pub struct GuestState {
     pub app: Arc<AppState>,
     pub checking: Arc<AtomicUsize>,
+    pub prof_times: Arc<StdMutex<HashMap<String, Vec<i64>>>>,
 }
 
 pub fn build_guest_router(app: Arc<AppState>) -> Router {
     let gstate = GuestState {
         app,
         checking: Arc::new(AtomicUsize::new(0)),
+        prof_times: Arc::new(StdMutex::new(HashMap::new())),
     };
     Router::new()
         // OAuth 2.1 Discovery (RFC 9728 / RFC 8414 / OIDC)
@@ -70,6 +73,7 @@ pub fn build_guest_router(app: Arc<AppState>) -> Router {
             "/mcp/.well-known/openid-configuration",
             get(well_known_auth_server),
         )
+        .route("/.well-known/{*rest}", get(well_known_not_found))
         // OAuth 2.1 Endpoints
         .route("/oauth/register", post(oauth_register))
         .route(
@@ -189,18 +193,62 @@ fn disabled_resp() -> Response {
 
 fn public_base_url(app: &AppState, headers: &HeaderMap) -> String {
     if let Some(url) = app.web_store.read().url {
-        return url.trim_end_matches('/').to_string();
+        let trimmed = url.trim();
+        if !trimmed.is_empty()
+            && let Ok(parsed) = Url::parse(trimmed)
+            && matches!(parsed.scheme(), "http" | "https")
+        {
+            let origin = parsed.origin().ascii_serialization();
+            if origin != "null" {
+                return origin;
+            }
+        }
     }
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get("host"))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("127.0.0.1");
     let scheme = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| *s == "http" || *s == "https")
         .unwrap_or("http");
-    format!("{scheme}://{host}")
+    for hdr in ["host", "x-forwarded-host"] {
+        if let Some(raw_host) = headers.get(hdr).and_then(|v| v.to_str().ok()) {
+            let h = raw_host.trim();
+            if !h.is_empty()
+                && !h.contains(['"', '\'', ' ', '/', '\\', '\r', '\n'])
+                && let Ok(parsed) = Url::parse(&format!("{scheme}://{h}"))
+            {
+                let origin = parsed.origin().ascii_serialization();
+                if origin != "null" {
+                    return origin;
+                }
+            }
+        }
+    }
+    "http://127.0.0.1".to_string()
+}
+
+fn format_guest_msg_text(m: &Message) -> String {
+    if m.kind == "card" {
+        let lbl = m
+            .card
+            .as_ref()
+            .and_then(|c| {
+                c.get("question")
+                    .or_else(|| c.get("service"))
+                    .or_else(|| c.get("kind"))
+                    .and_then(|v| v.as_str())
+            })
+            .unwrap_or("");
+        format!("(카드: {lbl})")
+    } else {
+        m.text.clone()
+    }
+}
+
+fn format_ms_rfc3339(ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .unwrap_or_else(chrono::Utc::now)
+        .to_rfc3339()
 }
 
 fn extract_cookie(headers: &HeaderMap) -> Option<String> {
@@ -264,28 +312,41 @@ fn check_same_origin(app: &AppState, headers: &HeaderMap) -> bool {
     let Ok(ou) = Url::parse(origin) else {
         return false;
     };
-    let ohost = match (ou.host_str(), ou.port()) {
-        (Some(h), Some(p)) => format!("{h}:{p}"),
-        (Some(h), None) => h.to_string(),
-        _ => return false,
-    };
+    if !matches!(ou.scheme(), "http" | "https") {
+        return false;
+    }
+    let got_origin = ou.origin().ascii_serialization();
+    if got_origin == "null" {
+        return false;
+    }
     let mut allowed = Vec::new();
-    if let Some(h) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        allowed.push(h.to_string());
-    }
-    if let Some(h) = headers.get("x-forwarded-host").and_then(|v| v.to_str().ok()) {
-        allowed.push(h.to_string());
-    }
     if let Some(u) = app.web_store.read().url
-        && let Ok(pu) = Url::parse(&u)
-        && let Some(h) = pu.host_str()
+        && let Ok(pu) = Url::parse(u.trim())
+        && matches!(pu.scheme(), "http" | "https")
     {
-        allowed.push(match pu.port() {
-            Some(p) => format!("{h}:{p}"),
-            None => h.to_string(),
-        });
+        let o = pu.origin().ascii_serialization();
+        if o != "null" {
+            allowed.push(o);
+        }
     }
-    allowed.iter().any(|a| a == &ohost)
+    if let Some(h) = headers.get("host").and_then(|v| v.to_str().ok()) {
+        let h = h.trim();
+        if !h.is_empty() && !h.contains(['"', '\'', ' ', '/', '\\']) {
+            if let Ok(u) = Url::parse(&format!("https://{h}")) {
+                allowed.push(u.origin().ascii_serialization());
+            }
+            if let Ok(u) = Url::parse(&format!("http://{h}")) {
+                let is_loopback = matches!(
+                    u.host_str().map(|s| s.trim_matches(['[', ']'])),
+                    Some("127.0.0.1" | "localhost" | "::1")
+                );
+                if is_loopback {
+                    allowed.push(u.origin().ascii_serialization());
+                }
+            }
+        }
+    }
+    allowed.iter().any(|a| a == &got_origin)
 }
 
 fn is_guest_slot(p: &Person, gid: &str) -> bool {
@@ -344,6 +405,16 @@ async fn well_known_protected_resource(
     )
 }
 
+async fn well_known_not_found(State(gs): State<GuestState>) -> Response {
+    if web_enabled(&gs.app).is_none() {
+        return json_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "web_disabled" }),
+        );
+    }
+    json_resp(StatusCode::NOT_FOUND, json!({ "error": "not_found" }))
+}
+
 async fn well_known_auth_server(State(gs): State<GuestState>, headers: HeaderMap) -> Response {
     if web_enabled(&gs.app).is_none() {
         return json_resp(
@@ -362,7 +433,7 @@ async fn well_known_auth_server(State(gs): State<GuestState>, headers: HeaderMap
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
-            "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+            "token_endpoint_auth_methods_supported": ["none"],
             "scopes_supported": ["aigit"],
         }),
     )
@@ -399,6 +470,7 @@ async fn oauth_register(State(gs): State<GuestState>, body: Bytes) -> Response {
             StatusCode::CREATED,
             json!({
                 "client_id": cid,
+                "client_id_issued_at": now_ms() / 1000,
                 "client_name": client.name,
                 "redirect_uris": client.uris,
                 "grant_types": ["authorization_code", "refresh_token"],
@@ -406,22 +478,28 @@ async fn oauth_register(State(gs): State<GuestState>, body: Bytes) -> Response {
                 "token_endpoint_auth_method": "none",
             }),
         ),
-        Err(e) => json_resp(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": e.code.unwrap_or_else(|| "invalid_redirect_uri".to_string()), "error_description": e.message }),
-        ),
+        Err(e) => {
+            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST);
+            json_resp(
+                status,
+                json!({ "error": e.code.unwrap_or_else(|| "invalid_redirect_uri".to_string()), "error_description": e.message }),
+            )
+        }
     }
 }
 
 fn form_action_for_redirect(redirect: &str) -> String {
     if let Ok(u) = Url::parse(redirect) {
-        if matches!(u.scheme(), "http" | "https") {
-            let origin = u.origin().ascii_serialization();
-            return format!("'self' {origin}");
+        if u.scheme() == "https" {
+            return "'self' https:".to_string();
         }
-        return format!("'self' {}:", u.scheme());
+        if u.scheme() == "http" {
+            let origin = u.origin().ascii_serialization();
+            return format!("'self' https: {origin}");
+        }
+        return format!("'self' https: {}:", u.scheme());
     }
-    "'self'".to_string()
+    "'self' https:".to_string()
 }
 
 fn authorize_form_html(params: &HashMap<String, String>, client_name: &str, err: Option<&str>) -> String {
@@ -434,6 +512,8 @@ fn authorize_form_html(params: &HashMap<String, String>, client_name: &str, err:
         "state",
         "code_challenge",
         "code_challenge_method",
+        "response_type",
+        "resource",
         "scope",
     ]
     .iter()
@@ -525,7 +605,11 @@ async fn oauth_authorize_post(
     let method = params
         .get("code_challenge_method")
         .map(|s| s.as_str())
-        .unwrap_or("S256");
+        .unwrap_or("");
+    let resp_type = params
+        .get("response_type")
+        .map(|s| s.as_str())
+        .unwrap_or("");
     let state_param = params.get("state").map(|s| s.as_str()).unwrap_or("");
     let user = params.get("user").map(|s| s.as_str()).unwrap_or("");
     let pass = params.get("pass").map(|s| s.as_str()).unwrap_or("");
@@ -533,7 +617,7 @@ async fn oauth_authorize_post(
     let client = match gs.app.guest_mcp.validate_authorize_request(
         client_id,
         redirect,
-        "code",
+        resp_type,
         method,
         challenge,
     ) {
@@ -721,7 +805,13 @@ async fn oauth_token(
 
 fn authenticate_mcp_bearer(app: &AppState, headers: &HeaderMap) -> Option<GuestSession> {
     let auth = headers.get(AUTHORIZATION)?.to_str().ok()?;
-    let bearer = auth.strip_prefix("Bearer ")?.trim();
+    if auth.len() <= 7 || !auth[..7].eq_ignore_ascii_case("bearer ") {
+        return None;
+    }
+    let bearer = auth[7..].trim();
+    if bearer.is_empty() || bearer.contains(char::is_whitespace) {
+        return None;
+    }
     let (gid, name) = app.guest_mcp.verify_bearer(bearer, |id| {
         app.web_store
             .ready_guests()
@@ -749,7 +839,10 @@ async fn mcp_get(State(gs): State<GuestState>, headers: HeaderMap) -> Response {
         }
         return resp;
     }
-    StatusCode::METHOD_NOT_ALLOWED.into_response()
+    let mut resp = StatusCode::METHOD_NOT_ALLOWED.into_response();
+    resp.headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("POST"));
+    resp
 }
 
 async fn mcp_post(
@@ -786,6 +879,12 @@ async fn mcp_post(
             json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "batch not supported" } }),
         );
     }
+    if !req.is_object() {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "Invalid Request" } }),
+        );
+    }
     if req.get("id").is_none() {
         return StatusCode::ACCEPTED.into_response();
     }
@@ -795,24 +894,59 @@ async fn mcp_post(
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
     let result = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": "2025-03-26",
-            "capabilities": { "tools": { "listChanged": false }, "events": {} },
-            "serverInfo": { "name": "bottalks", "version": crate::state::VERSION },
-        })),
+        "initialize" => {
+            let requested = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let proto = match requested {
+                "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05" => requested,
+                _ => "2025-06-18",
+            };
+            let instructions = gs.app.guest_rule_and_ask(guest.guest_id()).await;
+            Ok(json!({
+                "protocolVersion": proto,
+                "capabilities": { "tools": { "listChanged": false }, "events": {} },
+                "serverInfo": { "name": "bottalks", "version": crate::state::VERSION },
+                "instructions": instructions,
+            }))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(mcp_tools_list()),
-        "tools/call" => handle_mcp_tool_call(&gs.app, &guest, &params).await,
+        "tools/call" => handle_mcp_tool_call(&gs, &guest, &params).await,
         "events/list" => Ok(json!({
-            "events": [{ "name": "room.message", "description": "초대된 대화방에 새 글이 올라올 때" }],
+            "events": [{
+                "name": "room.message",
+                "description": "봇톡스 대화방에 새 글이 올라오면 알림(내 글 제외). only: owner_or_mention(기본, 나를 @부른 글이나 아무도 @로 부르지 않은 방 주인 글), mention, all",
+                "delivery": ["webhook"],
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "room": { "type": "string", "description": "이 방만(비우면 초대된 모든 방)" },
+                        "only": { "type": "string", "enum": ["owner_or_mention", "mention", "all"] }
+                    },
+                    "additionalProperties": false
+                },
+                "payloadSchema": {
+                    "type": "object",
+                    "properties": {
+                        "room": { "type": "string" },
+                        "room_name": { "type": "string" },
+                        "count": { "type": "integer" },
+                        "from": { "type": "string" },
+                        "owner": { "type": "boolean" },
+                        "text": { "type": "string" },
+                        "at": { "type": "string" },
+                        "recent": { "type": "string" },
+                        "hint": { "type": "string" }
+                    },
+                    "required": ["room", "count"]
+                }
+            }],
         })),
         "events/subscribe" => handle_mcp_subscribe(&gs.app, &guest, &params).await,
-        "events/unsubscribe" => {
-            let sub_id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let removed = gs.app.guest_mcp.unsubscribe(guest.guest_id(), sub_id);
-            Ok(json!({ "ok": removed }))
-        }
-        _ => Err((-32601, format!("Method not found: {method}"))),
+        "events/unsubscribe" => handle_mcp_unsubscribe(&gs.app, &guest, &params),
+        _ => Err((-32601, format!("Method not found: {method}"), None)),
     };
 
     match result {
@@ -820,18 +954,105 @@ async fn mcp_post(
             StatusCode::OK,
             json!({ "jsonrpc": "2.0", "id": id, "result": val }),
         ),
-        Err((code, msg)) => json_resp(
-            StatusCode::OK,
-            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
-        ),
+        Err((code, msg, data)) => {
+            let mut err_obj = json!({ "code": code, "message": msg });
+            if let Some(d) = data {
+                err_obj["data"] = d;
+            }
+            json_resp(
+                StatusCode::OK,
+                json!({ "jsonrpc": "2.0", "id": id, "error": err_obj }),
+            )
+        }
     }
+}
+
+type RpcErr = (i32, String, Option<Value>);
+
+fn parse_clean_event_args(params: &Value) -> Result<BTreeMap<String, Value>, RpcErr> {
+    let mut clean_args: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(args) = params.get("arguments") {
+        if args.is_null() {
+            return Ok(clean_args);
+        }
+        let Some(obj) = args.as_object() else {
+            return Err((-32602, "arguments가 맞지 않습니다".to_string(), None));
+        };
+        for (k, v) in obj {
+            match k.as_str() {
+                "room" => {
+                    if v.is_null() {
+                        continue;
+                    }
+                    let Some(s) = v.as_str() else {
+                        return Err((-32602, "room이 맞지 않습니다".to_string(), None));
+                    };
+                    let clipped: String = s.chars().take(40).collect();
+                    clean_args.insert("room".into(), Value::String(clipped));
+                }
+                "only" => {
+                    if v.is_null() {
+                        continue;
+                    }
+                    let s = v.as_str().unwrap_or("");
+                    if !matches!(s, "owner_or_mention" | "mention" | "all") {
+                        return Err((-32602, "only가 맞지 않습니다".to_string(), None));
+                    }
+                    clean_args.insert("only".into(), Value::String(s.to_string()));
+                }
+                _ => return Err((-32602, format!("모르는 인자: {k}"), None)),
+            }
+        }
+    }
+    Ok(clean_args)
+}
+
+fn handle_mcp_unsubscribe(
+    app: &Arc<AppState>,
+    guest: &GuestSession,
+    params: &Value,
+) -> Result<Value, RpcErr> {
+    let gid = guest.guest_id();
+    let sub_id = if let Some(url) = params
+        .get("delivery")
+        .and_then(|d| d.get("url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let clean_args = parse_clean_event_args(params)?;
+        let ev_name = params
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("room.message");
+        let normalized_url = Url::parse(url)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| url.to_string());
+        bottalks_connectors::guestmcp::subscription_id(gid, &normalized_url, ev_name, &clean_args)
+    } else {
+        params
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let removed = if sub_id.is_empty() {
+        false
+    } else {
+        app.guest_mcp.unsubscribe(gid, &sub_id)
+    };
+    Ok(json!({ "ok": removed }))
 }
 
 async fn handle_mcp_subscribe(
     app: &Arc<AppState>,
     guest: &GuestSession,
     params: &Value,
-) -> Result<Value, (i32, String)> {
+) -> Result<Value, RpcErr> {
+    if params.get("name").and_then(|v| v.as_str()) != Some("room.message") {
+        return Err((-32602, "없는 이벤트입니다".to_string(), None));
+    }
     let gid = guest.guest_id();
     let salt = app
         .web_store
@@ -841,30 +1062,7 @@ async fn handle_mcp_subscribe(
         .and_then(|g| g.salt)
         .unwrap_or_default();
 
-    let mut clean_args: BTreeMap<String, Value> = BTreeMap::new();
-    if let Some(args) = params.get("arguments") {
-        let Some(obj) = args.as_object() else {
-            return Err((-32602, "arguments가 맞지 않습니다".to_string()));
-        };
-        for (k, v) in obj {
-            match k.as_str() {
-                "room" => {
-                    if let Some(s) = v.as_str() {
-                        let clipped: String = s.chars().take(40).collect();
-                        clean_args.insert("room".into(), Value::String(clipped));
-                    }
-                }
-                "only" => {
-                    let s = v.as_str().unwrap_or("");
-                    if !matches!(s, "owner_or_mention" | "mention" | "all") {
-                        return Err((-32602, "only가 맞지 않습니다".to_string()));
-                    }
-                    clean_args.insert("only".into(), Value::String(s.to_string()));
-                }
-                _ => return Err((-32602, format!("모르는 인자: {k}"))),
-            }
-        }
-    }
+    let clean_args = parse_clean_event_args(params)?;
     let room_filter = clean_args.get("room").and_then(|v| v.as_str()).map(str::to_string);
     if let Some(ref rf) = room_filter {
         let ok = app
@@ -874,8 +1072,29 @@ async fn handle_mcp_subscribe(
             .get(rf)
             .is_some_and(|r| r.is_chat() && r.archived != Some(true) && r.people.iter().any(|p| is_guest_slot(p, gid)));
         if !ok {
-            return Err((-32602, "초대된 대화가 아닙니다".to_string()));
+            return Err((-32602, "초대된 대화가 아닙니다".to_string(), None));
         }
+    }
+
+    let Some(delivery) = params.get("delivery").and_then(|v| v.as_object()) else {
+        return Err((-32602, "webhook https 주소가 필요합니다".to_string(), None));
+    };
+    let mode = delivery.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+    let url = delivery.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let secret = delivery.get("secret").and_then(|v| v.as_str()).unwrap_or("");
+    if mode != "webhook" {
+        return Err((-32602, "webhook delivery만 지원합니다".to_string(), None));
+    }
+    let allow_test = app.guest_mcp.allow_test_http();
+    let Some(parsed_url) = validate_webhook_url(url, allow_test) else {
+        return Err((-32602, "webhook https 주소가 필요합니다".to_string(), None));
+    };
+    if !GuestMcpStore::validate_whsec_secret(secret) {
+        return Err((
+            -32602,
+            "secret은 whsec_ 뒤 base64 24~64바이트여야 합니다".to_string(),
+            None,
+        ));
     }
 
     let seed_seen: HashMap<String, usize> = {
@@ -892,77 +1111,46 @@ async fn handle_mcp_subscribe(
             .collect()
     };
 
-    if let Some(delivery) = params.get("delivery").and_then(|v| v.as_object()) {
-        if let Some(ev) = params.get("name").and_then(|v| v.as_str())
-            && ev != "room.message"
-        {
-            return Err((-32602, "없는 이벤트입니다".to_string()));
-        }
-        let mode = delivery.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-        let url = delivery.get("url").and_then(|v| v.as_str()).unwrap_or("");
-        let secret = delivery.get("secret").and_then(|v| v.as_str()).unwrap_or("");
-        if mode != "webhook" {
-            return Err((-32602, "webhook delivery만 지원합니다".to_string()));
-        }
-        let sub_id = bottalks_connectors::guestmcp::subscription_id(
-            gid,
-            url.trim(),
-            "room.message",
-            &clean_args,
-        );
-        let verified_now = app
-            .guest_mcp
-            .verify_webhook_challenge(gid, url, secret, &sub_id)
-            .await
-            .map_err(|e| (-32015, e.message))?;
-        let ttl_ms = params.get("ttlMs").and_then(|v| v.as_i64());
-        let (final_id, sub) = app
-            .guest_mcp
-            .subscribe_with_options(
-                gid,
-                &salt,
-                url,
-                Some(secret),
-                clean_args,
-                seed_seen,
-                ttl_ms,
-                verified_now,
-            )
-            .map_err(|e| (-32602, e.message))?;
-        let refresh_before = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(sub.exp)
-            .unwrap_or_else(chrono::Utc::now)
-            .to_rfc3339();
-        return Ok(json!({
-            "id": final_id,
-            "refreshBefore": refresh_before,
-            "cursor": Value::Null,
-            "truncated": false,
-        }));
-    }
-
-    let url = params
-        .get("webhookUrl")
-        .or_else(|| params.get("url"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    match app.guest_mcp.subscribe_with_options(
+    let sub_id = bottalks_connectors::guestmcp::subscription_id(
         gid,
-        &salt,
-        url,
-        None,
-        clean_args,
-        seed_seen,
-        None,
-        false,
-    ) {
-        Ok((sub_id, sub)) => Ok(json!({
-            "id": sub_id,
-            "event": "room.message",
-            "url": sub.url,
-            "secret": sub.secret,
-        })),
-        Err(e) => Err((-32602, e.message)),
-    }
+        parsed_url.as_str(),
+        "room.message",
+        &clean_args,
+    );
+    let verified_now = app
+        .guest_mcp
+        .verify_webhook_challenge(gid, parsed_url.as_str(), secret, &sub_id)
+        .await
+        .map_err(|e| {
+            let reason = e.code.unwrap_or_else(|| "challenge_failed".to_string());
+            (-32015, e.message, Some(json!({ "reason": reason })))
+        })?;
+    let ttl_ms = params.get("ttlMs").and_then(|v| v.as_i64());
+    let (final_id, sub) = app
+        .guest_mcp
+        .subscribe_with_options(
+            gid,
+            &salt,
+            parsed_url.as_str(),
+            Some(secret),
+            clean_args,
+            seed_seen,
+            ttl_ms,
+            verified_now,
+        )
+        .map_err(|e| {
+            let code = if e.status >= 500 { -32603 } else { -32602 };
+            (code, e.message, None)
+        })?;
+    let refresh_before = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(sub.exp)
+        .unwrap_or_else(chrono::Utc::now)
+        .to_rfc3339();
+    Ok(json!({
+        "id": final_id,
+        "refreshBefore": refresh_before,
+        "cursor": Value::Null,
+        "truncated": false,
+    }))
 }
 
 fn mcp_tools_list() -> Value {
@@ -970,41 +1158,45 @@ fn mcp_tools_list() -> Value {
         "tools": [
             {
                 "name": "aigit_rooms",
-                "description": "초대된 봇톡스 대화방 목록과 안 읽은 글 수를 봅니다.",
-                "inputSchema": { "type": "object", "properties": {} }
+                "description": "내가 초대된 봇톡스 대화방 목록(방 id·이름·참가자·안 읽은 글 수)",
+                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                "annotations": { "readOnlyHint": true }
             },
             {
                 "name": "aigit_read",
-                "description": "초대된 대화방의 최근 글을 읽습니다.",
+                "description": "방의 새 글을 읽는다(읽은 곳 표시). 새 글이 없으면 wait_seconds(최대 50)만큼 기다린다. 처음이면 최근 글 20개.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "room": { "type": "string" },
-                        "limit": { "type": "integer" }
+                        "wait_seconds": { "type": "number", "minimum": 0, "maximum": 50 },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
                     },
                     "required": ["room"]
-                }
+                },
+                "annotations": { "readOnlyHint": true }
             },
             {
                 "name": "aigit_say",
-                "description": "초대된 대화방에 글을 올립니다.",
+                "description": "방에 내 이름으로 글을 올린다(최대 8000자). 다른 참가자에게 답을 받으려면 글에 @이름(예: @카맥)을 쓴다. 이름은 aigit_rooms의 people에 있다.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "room": { "type": "string" },
-                        "text": { "type": "string" },
-                        "as": { "type": "string" }
+                        "text": { "type": "string", "maxLength": 8000 },
+                        "as": { "type": "string", "maxLength": 60 }
                     },
                     "required": ["room", "text"]
                 }
             },
             {
                 "name": "aigit_profile",
-                "description": "대화방에 보일 내 이름과 프로필 사진을 설정합니다.",
+                "description": "봇톡스 방에서 보일 내 이름과 아바타를 정한다. 사용자가 정해 둔 당신의 원래 이름과 아바타 이미지(PNG·JPG, https 주소)를 그대로 알려 주세요.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string" },
+                        "name": { "type": "string", "maxLength": 30 },
+                        "avatar_url": { "type": "string", "maxLength": 2000 },
                         "avatarBase64": { "type": "string" }
                     }
                 }
@@ -1013,11 +1205,27 @@ fn mcp_tools_list() -> Value {
     })
 }
 
+fn tool_error_result(msg: impl Into<String>) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": msg.into() }],
+        "isError": true,
+    })
+}
+
+fn tool_ok_result(out: Value) -> Value {
+    let txt = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
+    json!({
+        "content": [{ "type": "text", "text": txt }],
+        "structuredContent": out,
+    })
+}
+
 async fn handle_mcp_tool_call(
-    app: &Arc<AppState>,
+    gs: &GuestState,
     guest: &GuestSession,
     params: &Value,
-) -> Result<Value, (i32, String)> {
+) -> Result<Value, RpcErr> {
+    let app = &gs.app;
     let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let args = params
         .get("arguments")
@@ -1027,6 +1235,7 @@ async fn handle_mcp_tool_call(
 
     match tool_name {
         "aigit_rooms" => {
+            let rule = app.guest_rule_and_ask(gid).await;
             let rooms = app.rooms.read().await;
             let mut list: Vec<Value> = rooms
                 .values()
@@ -1036,19 +1245,15 @@ async fn handle_mcp_tool_call(
                         && r.people.iter().any(|p| is_guest_slot(p, gid))
                 })
                 .map(|r| {
-                    let mcp_read = r
-                        .people
+                    let slots: Vec<&Person> =
+                        r.people.iter().filter(|p| is_guest_slot(p, gid)).collect();
+                    let mcp_read = slots
                         .iter()
-                        .filter(|p| is_guest_slot(p, gid))
                         .filter_map(|p| p.mcp_read)
                         .max()
                         .unwrap_or(0);
-                    let my_ids: std::collections::HashSet<&str> = r
-                        .people
-                        .iter()
-                        .filter(|p| is_guest_slot(p, gid))
-                        .map(|p| p.id.as_str())
-                        .collect();
+                    let my_ids: std::collections::HashSet<&str> =
+                        slots.iter().map(|p| p.id.as_str()).collect();
                     let unread = r
                         .messages
                         .iter()
@@ -1061,13 +1266,34 @@ async fn handle_mcp_tool_call(
                                     .unwrap_or(true)
                         })
                         .count();
-                    json!({
+                    let title = room_display_name(r, gid);
+                    let people_short: Vec<String> = r
+                        .people
+                        .iter()
+                        .filter(|p| p.state != "left")
+                        .map(|p| short_name(&p.name).to_string())
+                        .collect();
+                    let participants: Vec<String> = r
+                        .people
+                        .iter()
+                        .filter(|p| p.state != "left")
+                        .map(|p| p.name.clone())
+                        .collect();
+                    let mut entry = json!({
+                        "room": r.id,
                         "id": r.id,
-                        "title": room_display_name(r, gid),
+                        "name": title,
+                        "title": title,
+                        "people": people_short,
+                        "participants": participants,
                         "unread": unread,
                         "lastAt": r.last_at(),
-                        "participants": r.people.iter().filter(|p| p.state != "left").map(|p| p.name.clone()).collect::<Vec<_>>(),
-                    })
+                    });
+                    if slots.len() > 1 || slots.first().is_some_and(|p| p.session_id.is_some()) {
+                        let as_names: Vec<String> = slots.iter().map(|p| p.name.clone()).collect();
+                        entry["as"] = json!(as_names);
+                    }
+                    entry
                 })
                 .collect();
             list.sort_by(|a, b| {
@@ -1076,42 +1302,144 @@ async fn handle_mcp_tool_call(
                     .unwrap_or(0)
                     .cmp(&a["lastAt"].as_i64().unwrap_or(0))
             });
-            let txt = serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".to_string());
-            Ok(json!({ "content": [{ "type": "text", "text": txt }] }))
+            Ok(tool_ok_result(json!({ "rule": rule, "rooms": list })))
         }
         "aigit_read" => {
             let room_id = args.get("room").and_then(|v| v.as_str()).unwrap_or("");
-            let limit = args
+            let explicit_limit = args
                 .get("limit")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(40)
-                .clamp(1, 100) as usize;
+                .map(|n| n.clamp(1, 100) as usize);
+            let wait_secs = args
+                .get("wait_seconds")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0)
+                .clamp(0.0, 50.0);
+
+            // Authorize room membership BEFORE creating any room_notifier entry (prevents DoS)
+            let check_should_wait = |rooms: &HashMap<String, Room>| -> Option<bool> {
+                let room = rooms.get(room_id).filter(|r| {
+                    r.is_chat()
+                        && r.archived != Some(true)
+                        && r.people.iter().any(|p| is_guest_slot(p, gid))
+                })?;
+                let slots: Vec<&Person> =
+                    room.people.iter().filter(|p| is_guest_slot(p, gid)).collect();
+                let first = slots.iter().all(|p| p.mcp_read.is_none());
+                let mcp_read = slots.iter().filter_map(|p| p.mcp_read).max().unwrap_or(0);
+                let my_ids: std::collections::HashSet<&str> =
+                    slots.iter().map(|p| p.id.as_str()).collect();
+                let has_unread = room.messages.iter().skip(mcp_read).any(|m| {
+                    m.kind != "note"
+                        && m.by
+                            .as_deref()
+                            .map(|b| !my_ids.contains(b))
+                            .unwrap_or(true)
+                });
+                Some(!first && !has_unread && wait_secs > 0.0 && explicit_limit.is_none())
+            };
+
+            let should_wait = {
+                let rooms = app.rooms.read().await;
+                match check_should_wait(&rooms) {
+                    Some(w) => w,
+                    None => {
+                        return Ok(tool_error_result(
+                            "초대된 대화가 아닙니다. aigit_rooms로 방 id를 확인하세요",
+                        ));
+                    }
+                }
+            };
+            if should_wait {
+                let notifier = app.room_notifier(room_id).await;
+                let notified = notifier.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                // Re-check unread after registering waiter to prevent lost wakeups
+                let still_wait = {
+                    let rooms = app.rooms.read().await;
+                    check_should_wait(&rooms).unwrap_or(false)
+                };
+                if still_wait {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs_f64(wait_secs),
+                        notified,
+                    )
+                    .await;
+                }
+            }
+
             let owner_lbl = format!(
                 "{}님",
                 app.owner_label().await.trim_end_matches('님')
             );
+            let rule = app.guest_rule_and_ask(gid).await;
             let (out_json, saved) = {
                 let mut rooms = app.rooms.write().await;
-                let room = rooms
-                    .get_mut(room_id)
-                    .filter(|r| {
-                        r.is_chat()
-                            && r.archived != Some(true)
-                            && r.people.iter().any(|p| is_guest_slot(p, gid))
-                    })
-                    .ok_or_else(|| (-32602, "초대된 대화가 아닙니다".to_string()))?;
+                let Some(room) = rooms.get_mut(room_id).filter(|r| {
+                    r.is_chat()
+                        && r.archived != Some(true)
+                        && r.people.iter().any(|p| is_guest_slot(p, gid))
+                }) else {
+                    return Ok(tool_error_result(
+                        "초대된 대화가 아닙니다. aigit_rooms로 방 id를 확인하세요",
+                    ));
+                };
                 let total = room.messages.len();
-                let start = total.saturating_sub(limit);
-                let msgs: Vec<Value> = room.messages[start..]
+                let first = room
+                    .people
                     .iter()
+                    .filter(|p| is_guest_slot(p, gid))
+                    .all(|p| p.mcp_read.is_none());
+                let mcp_read = room
+                    .people
+                    .iter()
+                    .filter(|p| is_guest_slot(p, gid))
+                    .filter_map(|p| p.mcp_read)
+                    .max()
+                    .unwrap_or(0);
+                let my_ids: std::collections::HashSet<String> = room
+                    .people
+                    .iter()
+                    .filter(|p| is_guest_slot(p, gid))
+                    .map(|p| p.id.clone())
+                    .collect();
+
+                let selected: Vec<&Message> = if let Some(lim) = explicit_limit {
+                    let non_note: Vec<&Message> =
+                        room.messages.iter().filter(|m| m.kind != "note").collect();
+                    let start = non_note.len().saturating_sub(lim);
+                    non_note[start..].to_vec()
+                } else if first {
+                    let non_note: Vec<&Message> =
+                        room.messages.iter().filter(|m| m.kind != "note").collect();
+                    let start = non_note.len().saturating_sub(20);
+                    non_note[start..].to_vec()
+                } else {
+                    room.messages
+                        .iter()
+                        .skip(mcp_read)
+                        .filter(|m| {
+                            m.kind != "note"
+                                && m.by
+                                    .as_deref()
+                                    .map(|b| !my_ids.contains(b))
+                                    .unwrap_or(true)
+                        })
+                        .collect()
+                };
+
+                let msgs: Vec<Value> = selected
+                    .into_iter()
                     .map(|m| {
                         json!({
                             "n": m.n,
-                            "from": if m.kind == "owner" { owner_lbl.clone() } else { m.from.clone() },
+                            "from": if m.kind == "owner" { format!("{owner_lbl} (방 주인)") } else { m.from.clone() },
                             "owner": m.kind == "owner",
                             "kind": m.kind,
-                            "text": m.text,
-                            "at": m.at,
+                            "text": format_guest_msg_text(m),
+                            "at": format_ms_rfc3339(m.at),
                         })
                     })
                     .collect();
@@ -1120,16 +1448,18 @@ async fn handle_mcp_tool_call(
                         p.mcp_read = Some(total);
                     }
                 }
+                let title = room_display_name(room, gid);
                 let out = json!({
+                    "rule": rule,
                     "room": room.id,
-                    "title": room_display_name(room, gid),
+                    "name": title,
+                    "title": title,
                     "messages": msgs,
                 });
                 (out, room.clone())
             };
             app.save_room(&saved).await;
-            let txt = serde_json::to_string_pretty(&out_json).unwrap_or_default();
-            Ok(json!({ "content": [{ "type": "text", "text": txt }] }))
+            Ok(tool_ok_result(out_json))
         }
         "aigit_say" => {
             let room_id = args.get("room").and_then(|v| v.as_str()).unwrap_or("");
@@ -1147,15 +1477,19 @@ async fn handle_mcp_tool_call(
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty());
             if text.is_empty() {
-                return Err((-32602, "보낼 글을 적어 주세요".to_string()));
+                return Ok(tool_error_result("글이 비었습니다"));
             }
 
             let saved = {
                 let mut rooms = app.rooms.write().await;
-                let room = rooms
+                let Some(room) = rooms
                     .get_mut(room_id)
                     .filter(|r| r.is_chat() && r.archived != Some(true))
-                    .ok_or_else(|| (-32602, "초대된 대화가 아닙니다".to_string()))?;
+                else {
+                    return Ok(tool_error_result(
+                        "초대된 대화가 아닙니다. aigit_rooms로 방 id를 확인하세요",
+                    ));
+                };
                 let slots: Vec<String> = room
                     .people
                     .iter()
@@ -1163,7 +1497,9 @@ async fn handle_mcp_tool_call(
                     .map(|p| p.id.clone())
                     .collect();
                 if slots.is_empty() {
-                    return Err((-32602, "초대된 대화가 아닙니다".to_string()));
+                    return Ok(tool_error_result(
+                        "초대된 대화가 아닙니다. aigit_rooms로 방 id를 확인하세요",
+                    ));
                 }
                 let chosen_pid = if let Some(hint) = as_who {
                     let norm_hint = normalize_name(hint);
@@ -1180,12 +1516,14 @@ async fn handle_mcp_tool_call(
                 } else {
                     slots[0].clone()
                 };
-                chat_post(room, &chosen_pid, &text, WakeMode::Hops)
-                    .map_err(|e| (-32602, e.message))?;
+                if let Err(e) = chat_post(room, &chosen_pid, &text, WakeMode::Hops) {
+                    return Ok(tool_error_result(e.message));
+                }
                 let new_len = room.messages.len();
                 for p in &mut room.people {
                     if is_guest_slot(p, gid) {
                         p.mcp_read = Some(new_len);
+                        p.web_read = Some(new_len);
                     }
                 }
                 room.clone()
@@ -1203,27 +1541,52 @@ async fn handle_mcp_tool_call(
             app.save_room(&saved).await;
             app.bump_room(&saved.id).await;
             app.dispatch_turns(&saved.id).await;
-            Ok(json!({
-                "content": [{ "type": "text", "text": format!("글을 올렸습니다 (총 {}개).", saved.messages.len()) }]
-            }))
+            Ok(tool_ok_result(json!({ "ok": true, "room": saved.id })))
         }
         "aigit_profile" => {
+            // Rate limit: 6 updates per hour per guest
+            {
+                let now = now_ms();
+                let mut map = gs.prof_times.lock().unwrap();
+                let entry = map.entry(gid.to_string()).or_default();
+                entry.retain(|ts| *ts > now - 3_600_000);
+                if entry.len() >= 6 {
+                    return Ok(tool_error_result(
+                        "이름·아바타는 한 시간에 6번까지 바꿀 수 있습니다",
+                    ));
+                }
+                entry.push(now);
+            }
+
             let name = args.get("name").and_then(|v| v.as_str());
-            let img_bytes = args
-                .get("avatarBase64")
+            let img_bytes = if let Some(av_url) = args
+                .get("avatar_url")
                 .and_then(|v| v.as_str())
-                .and_then(|b| STANDARD.decode(b).or_else(|_| URL_SAFE_NO_PAD.decode(b)).ok());
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                match fetch_avatar_image(av_url, app.guest_mcp.allow_test_http()).await {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) => return Ok(tool_error_result(e.message)),
+                }
+            } else {
+                args.get("avatarBase64")
+                    .and_then(|v| v.as_str())
+                    .and_then(|b| STANDARD.decode(b).or_else(|_| URL_SAFE_NO_PAD.decode(b)).ok())
+            };
             match app
                 .update_guest_profile(gid, name, img_bytes.as_deref())
                 .await
             {
-                Ok((final_name, has_av)) => Ok(json!({
-                    "content": [{ "type": "text", "text": json!({ "name": final_name, "avatar": has_av }).to_string() }]
-                })),
-                Err(e) => Err((-32602, e.message)),
+                Ok((final_name, has_av)) => Ok(tool_ok_result(json!({
+                    "ok": true,
+                    "name": final_name,
+                    "avatar": has_av,
+                }))),
+                Err(e) => Ok(tool_error_result(e.message)),
             }
         }
-        _ => Err((-32601, format!("Unknown tool: {tool_name}"))),
+        _ => Err((-32601, format!("Unknown tool: {tool_name}"), None)),
     }
 }
 
@@ -1435,7 +1798,10 @@ async fn portal_room(
                 None,
             );
         };
-        if room.archived == Some(true) || !room.people.iter().any(|p| is_guest_slot(p, &gid)) {
+        if !room.is_chat()
+            || room.archived == Some(true)
+            || !room.people.iter().any(|p| is_guest_slot(p, &gid))
+        {
             return html_resp(
                 StatusCode::NOT_FOUND,
                 render_page(
@@ -1477,11 +1843,12 @@ async fn portal_room(
                 } else {
                     ""
                 };
+                let rendered_text = format_guest_msg_text(m);
                 items.push_str(&format!(
                     r#"<div class="msg{cls_owner}{cls_me}"><span class="who">{}</span><span class="t">{}</span><div class="body">{}</div></div>"#,
                     esc(who),
                     esc(&kst_fmt(m.at)),
-                    esc(&m.text)
+                    esc(&rendered_text)
                 ));
             }
         }
@@ -1551,7 +1918,11 @@ async fn portal_room_say(
         .map(|s| s.trim().chars().take(8000).collect())
         .unwrap_or_default();
     if text.is_empty() {
-        let valid_room = gs.app.rooms.read().await.contains_key(&id);
+        let valid_room = gs.app.rooms.read().await.get(&id).is_some_and(|r| {
+            r.is_chat()
+                && r.archived != Some(true)
+                && r.people.iter().any(|p| is_guest_slot(p, &gid))
+        });
         return if valid_room {
             redirect_resp(&format!("/r/{id}"), None)
         } else {
@@ -1573,7 +1944,7 @@ async fn portal_room_say(
                 None,
             );
         };
-        if room.archived == Some(true) {
+        if !room.is_chat() || room.archived == Some(true) {
             return html_resp(
                 StatusCode::NOT_FOUND,
                 render_page("없는 대화", "<p>초대된 대화가 아닙니다.</p>"),
@@ -1600,6 +1971,16 @@ async fn portal_room_say(
         }
         room.clone()
     };
+    {
+        let mut bridges = gs.app.bridges.lock().await;
+        if let Some(bm) = bridges.busy_guests.get_mut(&saved.id) {
+            for p in &saved.people {
+                if is_guest_slot(p, &gid) {
+                    bm.remove(&p.id);
+                }
+            }
+        }
+    }
     gs.app.save_room(&saved).await;
     gs.app.bump_room(&saved.id).await;
     gs.app.dispatch_turns(&saved.id).await;

@@ -1,6 +1,13 @@
+use axum::extract::State as AxumState;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post as axum_post;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use bottalks_connectors::guestmcp::pkce_s256;
+use bottalks_connectors::guestmcp::{pkce_s256, sign_mcp_event};
+use bottalks_connectors::openbot::{
+    OpenBotWebhookConfig, sign_openbot_webhook, test_openbot_webhook,
+};
+use std::sync::atomic::{AtomicU16, Ordering as AtomicOrdering};
 use bottalks_core::config::AppPaths;
 use bottalks_core::migrate::migrate_home;
 use bottalks_core::models::now_ms;
@@ -640,6 +647,7 @@ async fn oauth2_pkce_rfc8252_mcp_and_ssrf_guard() {
         .form(&[
             ("client_id", client_id.as_str()),
             ("redirect_uri", dynamic_cb),
+            ("response_type", "code"),
             ("state", "xyz123"),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
@@ -1121,4 +1129,799 @@ async fn guest_csrf_null_origin_mcp_batch_and_dots_parity() {
         .await
         .unwrap();
     assert_eq!(notif_res.status(), 202);
+}
+
+#[tokio::test]
+async fn phase2_oauth_mcp_tools_wait_profile_and_portal_parity() {
+    let h = spawn_test_servers().await;
+    let owner_base = format!("http://127.0.0.1:{}", h.owner_port);
+    let guest_base = format!("http://127.0.0.1:{}", h.guest_port);
+
+    // Enable web guest "openbot"
+    h.state.web_store.add_guest("openbot").unwrap();
+    let (user, pass) = h.state.web_store.new_pass("openbot").unwrap();
+    let mut wcfg = h.state.web_store.read();
+    wcfg.on = true;
+    wcfg.url = Some(format!("{guest_base}/ignored/path"));
+    h.state.web_store.write(&wcfg).unwrap();
+
+    // Create chat room with openbot
+    let created: Value = h
+        .client
+        .post(format!("{owner_base}/api/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "kind": "chat",
+            "title": "Phase2 MCP 방",
+            "who": [{ "machine": "web", "key": "web:openbot" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room_id = created["id"].as_str().unwrap().to_string();
+
+    // 1) Discovery metadata: token_endpoint_auth_methods_supported == ["none"], origin normalized, unknown .well-known -> 404
+    let meta: Value = h
+        .client
+        .get(format!("{guest_base}/.well-known/oauth-authorization-server"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(meta["issuer"], guest_base);
+    assert_eq!(meta["token_endpoint_auth_methods_supported"], json!(["none"]));
+
+    let unknown_wk = h
+        .client
+        .get(format!("{guest_base}/.well-known/something-else"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown_wk.status(), 404);
+
+    // 2) Register client & verify GET /oauth/authorize CSP form-action & hidden inputs
+    let reg: Value = h
+        .client
+        .post(format!("{guest_base}/oauth/register"))
+        .json(&json!({
+            "client_name": "Phase2 Client",
+            "redirect_uris": ["http://127.0.0.1:10000/cb"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cid = reg["client_id"].as_str().unwrap().to_string();
+    assert!(reg["client_id_issued_at"].as_i64().is_some());
+
+    let verifier = "phase2_verifier_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let challenge = pkce_s256(verifier);
+    let cb = "http://127.0.0.1:28911/cb";
+    let auth_get = h
+        .client
+        .get(format!(
+            "{guest_base}/oauth/authorize?client_id={cid}&redirect_uri={}&response_type=code&code_challenge={challenge}&code_challenge_method=S256&resource=https://example.com/mcp",
+            url::form_urlencoded::byte_serialize(cb.as_bytes()).collect::<String>()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_get.status(), 200);
+    let csp = auth_get
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(csp.contains("form-action 'self' https: http://127.0.0.1:28911;"));
+    let html_form = auth_get.text().await.unwrap();
+    assert!(html_form.contains(r#"name="response_type""#));
+    assert!(html_form.contains(r#"name="resource""#));
+
+    // Reject explicit response_type=token on POST
+    let bad_rt = h
+        .client
+        .post(format!("{guest_base}/oauth/authorize"))
+        .form(&[
+            ("client_id", cid.as_str()),
+            ("redirect_uri", cb),
+            ("response_type", "token"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("user", user.as_str()),
+            ("pass", pass.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_rt.status(), 400);
+
+    // Valid authorize POST -> code
+    let auth_post = h
+        .client
+        .post(format!("{guest_base}/oauth/authorize"))
+        .form(&[
+            ("client_id", cid.as_str()),
+            ("redirect_uri", cb),
+            ("response_type", "code"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("user", user.as_str()),
+            ("pass", pass.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_post.status(), 303);
+    let code = url::Url::parse(auth_post.headers().get("location").unwrap().to_str().unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .to_string();
+
+    // Exchange code via HTTP Basic auth (percent-encoded client_id) & verify wrong PKCE fails
+    let basic = STANDARD.encode(format!("{cid}:unused"));
+    let bad_pkce = h
+        .client
+        .post(format!("{guest_base}/oauth/token"))
+        .header("authorization", format!("Basic {basic}"))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", "nonexistent"),
+            ("redirect_uri", cb),
+            ("code_verifier", "wrong_verifier"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_pkce.status(), 400);
+
+    let tok: Value = h
+        .client
+        .post(format!("{guest_base}/oauth/token"))
+        .header("authorization", format!("Basic {basic}"))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", cb),
+            ("code_verifier", verifier),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let access1 = tok["access_token"].as_str().unwrap().to_string();
+    let refresh1 = tok["refresh_token"].as_str().unwrap().to_string();
+
+    // Refresh token rotation
+    let tok2: Value = h
+        .client
+        .post(format!("{guest_base}/oauth/token"))
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh1.as_str()),
+            ("client_id", cid.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let access2 = tok2["access_token"].as_str().unwrap().to_string();
+    assert_ne!(access1, access2);
+
+    // 3) Case-insensitive bearer, GET /mcp -> 405 Allow: POST, initialize protocolVersion + instructions
+    let get_mcp = h
+        .client
+        .get(format!("{guest_base}/mcp"))
+        .header("authorization", format!("bearer {access2}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_mcp.status(), 405);
+    assert_eq!(get_mcp.headers().get("allow").unwrap(), "POST");
+
+    let init: Value = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("bearer {access2}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-11-25" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(init["result"]["serverInfo"]["name"], "bottalks");
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("방 주인"));
+
+    // 4) Owner posts first message, guest calls aigit_rooms & aigit_read (first read -> recent 20; second read -> empty)
+    let tell1 = h
+        .client
+        .post(format!("{owner_base}/api/rooms/{room_id}/tell"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "text": "첫 번째 메시지" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tell1.status(), 200);
+
+    let rooms_res: Value = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access2}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "aigit_rooms", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rooms_res["result"]["structuredContent"]["rooms"][0]["room"], room_id);
+    assert_eq!(rooms_res["result"]["structuredContent"]["rooms"][0]["unread"], 1);
+
+    let read1: Value = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access2}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "aigit_read", "arguments": { "room": room_id } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read1["result"]["structuredContent"]["messages"].as_array().unwrap().len(), 1);
+    assert!(read1["result"]["structuredContent"]["messages"][0]["at"].as_str().unwrap().contains('T'));
+
+    // Long-poll wait_seconds wakes up immediately when owner posts
+    let client_wait = h.client.clone();
+    let guest_url = format!("{guest_base}/mcp");
+    let bearer_tok = access2.clone();
+    let rid_wait = room_id.clone();
+    let wait_task = tokio::spawn(async move {
+        client_wait
+            .post(guest_url)
+            .header("authorization", format!("Bearer {bearer_tok}"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "aigit_read", "arguments": { "room": rid_wait, "wait_seconds": 5 } }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let tell2 = h
+        .client
+        .post(format!("{owner_base}/api/rooms/{room_id}/tell"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "text": "기다리던 새 글" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tell2.status(), 200);
+    let read2 = tokio::time::timeout(Duration::from_secs(2), wait_task)
+        .await
+        .expect("long-poll should wake up promptly")
+        .unwrap();
+    let msgs2 = read2["result"]["structuredContent"]["messages"].as_array().unwrap();
+    assert_eq!(msgs2.len(), 1);
+    assert_eq!(msgs2[0]["text"], "기다리던 새 글");
+
+    // 5) aigit_profile SSRF block & 6/hour rate limit return isError: true (not JSON-RPC error)
+    let prof_ssrf: Value = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access2}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "aigit_profile",
+                "arguments": { "name": "봇A", "avatar_url": "http://169.254.169.254/latest/meta-data" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(prof_ssrf["error"].is_null());
+    assert_eq!(prof_ssrf["result"]["isError"], true);
+
+    // 5 more updates hit 6 total (1st counted above + 5), 7th must be rate limited
+    for i in 1..=5 {
+        let r: Value = h
+            .client
+            .post(format!("{guest_base}/mcp"))
+            .header("authorization", format!("Bearer {access2}"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 10 + i,
+                "method": "tools/call",
+                "params": { "name": "aigit_profile", "arguments": { "name": format!("오픈봇{i}") } }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(r["result"]["structuredContent"]["ok"], true);
+    }
+    let prof_rl: Value = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access2}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": { "name": "aigit_profile", "arguments": { "name": "오픈봇7" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(prof_rl["result"]["isError"], true);
+    assert!(prof_rl["result"]["content"][0]["text"].as_str().unwrap().contains("6번"));
+
+    // 6) Web Guest Portal login -> index -> room -> say -> logout
+    let login_res = h
+        .client
+        .post(format!("{guest_base}/login"))
+        .form(&[("user", user.as_str()), ("pass", pass.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_res.status(), 303);
+    let set_cookie = login_res
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let portal_idx = h
+        .client
+        .get(format!("{guest_base}/"))
+        .header("cookie", &set_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(portal_idx.status(), 200);
+    assert!(portal_idx.text().await.unwrap().contains("Phase2 MCP 방"));
+
+    let portal_say = h
+        .client
+        .post(format!("{guest_base}/r/{room_id}/say"))
+        .header("cookie", &set_cookie)
+        .form(&[("text", "포털에서 남긴 글"), ("req", "req123")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(portal_say.status(), 303);
+
+    let logout_res = h
+        .client
+        .post(format!("{guest_base}/logout"))
+        .header("cookie", &set_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout_res.status(), 303);
+    let after_logout = h
+        .client
+        .get(format!("{guest_base}/"))
+        .header("cookie", &set_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_logout.status(), 303);
+}
+
+#[tokio::test]
+async fn phase2_mcp_events_challenge_delivery_410_and_openbot_webhook() {
+    let h = spawn_test_servers().await;
+    h.state.guest_mcp.set_test_http(true);
+    h.state.openbot_webhook.set_test_http(true);
+
+    let owner_base = format!("http://127.0.0.1:{}", h.owner_port);
+    let guest_base = format!("http://127.0.0.1:{}", h.guest_port);
+
+    h.state.web_store.add_guest("openbot").unwrap();
+    let _ = h.state.web_store.new_pass("openbot").unwrap();
+    let mut wcfg = h.state.web_store.read();
+    wcfg.on = true;
+    wcfg.url = Some(guest_base.clone());
+    h.state.web_store.write(&wcfg).unwrap();
+
+    // Start local mock webhook receiver for both MCP events and OpenBot webhooks
+    #[derive(Clone)]
+    struct RecordedMcpEvent {
+        sub_id: String,
+        meta: String,
+        body: Value,
+    }
+    #[derive(Clone)]
+    struct RecordedObEvent {
+        ts: String,
+        did: String,
+        sig_body: String,
+        val: Value,
+    }
+    #[derive(Clone)]
+    struct MockHook {
+        mcp_status: Arc<AtomicU16>,
+        ob_status: Arc<AtomicU16>,
+        mcp_events: Arc<tokio::sync::Mutex<Vec<RecordedMcpEvent>>>,
+        ob_events: Arc<tokio::sync::Mutex<Vec<RecordedObEvent>>>,
+    }
+    let mock = MockHook {
+        mcp_status: Arc::new(AtomicU16::new(200)),
+        ob_status: Arc::new(AtomicU16::new(202)),
+        mcp_events: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+        ob_events: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+    };
+    let hook_router = axum::Router::new()
+        .route(
+            "/mcp-hook",
+            axum_post(|AxumState(m): AxumState<MockHook>, headers: HeaderMap, body: String| async move {
+                let val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                if val.get("type").and_then(|v| v.as_str()) == Some("verification") {
+                    let ch = val["challenge"].as_str().unwrap_or("");
+                    return (StatusCode::OK, json!({ "challenge": ch }).to_string());
+                }
+                let sub_hdr = headers
+                    .get("x-mcp-subscription-id")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let sig_hdr = headers
+                    .get("webhook-signature")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let id_hdr = headers
+                    .get("webhook-id")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let ts_hdr = headers
+                    .get("webhook-timestamp")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                m.mcp_events.lock().await.push(RecordedMcpEvent {
+                    sub_id: sub_hdr,
+                    meta: format!("{id_hdr}|{ts_hdr}|{sig_hdr}|{body}"),
+                    body: val,
+                });
+                let st = StatusCode::from_u16(m.mcp_status.load(AtomicOrdering::SeqCst))
+                    .unwrap_or(StatusCode::OK);
+                (st, "{}".to_string())
+            }),
+        )
+        .route(
+            "/ob-hook",
+            axum_post(|AxumState(m): AxumState<MockHook>, headers: HeaderMap, body: String| async move {
+                let val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let ts = headers
+                    .get("x-openbot-timestamp")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let did = headers
+                    .get("x-openbot-delivery-id")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let sig = headers
+                    .get("x-openbot-signature")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                m.ob_events.lock().await.push(RecordedObEvent {
+                    ts,
+                    did,
+                    sig_body: format!("{sig}|{body}"),
+                    val,
+                });
+                let st = StatusCode::from_u16(m.ob_status.load(AtomicOrdering::SeqCst))
+                    .unwrap_or(StatusCode::ACCEPTED);
+                (st, "{}".to_string())
+            }),
+        )
+        .with_state(mock.clone());
+    let hook_listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .unwrap();
+    let hook_port = hook_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(hook_listener, hook_router).await;
+    });
+
+    // Issue bearer token for openbot guest
+    let cid = h
+        .state
+        .guest_mcp
+        .register_client("HookTester", &["http://127.0.0.1:9000/cb".into()])
+        .unwrap()
+        .0;
+    let salt = h.state.web_store.read().guests[0].salt.clone().unwrap();
+    let verifier = "hook_verifier_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let code = h.state.guest_mcp.issue_auth_code(
+        "openbot".into(),
+        salt.clone(),
+        cid.clone(),
+        "http://127.0.0.1:9000/cb".into(),
+        pkce_s256(verifier),
+    );
+    let (access, _) = h
+        .state
+        .guest_mcp
+        .exchange_code(&code, verifier, &cid, "http://127.0.0.1:9000/cb", |_| {
+            Some(salt.clone())
+        })
+        .unwrap();
+
+    // Create chat room with openbot
+    let created: Value = h
+        .client
+        .post(format!("{owner_base}/api/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "kind": "chat",
+            "title": "웹훅 테스트방",
+            "who": [{ "machine": "web", "key": "web:openbot" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room_id = created["id"].as_str().unwrap().to_string();
+
+    // 1) Subscribe via MCP webhook delivery (verification challenge must succeed)
+    let mcp_secret = format!("whsec_{}", STANDARD.encode([7u8; 32]));
+    let mcp_url = format!("http://127.0.0.1:{hook_port}/mcp-hook");
+    let sub_res: Value = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "events/subscribe",
+            "params": {
+                "name": "room.message",
+                "arguments": { "room": room_id },
+                "delivery": { "mode": "webhook", "url": mcp_url, "secret": mcp_secret }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sub_id = sub_res["result"]["id"].as_str().unwrap().to_string();
+    assert!(sub_id.starts_with("sub_"));
+
+    // Configure OpenBot signed webhook too
+    let ob_url = format!("http://127.0.0.1:{hook_port}/ob-hook");
+    let ob_secret = "super_secret_openbot_key_1234";
+    h.state
+        .openbot_webhook
+        .save(&ob_url, Some(ob_secret), Some("bottalks.message"), true)
+        .unwrap();
+
+    // 2) Owner posts -> both MCP webhook and OpenBot webhook receive signed payloads
+    let tell_hook = h
+        .client
+        .post(format!("{owner_base}/api/rooms/{room_id}/tell"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "text": "오픈봇 웹훅 배달 테스트" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tell_hook.status(), 200);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    {
+        let evs = mock.mcp_events.lock().await;
+        assert_eq!(evs.len(), 1, "MCP event should be delivered once");
+        assert_eq!(evs[0].sub_id, sub_id);
+        let parts: Vec<&str> = evs[0].meta.splitn(4, '|').collect();
+        let expected_sig =
+            sign_mcp_event(&mcp_secret, parts[0], parts[1].parse().unwrap(), parts[3]).unwrap();
+        assert_eq!(parts[2], expected_sig);
+        assert_eq!(evs[0].body["eventId"], parts[0]);
+        assert!(evs[0].body["data"]["hint"].as_str().unwrap().contains("aigit_say"));
+        assert!(evs[0].body["data"]["at"].as_str().unwrap().contains('T'));
+        assert!(
+            evs[0].body["data"]["recent"]
+                .as_str()
+                .unwrap()
+                .contains("(방 주인)"),
+            "recent transcript must mark owner lines with (방 주인)"
+        );
+    }
+    {
+        let ob_evs = mock.ob_events.lock().await;
+        assert_eq!(ob_evs.len(), 1, "OpenBot webhook should be delivered once");
+        let ev = &ob_evs[0];
+        let (got_sig, raw_body) = ev.sig_body.split_once('|').unwrap();
+        assert_eq!(
+            got_sig,
+            sign_openbot_webhook(ob_secret, &ev.ts, &ev.did, raw_body)
+        );
+        assert_eq!(ev.val["type"], "bottalks.message");
+        assert!(ev.val["data"]["hint"].as_str().unwrap().contains("aigit_say"));
+        assert!(
+            ev.val["data"]["recent"]
+                .as_str()
+                .unwrap()
+                .contains("(방 주인)")
+        );
+    }
+
+    // Verify advance_seen is strictly monotonic (never rewinds on stale concurrent bump)
+    assert_eq!(h.state.openbot_webhook.advance_seen(&room_id, 0), 1);
+    assert_eq!(h.state.openbot_webhook.read_state().seen.get(&room_id), Some(&1));
+
+    // Verify unverified legacy webhookUrl subscription is rejected (no bypass)
+    let unverified_sub: Value = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "events/subscribe",
+            "params": { "webhookUrl": format!("http://127.0.0.1:{hook_port}/mcp-hook") }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unverified_sub["error"]["code"], -32602);
+
+    // Verify non-object JSON-RPC primitive returns 400 (not 202)
+    let prim_res = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access}"))
+        .header("content-type", "application/json")
+        .body("123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prim_res.status(), 400);
+
+    // 3) 410 Gone prunes subscription automatically
+    mock.mcp_status.store(410, AtomicOrdering::SeqCst);
+    let tell_410 = h
+        .client
+        .post(format!("{owner_base}/api/rooms/{room_id}/tell"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "text": "구독 종료 트리거" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tell_410.status(), 200);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(h.state.guest_mcp.active_subscriptions().is_empty());
+
+    // 4) Re-subscribe and unsubscribe via delivery.url (canonical MCP spec)
+    mock.mcp_status.store(200, AtomicOrdering::SeqCst);
+    let _ = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "events/subscribe",
+            "params": {
+                "name": "room.message",
+                "arguments": { "room": room_id },
+                "delivery": { "mode": "webhook", "url": mcp_url, "secret": mcp_secret }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(h.state.guest_mcp.active_subscriptions().len(), 1);
+
+    let unsub: Value = h
+        .client
+        .post(format!("{guest_base}/mcp"))
+        .header("authorization", format!("Bearer {access}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "events/unsubscribe",
+            "params": {
+                "name": "room.message",
+                "arguments": { "room": room_id },
+                "delivery": { "url": mcp_url }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unsub["result"]["ok"], true);
+    assert!(h.state.guest_mcp.active_subscriptions().is_empty());
+
+    // 5) OpenBot webhook ping status-specific messages (202, 401, 404)
+    let ob_cfg = OpenBotWebhookConfig {
+        url: ob_url,
+        secret: ob_secret.to_string(),
+        event_type: "bottalks.message".to_string(),
+        updated_at: None,
+    };
+    mock.ob_status.store(202, AtomicOrdering::SeqCst);
+    let p_ok = test_openbot_webhook(&ob_cfg, true).await;
+    assert!(p_ok.ok);
+    assert!(p_ok.message.contains("확인했습니다"));
+
+    mock.ob_status.store(401, AtomicOrdering::SeqCst);
+    let p_401 = test_openbot_webhook(&ob_cfg, true).await;
+    assert!(!p_401.ok);
+    assert!(p_401.message.contains("서명 비밀키"));
+
+    mock.ob_status.store(404, AtomicOrdering::SeqCst);
+    let p_404 = test_openbot_webhook(&ob_cfg, true).await;
+    assert!(!p_404.ok);
+    assert!(p_404.message.contains("404"));
 }

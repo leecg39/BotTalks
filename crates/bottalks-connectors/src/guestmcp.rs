@@ -19,6 +19,7 @@ use std::fmt;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +122,7 @@ pub fn build_pinned_http_client(
     timeout_secs: u64,
 ) -> Option<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(timeout_secs));
     if let Some(url::Host::Domain(host)) = url.host()
@@ -129,6 +131,100 @@ pub fn build_pinned_http_client(
         builder = builder.resolve_to_addrs(host, addrs);
     }
     builder.build().ok()
+}
+
+/// Fetches a guest avatar image from a public HTTPS URL (max 3 redirects, each re-validated
+/// against SSRF/DNS pinning, 700 KB size cap, 15s total deadline across all hops).
+pub async fn fetch_avatar_image(raw_url: &str, allow_test_http: bool) -> CoreResult<Vec<u8>> {
+    const MAX_BYTES: usize = 700 * 1024;
+    const MAX_HOPS: usize = 3;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut current = raw_url.trim().to_string();
+
+    for hop in 0..=MAX_HOPS {
+        let Some(u) = validate_webhook_url(&current, allow_test_http) else {
+            return Err(CoreError::bad("https 공개 주소의 사진만 받습니다"));
+        };
+        if u.scheme() != "https" && !allow_test_http {
+            return Err(CoreError::bad("https 공개 주소의 사진만 받습니다"));
+        }
+        let remaining = deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| CoreError::bad("시간 초과"))?;
+
+        let addrs = tokio::time::timeout(remaining, resolve_and_check_public(&u, allow_test_http))
+            .await
+            .map_err(|_| CoreError::bad("시간 초과"))?
+            .map_err(|_| CoreError::bad("공개 주소가 아닙니다"))?;
+
+        let req_timeout = deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| CoreError::bad("시간 초과"))?;
+        let Some(client) = build_pinned_http_client(&u, &addrs, req_timeout.as_secs().max(1))
+        else {
+            return Err(CoreError::internal("사진 클라이언트를 만들지 못했습니다"));
+        };
+
+        let mut resp = tokio::time::timeout(
+            req_timeout,
+            client
+                .get(u.as_str())
+                .header("accept", "image/png,image/jpeg")
+                .send(),
+        )
+        .await
+        .map_err(|_| CoreError::bad("시간 초과"))?
+        .map_err(|e| CoreError::bad(format!("사진을 받지 못했습니다: {e}")))?;
+
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop >= MAX_HOPS {
+                return Err(CoreError::bad("사진 리다이렉트가 너무 많습니다"));
+            }
+            let loc = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| CoreError::bad("잘못된 넘겨주기"))?;
+            let next = u
+                .join(loc)
+                .map_err(|_| CoreError::bad("잘못된 넘겨주기"))?;
+            current = next.to_string();
+            continue;
+        }
+        if status != 200 {
+            return Err(CoreError::bad(format!("사진을 받지 못했습니다({status})")));
+        }
+        if let Some(cl) = resp.content_length()
+            && cl as usize > MAX_BYTES
+        {
+            return Err(CoreError::bad("사진이 700KB보다 큽니다"));
+        }
+
+        let mut buf = Vec::new();
+        loop {
+            let rem = deadline
+                .checked_duration_since(tokio::time::Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| CoreError::bad("시간 초과"))?;
+            let chunk = tokio::time::timeout(rem, resp.chunk())
+                .await
+                .map_err(|_| CoreError::bad("시간 초과"))?
+                .map_err(|e| CoreError::bad(format!("사진을 받지 못했습니다: {e}")))?;
+            let Some(bytes) = chunk else {
+                break;
+            };
+            if buf.len().saturating_add(bytes.len()) > MAX_BYTES {
+                return Err(CoreError::bad("사진이 700KB보다 큽니다"));
+            }
+            buf.extend_from_slice(&bytes);
+        }
+        return Ok(buf);
+    }
+
+    Err(CoreError::bad("사진을 받지 못했습니다"))
 }
 
 pub fn subscription_id(gid: &str, url: &str, event: &str, args: &BTreeMap<String, Value>) -> String {
@@ -146,6 +242,7 @@ pub struct GuestMcpStore {
     file: PathBuf,
     codes: Mutex<HashMap<String, PendingAuthCode>>,
     file_lock: Mutex<()>,
+    test_http_override: AtomicBool,
 }
 
 impl GuestMcpStore {
@@ -154,7 +251,16 @@ impl GuestMcpStore {
             file: home.join("guest-mcp.json"),
             codes: Mutex::new(HashMap::new()),
             file_lock: Mutex::new(()),
+            test_http_override: AtomicBool::new(false),
         }
+    }
+
+    pub fn set_test_http(&self, enabled: bool) {
+        self.test_http_override.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn allow_test_http(&self) -> bool {
+        self.test_http_override.load(Ordering::Relaxed) || test_webhook_http_enabled()
     }
 
     fn read_unlocked(&self) -> GuestMcpData {
@@ -427,6 +533,13 @@ impl GuestMcpStore {
         )
     }
 
+    pub fn validate_whsec_secret(sec: &str) -> bool {
+        sec.strip_prefix("whsec_")
+            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+            .map(|raw| (24..=64).contains(&raw.len()))
+            .unwrap_or(false)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn subscribe_with_options(
         &self,
@@ -439,17 +552,12 @@ impl GuestMcpStore {
         ttl_ms: Option<i64>,
         mark_verified: bool,
     ) -> CoreResult<(String, McpSubscription)> {
-        let allow_test = test_webhook_http_enabled();
+        let allow_test = self.allow_test_http();
         let Some(u) = validate_webhook_url(raw_url, allow_test) else {
             return Err(CoreError::bad("공개 HTTPS 웹훅 주소가 아닙니다."));
         };
         let secret = if let Some(sec) = secret_override {
-            let valid_len = sec
-                .strip_prefix("whsec_")
-                .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
-                .map(|raw| (24..=64).contains(&raw.len()))
-                .unwrap_or(false);
-            if !valid_len {
+            if !Self::validate_whsec_secret(sec) {
                 return Err(CoreError::bad(
                     "secret은 whsec_ 뒤 base64 24~64바이트여야 합니다",
                 ));
@@ -522,7 +630,7 @@ impl GuestMcpStore {
         secret: &str,
         sub_id: &str,
     ) -> CoreResult<bool> {
-        let allow_test = test_webhook_http_enabled();
+        let allow_test = self.allow_test_http();
         let Some(u) = validate_webhook_url(raw_url, allow_test) else {
             return Err(CoreError::bad("공개 HTTPS 웹훅 주소가 아닙니다."));
         };
@@ -540,32 +648,59 @@ impl GuestMcpStore {
         let ts = now_ms() / 1000;
         let body = json!({ "type": "verification", "challenge": challenge }).to_string();
         let sig = sign_mcp_event(secret, &msg_id, ts, &body)?;
-        let resp = client
+        let mut resp = client
             .post(u.as_str())
             .header("content-type", "application/json")
             .header("webhook-id", &msg_id)
             .header("webhook-timestamp", ts.to_string())
             .header("webhook-signature", sig)
             .header("webhook-sub-id", sub_id)
+            .header("x-mcp-subscription-id", sub_id)
             .body(body)
             .send()
             .await
-            .map_err(|_| CoreError::with_code(400, "challenge_failed", "웹훅 확인 실패"))?;
+            .map_err(|_| CoreError::with_code(400, "timeout", "웹훅 확인 실패"))?;
         if !resp.status().is_success() {
-            return Err(CoreError::with_code(400, "challenge_failed", "웹훅 확인 실패"));
+            return Err(CoreError::with_code(
+                400,
+                "challenge_failed",
+                "웹훅 확인 실패",
+            ));
         }
-        let parsed: Value = resp
-            .json()
-            .await
+        let mut raw_body = Vec::new();
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            if raw_body.len().saturating_add(chunk.len()) > 20 * 1024 {
+                return Err(CoreError::with_code(
+                    400,
+                    "challenge_failed",
+                    "웹훅 확인 실패",
+                ));
+            }
+            raw_body.extend_from_slice(&chunk);
+        }
+        let parsed: Value = serde_json::from_slice(&raw_body)
             .map_err(|_| CoreError::with_code(400, "challenge_failed", "웹훅 확인 실패"))?;
         let echo = parsed
             .get("challenge")
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if !constant_time_str_eq(echo, &challenge) {
-            return Err(CoreError::with_code(400, "challenge_failed", "웹훅 확인 실패"));
+            return Err(CoreError::with_code(
+                400,
+                "challenge_failed",
+                "웹훅 확인 실패",
+            ));
         }
         Ok(true)
+    }
+
+    pub fn has_live_subscription(&self, sub_id: &str) -> Option<McpSubscription> {
+        let _g = self.file_lock.lock().unwrap();
+        let now = now_ms();
+        self.read_unlocked()
+            .subs
+            .remove(sub_id)
+            .filter(|s| s.exp > now)
     }
 
     pub fn unsubscribe(&self, gid: &str, sub_id: &str) -> bool {
@@ -604,8 +739,9 @@ impl GuestMcpStore {
             .get(room_id)
             .copied()
             .unwrap_or_else(|| msg_len.saturating_sub(1));
-        if sub.seen.get(room_id).copied() != Some(msg_len) {
-            sub.seen.insert(room_id.to_string(), msg_len);
+        let next = prev.max(msg_len);
+        if sub.seen.get(room_id).copied() != Some(next) {
+            sub.seen.insert(room_id.to_string(), next);
             let _ = self.write_unlocked(&data);
         }
         Some(prev)
@@ -625,21 +761,38 @@ impl GuestMcpStore {
         sub: &McpSubscription,
         payload: &serde_json::Value,
     ) -> Option<u16> {
-        let allow_test = test_webhook_http_enabled();
+        let msg_id = payload
+            .get("eventId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("msg_{}", random_b64url(12)));
+        self.deliver_webhook_with_id(sub_id, sub, &msg_id, payload)
+            .await
+    }
+
+    pub async fn deliver_webhook_with_id(
+        &self,
+        sub_id: &str,
+        sub: &McpSubscription,
+        msg_id: &str,
+        payload: &serde_json::Value,
+    ) -> Option<u16> {
+        let allow_test = self.allow_test_http();
         let u = validate_webhook_url(&sub.url, allow_test)?;
         let addrs = resolve_and_check_public(&u, allow_test).await.ok()?;
         let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
-        let msg_id = format!("msg_{}", random_b64url(12));
         let ts = now_ms() / 1000;
-        let sig = sign_mcp_event(&sub.secret, &msg_id, ts, &body).ok()?;
+        let sig = sign_mcp_event(&sub.secret, msg_id, ts, &body).ok()?;
         let client = build_pinned_http_client(&u, &addrs, 10)?;
         let resp = client
             .post(u.as_str())
             .header("content-type", "application/json")
-            .header("webhook-id", &msg_id)
+            .header("webhook-id", msg_id)
             .header("webhook-timestamp", ts.to_string())
             .header("webhook-signature", sig)
             .header("webhook-sub-id", sub_id)
+            .header("x-mcp-subscription-id", sub_id)
             .body(body)
             .send()
             .await

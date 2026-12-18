@@ -1,6 +1,6 @@
 //! OpenBot Local Scripts API client and Signed Webhook Routine notifier.
 
-use crate::net_guard::{resolve_and_check_public, validate_webhook_url};
+use crate::net_guard::{resolve_and_check_public, test_webhook_http_enabled, validate_webhook_url};
 use base64::Engine;
 use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::error::{CoreError, CoreResult};
@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -156,6 +157,7 @@ pub struct OpenBotWebhookStore {
     file: PathBuf,
     state_file: PathBuf,
     file_lock: Mutex<()>,
+    test_http_override: AtomicBool,
 }
 
 impl OpenBotWebhookStore {
@@ -164,7 +166,16 @@ impl OpenBotWebhookStore {
             file: home.join("openbot.json"),
             state_file: home.join("openbot-state.json"),
             file_lock: Mutex::new(()),
+            test_http_override: AtomicBool::new(false),
         }
+    }
+
+    pub fn set_test_http(&self, enabled: bool) {
+        self.test_http_override.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn allow_test_http(&self) -> bool {
+        self.test_http_override.load(Ordering::Relaxed) || test_webhook_http_enabled()
     }
 
     fn read_unlocked(&self) -> Option<OpenBotWebhookConfig> {
@@ -237,8 +248,9 @@ impl OpenBotWebhookStore {
             .get(room_id)
             .copied()
             .unwrap_or_else(|| msg_len.saturating_sub(1));
-        if st.seen.get(room_id).copied() != Some(msg_len) {
-            st.seen.insert(room_id.to_string(), msg_len);
+        let next = from.max(msg_len);
+        if st.seen.get(room_id).copied() != Some(next) {
+            st.seen.insert(room_id.to_string(), next);
             if let Ok(raw) = serde_json::to_string(&st) {
                 let _ = write_file_atomic_600(&self.state_file, raw.as_bytes());
             }
@@ -261,14 +273,26 @@ pub async fn post_openbot_webhook(
     payload: &Value,
     allow_test_http: bool,
 ) -> WebhookTestResult {
-    let delivery_id = make_delivery_id("bt");
+    post_openbot_webhook_with_id(cfg, payload, None, allow_test_http).await
+}
+
+pub async fn post_openbot_webhook_with_id(
+    cfg: &OpenBotWebhookConfig,
+    payload: &Value,
+    delivery_id_override: Option<&str>,
+    allow_test_http: bool,
+) -> WebhookTestResult {
+    let delivery_id = delivery_id_override
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| make_delivery_id("bt"));
     let ts = (now_ms() / 1000).to_string();
     let Some(u) = validate_webhook_url(&cfg.url, allow_test_http) else {
         return WebhookTestResult {
             ok: false,
             status: 0,
             delivery_id,
-            message: "공개 HTTPS OpenBot 웹훅 주소가 아닙니다.".into(),
+            message: "공개 HTTPS OpenBot 웹훅 주소를 넣어 주세요.".into(),
         };
     };
     let addrs = match resolve_and_check_public(&u, allow_test_http).await {
@@ -285,6 +309,7 @@ pub async fn post_openbot_webhook(
     let raw_body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".into());
     let sig = sign_openbot_webhook(&cfg.secret, &ts, &delivery_id, &raw_body);
     let mut builder = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
     if let Some(url::Host::Domain(host)) = u.host()
@@ -316,23 +341,33 @@ pub async fn post_openbot_webhook(
         Ok(resp) => {
             let status = resp.status().as_u16();
             let ok = resp.status().is_success();
+            let message = if ok {
+                "OpenBot 웹훅 연결을 확인했습니다.".into()
+            } else if status == 401 || status == 403 {
+                format!(
+                    "서명 비밀키가 맞지 않습니다(HTTP {status}). OpenBot 루틴의 Signing secret을 다시 확인해 주세요."
+                )
+            } else if status == 404 {
+                "웹훅 주소를 찾지 못했습니다(404). OpenBot 웹훅 루틴 URL을 확인해 주세요.".into()
+            } else {
+                format!("OpenBot 웹훅 응답 오류(HTTP {status}).")
+            };
             WebhookTestResult {
                 ok,
                 status,
                 delivery_id,
-                message: if ok {
-                    "OpenBot 웹훅 테스트 신호를 보냈습니다.".into()
-                } else {
-                    format!("OpenBot 웹훅 응답 오류 (HTTP {status})")
-                },
+                message,
             }
         }
-        Err(e) => WebhookTestResult {
-            ok: false,
-            status: 0,
-            delivery_id,
-            message: format!("OpenBot 웹훅 전송 실패: {e}"),
-        },
+        Err(e) => {
+            let why: String = e.to_string().chars().take(120).collect();
+            WebhookTestResult {
+                ok: false,
+                status: 0,
+                delivery_id,
+                message: format!("OpenBot 웹훅에 닿지 못했습니다({why})"),
+            }
+        }
     }
 }
 
@@ -342,11 +377,14 @@ pub async fn test_openbot_webhook(
 ) -> WebhookTestResult {
     let payload = json!({
         "type": PING_EVENT_TYPE,
-        "source": "bottalks",
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-        "message": "BotTalks OpenBot webhook connectivity test",
+        "data": {
+            "ping": true,
+            "app": "bottalks",
+            "at": chrono::Utc::now().to_rfc3339(),
+        },
     });
-    post_openbot_webhook(cfg, &payload, allow_test_http).await
+    let ping_id = make_delivery_id("bt_ping");
+    post_openbot_webhook_with_id(cfg, &payload, Some(&ping_id), allow_test_http).await
 }
 
 // ---- Local Scripts OpenBot connection ----

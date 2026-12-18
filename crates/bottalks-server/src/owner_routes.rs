@@ -11,7 +11,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bottalks_agents::browser::BROWSER_AGENTS;
 use bottalks_connectors::grok_bot::{grok_bot_data_dir, read_grok_bot_info};
-use bottalks_connectors::net_guard::test_webhook_http_enabled;
 use bottalks_connectors::openbot::{
     read_local_openbot_connection, test_openbot_webhook, validate_webhook_input,
 };
@@ -2920,7 +2919,7 @@ async fn post_setup_openbot(
     let url = body.get("url").and_then(|v| v.as_str()).unwrap_or("");
     let secret = body.get("secret").and_then(|v| v.as_str());
     let event_type = body.get("eventType").and_then(|v| v.as_str());
-    let allow_test = test_webhook_http_enabled();
+    let allow_test = state.openbot_webhook.allow_test_http();
     let st = state
         .openbot_webhook
         .save(url, secret, event_type, allow_test)?;
@@ -2941,7 +2940,7 @@ async fn post_setup_openbot_test(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let existing = state.openbot_webhook.read();
-    let allow_test = test_webhook_http_enabled();
+    let allow_test = state.openbot_webhook.allow_test_http();
     let cfg = if let Some(u) = body.get("url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
         let secret = body.get("secret").and_then(|v| v.as_str());
         let event_type = body.get("eventType").and_then(|v| v.as_str());
