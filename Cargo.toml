@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bottalks-core",
+    "crates/bottalks-scheduler",
+    "crates/bottalks-connectors",
+    "crates/bottalks-agents",
+    "crates/bottalks-remote",
+    "crates/bottalks-server",
+    "crates/bottalks-cli",
+]
+
+[workspace.package]
+version = "1.0.2"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/leecg39/BotTalks"
+
+[workspace.dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+hmac = "0.12"
+libc = "0.2"
+notify = "8"
+p256 = { version = "0.14", features = ["ecdsa", "std"] }
+qrcode = "0.14"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+rust-embed = "8"
+scrypt = { version = "0.11", default-features = false, features = ["simple"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = { version = "1", features = ["derive"] }

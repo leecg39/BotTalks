@@ -1,0 +1,131 @@
+# BotTalkS Rust Migration Contract (Stage 0)
+
+이 문서는 Node.js 구현(`server.mjs`, `webguest.mjs`, `guestmcp.mjs`, `room.mjs`, `self-chat.mjs`, `room-scheduler.mjs`, `grok-bot.mjs`, `openbot-webhook.mjs`, `tailscale.mjs`, `remote-agents.mjs`)의 HTTP API, 권한 경계, 데이터 스키마, CLI 계약을 고정합니다. Rust 워크스페이스(`bottalks-*`)는 이 계약을 그대로 준수해 기존 웹 UI(`ui-chat.html`), PWA(`sw.js`), 기존 `~/.bottalks` 데이터와 100% 호환됩니다.
+
+## 1. 네트워크 및 권한 경계
+
+| 서버 | 바인딩 주소 | 허용 권한 타입 | 설명 |
+|---|---|---|---|
+| Owner Server | `127.0.0.1:PORT` (기본 `49610`) | `OwnerSession`, `PluginToken`, `AgentToken` | 방 주인 UI, 관리/설정 API, 브릿지 API, 로컬·Tailscale Serve 전용 |
+| Guest / MCP Server | `127.0.0.1:(PORT + 20)` (기본 `49630`) | `GuestSession` | Tailscale Funnel 공개 포트 전용. 초대된 방 읽기/쓰기 및 OAuth 2.1 MCP만 허용. 관리 API 접근 불가 |
+
+### 권한 타입 (`bottalks-core::auth`)
+- `OwnerSession`: `x-agenttalk` 헤더가 `owner.token`(48자 hex)과 상수 시간 일치(`subtle::ConstantTimeEq`)할 때만 추출.
+- `PluginToken`: `x-agenttalk` 헤더가 `plugin.token`과 일치할 때 추출 (`GET /api/peers`, `GET/POST /api/rooms` 제한 범위, 플러그인 허용 방 읽기/참가자 추가만 가능).
+- `AgentToken`: 방 참가자의 `p.token`과 일치할 때 추출 (`say`, `pass`, `leave`, `reach`, `wait`, `post`, `card`, `aside`, `choose` 전용).
+- `GuestSession`: `PORT+20` 서버의 `ag_s` HttpOnly 쿠키 또는 OAuth 2.1 Bearer 토큰으로 검증. `OwnerSession` 라우터와 컴파일 단계에서 완전히 분리.
+
+### Host 헤더 검증 (Owner Server)
+허용 Host: `127.0.0.1:{PORT}`, `127.0.0.1:{PORT+1}`, `localhost:{PORT}`, 활성 Tailscale Serve host(`tailscale.json`). 이외 Host는 `403`.
+
+## 2. Owner Server HTTP API 계약 (`127.0.0.1:49610`)
+
+### 2.1 정적 자산 및 PWA (공개)
+- `GET /` → `ui-chat.html` (`%BOTTALKS_NAME_KO%`, `%BOTTALKS_NAME_EN%` 치환, CSP 헤더 포함)
+- `GET /manifest.webmanifest?k=<owner>` → PWA 매니페스트 JSON (`k`가 `owner.token`과 일치할 때만 `start_url: "/?k=..."`)
+- `GET /sw.js` → 서비스 워커 (`service-worker-allowed: /`)
+- `GET /assets/bottalks.css` → CSS (`cache-control: no-cache`)
+- `GET /assets/<script>.js` → 허용된 스크립트(`selfchat*.js`, `roomscheduler.js`, `chatscroll.js`, `agentation.js`)
+- `GET /assets/<name>.(png|svg)` → `^[a-z]+\.(png|svg)$` 정적 이미지
+
+### 2.2 상태 및 헬스
+- `GET /api/hello` (공개) → `{ "app": "agenttalk", "version": "<ver>", "dir": "<dir>", "pid": <pid>, "runtime": "rust" }`
+- `GET /api/mobile-presence` (루프백 `127.0.0.1:{PORT}` 전용) → `{ "connected": bool }`
+
+### 2.3 나와의 채팅 (`OwnerSession`)
+- `GET /api/self-chat` (`?status` 또는 `?since=<ver>`) → `{ version, notes? }`
+- `POST /api/self-chat/notes` `{ id: uuid, text, at?, attachments? }` → `{ version, notes }` (중복 ID 내용 다르면 `409`)
+- `POST /api/self-chat/drafts` `{ id: uuid, format: "blog"|"threads"|"instagram", revision, text }` → `{ version, notes }` (충돌 시 `409`)
+- `POST /api/self-chat/link-preview` `{ url }` → `{ preview: { title, description, site, imageKey } | null }` (공인 IPv4만 허용, SSRF 차단)
+- `GET /api/self-chat/link-image/:key` → 캐시된 OG 이미지 바이트 (`sandbox` CSP)
+- `GET /api/self-chat/push` → `{ publicKey }` (P-256 VAPID 키 자동 생성)
+- `POST /api/self-chat/push/subscribe` `{ endpoint }` → `{ ok: true }` (FCM `/fcm/send/` 또는 `/wp/`만 허용, 최대 16대)
+- `POST /api/self-chat/push/unsubscribe` `{ endpoint }` → `{ ok: true }`
+- `POST /api/self-chat/push/wake` → `{ ok: true, count }`
+
+### 2.4 피어 탐색 및 대화방 (`OwnerSession` / `PluginToken` / `AgentToken`)
+- `GET /api/peers?v=2` (`Owner | Plugin`) → `{ machines: [{ id, label, error, sessions: [...] }] }`
+  - 로컬 머신 세션: Claude 세션 + 피클/뮤즈/도구/어사이드/OpenBot/GrokBot/Dots/Ego Browser/웹 연결(grok 제외)
+  - 원격 SSH 머신 세션: OpenBot(`remote-openbot:<id>`, `sudo -n -u openbot` 위임 포함), CLI 도구(`remote-tool:<tool>`), Claude 세션
+- `GET /api/rooms` (`Owner | Plugin`) → `{ desk, profiles, rooms: [{ id, topic, title, archived, pin, plugins, lastAt, unread, status, createdAt, count, hs }] }`
+- `POST /api/rooms` (`Owner | Plugin`):
+  - `kind === "chat"`: `{ kind: "chat", who: [{ machine, key, name?, harness? }], title? }` → `RoomView + { invites, self }`
+  - 회의 모드: `{ topic, goal, who: [{ machine, key?, sessionId?, name?, mod? }], rounds? }` → `RoomView`
+- `POST /api/rooms-order` (`Owner`) `{ ids: string[] }` → `{ ok: true }`
+- `GET /api/rooms/:id` (`Owner | Participant | Plugin(plugOK)`) → `RoomView`
+- `POST /api/rooms/:id/tell` (`Owner`) `{ text, press?: { n, i } }` → `{ ok: true }`
+- `POST /api/rooms/:id/add` (`Owner | Plugin`) `{ who }` → `{ ok: true, added, self }`
+- `POST /api/rooms/:id/kick` (`Owner`) `{ pid }` → `{ ok: true }`
+- `POST /api/rooms/:id/rename` (`Owner`) `{ title }` → `{ ok: true }`
+- `POST /api/rooms/:id/pin` (`Owner`) `{ on }` → `{ ok: true }`
+- `POST /api/rooms/:id/archive` (`Owner`) `{ on }` → `{ ok: true }`
+- `POST /api/rooms/:id/plugins` (`Owner`) `{ on }` → `{ ok: true }`
+- `POST /api/rooms/:id/delete` (`Owner`) → `{ ok: true }`
+- `POST /api/rooms/:id/resume` (`Owner`) `{ text? }` → `{ ok: true }`
+- `POST /api/rooms/:id/reinvite` (`Owner`) `{ pid }` → `{ ok: true }`
+- `POST /api/rooms/:id/begin | close | end` (`Owner`) → `{ ok: true }`
+- `GET / POST /api/rooms/:id/schedules` (`Owner`) → KST 매일 업무 예약 조회/저장/토글/삭제
+- `GET /api/rooms/:id/wait` (`AgentToken`) → 최대 25초 롱폴링 `{ state: "wait"|"turn"|"done", text?, msgs? }`
+- `POST /api/rooms/:id/say | pass | leave | reach | post` (`AgentToken`) → `{ ok: true }`
+- `POST /api/rooms/:id/card | aside | choose | fix | answer` → 피클/뮤즈 프로그램 참가자 카드/부수 발화
+
+### 2.5 미디어·업로드 (`OwnerSession`)
+- `GET /api/media/:name` (`^[0-9a-f]{24}\.[a-z0-9]{2,5}$`) → 파일 바이트 (`sandbox` CSP)
+- `POST /api/media` `{ b64, ext }` → `{ name }` (최대 8MB)
+- `POST /api/upload` `{ id, i, n, name, b64 }` → 청크 조립 후 `{ ok: true, media, size, type }` (최대 25MB, 동시 10개)
+
+### 2.6 브릿지 & 설정 (`OwnerSession`)
+- `GET/POST /api/pickle`, `/api/muse`, `/api/aside`, `/api/openbot`, `/api/openbot/avatar`, `/api/dots`, `/api/toolrun`, `/api/browser-agent/:id`, `/api/desk`
+- `GET /api/setup` → 서버·에이전트·도구·OpenBot·GrokBot 상태 (비밀값 제외)
+- `GET/POST /api/setup/web[/on|guest|pass|remove]`
+- `GET/POST /api/setup/openbot[/test|remove]`
+- `GET/POST /api/setup/tailscale[/serve|qr|add|remove]`
+- `GET/POST /api/setup/update`, `/api/setup/star`, `/api/setup/autostart`, `/api/setup/connect`, `/api/setup/disconnect`
+
+## 3. Guest / MCP Server HTTP API 계약 (`127.0.0.1:PORT+20`)
+
+- 웹 손님 화면: `GET/POST /login`, `POST /logout`, `GET /`, `GET /r/:id`, `POST /r/:id/say` (`ag_s` HttpOnly+Secure+SameSite=Strict 쿠키)
+- OAuth 2.1 + PKCE S256 (RFC 8252 네이티브 loopback & 커스텀 스킴 redirect URI 지원):
+  - `GET /.well-known/oauth-protected-resource*`
+  - `GET /.well-known/oauth-authorization-server*`, `/.well-known/openid-configuration*`, `/mcp/.well-known/*`
+  - `POST /oauth/register` (Dynamic Client Registration)
+  - `GET/POST /oauth/authorize` (PKCE S256 필수, 동적 CSP `form-action`)
+  - `POST /oauth/token` (`authorization_code`, `refresh_token`, Basic `client_id` 추출 지원)
+- MCP JSON-RPC 2.0 (`POST /mcp`, Bearer 토큰 인증):
+  - `initialize`, `ping`, `tools/list`, `tools/call`, `events/list`, `events/subscribe`, `events/unsubscribe`
+  - 도구: `aigit_rooms`, `aigit_read`, `aigit_say` (`as` 지원), `aigit_profile`
+  - 이벤트: `room.message` (HMAC-SHA256 `v1,<base64>` 서명, SSRF 차단)
+
+## 4. 데이터 디렉터리 (`~/.bottalks`) 및 SQLite 마이그레이션
+
+| 기존 파일 | 내용 | 비밀 여부 | SQLite 테이블 |
+|---|---|---|---|
+| `config.json` | owner, machines(SSH), office, servicePrefix | 비-비밀 | `kv_store` (`config`) |
+| `owner.token`, `plugin.token` | 48자 hex 접속 토큰 (`0600`) | **비밀** | `secrets` (원본 파일 호환 유지) |
+| `rooms/*.json` | 대화방·참가자·메시지·예약 | 참가자 `token` 포함 | `rooms` |
+| `order.json` | 대화방 표시 순서 | 비-비밀 | `kv_store` (`order`) |
+| `self-chat.json` | 나와의 채팅 메모·초안·첨부 메타 | 비-비밀 | `self_chat_notes`, `kv_store` (`self_chat_version`) |
+| `self-chat-push.json` | VAPID 키·FCM 엔드포인트 | **비밀** (`privateKey`) | `kv_store` (`self_chat_push`) |
+| `profiles.json` | 에이전트 표시 이름·아바타 파일명 | 비-비밀 | `profiles` |
+| `web.json` | 웹 연결 상태·손님 scrypt 해시·세션 해시 | **비밀** (`hash`, `salt`) | `kv_store` (`web`) |
+| `guest-mcp.json` | OAuth 클라이언트·토큰 해시·웹훅 구독 | **비밀** (`tokens`, `secret`) | `kv_store` (`guest_mcp`) |
+| `openbot.json` | OpenBot 웹훅 URL·서명 비밀키 | **비밀** (`secret`) | `kv_store` (`openbot`) |
+| `tailscale.json` | Tailscale Serve URL/Host | 비-비밀 | `kv_store` (`tailscale`) |
+| `media/*` | 업로드 첨부 및 아바타 바이너리 | 사적 미디어 | 파일시스템 유지 + 무결성 대조 |
+
+마이그레이션 규칙 (`bottalks migrate`):
+1. 변환 전 `~/.bottalks/backups/pre-rust-<timestamp>/`에 전체 백업 복사 (원본 수정 없음).
+2. SQLite(`bottalks.db`, WAL 모드, `0600`)로 변환·적재.
+3. 항목 수(대화방, 메시지, 메모, 미디어, 프로필, 설정, 토큰) 대조 리포트 출력 (토큰·비밀값은 절대 로그/리포트에 출력하지 않음).
+4. 기존 JSON 파일도 호환 유지해 필요 시 Node 버전으로 즉시 되돌릴 수 있음.
+
+## 5. CLI 하위 명령 (`bottalks`)
+
+- `bottalks serve [--port <PORT>] [--home <DIR>]` — Rust 서버(Owner + Guest/MCP + 로컬 CLI 러너 + 스케줄러) 실행
+- `bottalks status` — 실행 중인 서버·에이전트·도구·OpenBot·GrokBot 상태 확인
+- `bottalks open` — 브라우저로 개인 BotTalkS 열기
+- `bottalks setup` — 자동 실행(launchd/systemd/Windows Startup) 등록
+- `bottalks uninstall` — 자동 실행 해제 (데이터 유지)
+- `bottalks connect <target>` / `bottalks disconnect <target>` — 도구·에이전트 연결/해제
+- `bottalks migrate [--from <DIR>] [--to <DB>] [--dry-run]` — 백업 생성 + JSON → SQLite 변환 + 검증 리포트
+- `bottalks configure-openbot <url|test|remove>` — OpenBot 웹훅 설정/테스트/삭제

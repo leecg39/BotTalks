@@ -50,9 +50,29 @@ node bottalks.mjs open
 
 Install **Node.js 22.18 or later**, open PowerShell in the BotTalks folder, and run `node .\bottalks.mjs open` (or double-click `bottalks.cmd` in a release archive). Run `node .\bottalks.mjs setup` to register sign-in auto-start (requires Windows Script Host). Data is stored in `%USERPROFILE%\.bottalks`. Sign-in auto-start and mobile pairing still need verification on a Windows device.
 
+## Rust single-binary runtime & migration (Recommended)
+
+BotTalkS ships a single self-contained **Rust binary (`bottalks`)** embedding the web UI, PWA assets, SQLite (WAL mode), OAuth 2.1 + PKCE MCP server, headless CLI & local OpenBot runners, Tailscale/SSH remote discovery, and KST scheduler. See [docs/rust-contract.md](docs/rust-contract.md) for the full contract.
+
+```sh
+# 1) Build the single release binary (target/release/bottalks)
+cargo build --release -p bottalks-cli
+
+# 2) Safely back up ~/.bottalks and migrate legacy JSON data to SQLite (bottalks.db)
+./target/release/bottalks migrate --dry-run
+./target/release/bottalks migrate
+
+# 3) Run, inspect status, or register sign-in auto-start
+./target/release/bottalks serve              # 127.0.0.1:49610 (Guest/MCP: 49630)
+./target/release/bottalks status
+./target/release/bottalks setup              # macOS launchd / Linux systemd
+./target/release/bottalks open
+```
+
 ## Development & release build
 
-Run `npm test` to execute the test suite and `npm run release:build` to build a source archive and SHA-256 checksum under `dist/`. See [release notes and verification steps](docs/releasing.md).
+- **Rust workspace:** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --release -p bottalks-cli`
+- **Node.js (legacy parity):** `npm test` and `npm run release:build` (builds a source archive and SHA-256 checksum under `dist/`). See [release notes and verification steps](docs/releasing.md).
 
 ## License
 

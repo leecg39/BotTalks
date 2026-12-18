@@ -103,10 +103,30 @@ node bottalks.mjs uninstall  # 자동 실행 해제 (대화·메모 데이터는
 - **토큰 보호:** 원격 SSH 서버의 OpenBot automation 토큰은 원격 프로세스 메모리 내부에서만 읽고 외부로 출력하거나 로컬에 저장하지 않습니다. Grok Bot 역시 비-비밀 메타데이터(`desktop-status.json`, 로스터·아바타 캐시)만 읽으며 비밀 파일(`sand-secrets.json`, 쿠키 등)에는 접근하지 않습니다.
 - **업데이트:** 새 배포본이나 최신 `main`을 받은 뒤 `node bottalks.mjs setup`과 `node bottalks.mjs open`을 실행합니다.
 
+## Rust 단일 바이너리 실행 및 마이그레이션 (권장)
+
+BotTalkS는 웹 UI·PWA·SQLite(WAL)·OAuth 2.1 MCP·로컬 CLI/OpenBot 실행기·Tailscale/SSH 원격 에이전트·KST 스케줄러를 하나로 담은 **단일 Rust 바이너리(`bottalks`)** 를 제공합니다. 상세 API·보안·데이터 계약은 [docs/rust-contract.md](docs/rust-contract.md)를 참고하세요.
+
+```sh
+# 1) 릴리즈 단일 바이너리 빌드 (target/release/bottalks)
+cargo build --release -p bottalks-cli
+
+# 2) 기존 ~/.bottalks JSON 데이터 안전 백업 + SQLite(bottalks.db) 마이그레이션
+./target/release/bottalks migrate --dry-run
+./target/release/bottalks migrate
+
+# 3) 실행 · 상태 확인 · 자동 실행 등록
+./target/release/bottalks serve              # 기본 127.0.0.1:49610 (손님/MCP: 49630)
+./target/release/bottalks status
+./target/release/bottalks setup              # macOS launchd / Linux systemd 자동 실행 등록
+./target/release/bottalks open               # 브라우저에서 열기
+```
+
+- `bottalks migrate`는 변환 전 `~/.bottalks/backups/pre-rust-<시각>/`에 전체 백업을 먼저 만들고, 기존 JSON 파일은 롤백용으로 보존합니다. 토큰·비밀키는 리포트나 로그에 출력되지 않습니다.
+
 ## 개발과 라이선스
 
-- **요구 사항:** Node.js `>= 22.18` (외부 npm 패키지 없음)
-- **테스트 실행:** `npm test`
-- **소스 배포본 빌드:** `npm run release:build` (`dist/` 아래 배포 아카이브와 SHA-256 체크섬 생성)
+- **Rust 워크스페이스:** `cargo test --workspace` · `cargo clippy --workspace --all-targets -- -D warnings` · `cargo build --release -p bottalks-cli`
+- **Node.js (레거시 호환):** Node.js `>= 22.18` (외부 npm 패키지 없음) · `npm test` · `npm run release:build` (`dist/` 아래 배포 아카이브와 SHA-256 체크섬 생성)
 
 [릴리스 준비 안내](docs/releasing.md) · [MIT 라이선스](LICENSE) · [제3자 고지](THIRD-PARTY-NOTICES.md)

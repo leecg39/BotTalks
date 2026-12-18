@@ -1,0 +1,266 @@
+//! Web Guest store (`web.json`) compatible with Node.js `webguest.mjs` scrypt hashes and sessions.
+
+use base64::Engine;
+use bottalks_core::auth::write_file_atomic_600;
+use bottalks_core::error::{CoreError, CoreResult};
+use bottalks_core::models::now_ms;
+use bottalks_core::secret::constant_time_str_eq;
+use rand::RngCore;
+use scrypt::{scrypt, Params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const PRESETS: &[(&str, &str, &str)] = &[
+    ("pickle", "피클 (웹)", "aigit"),
+    ("keyring", "키링 (웹)", "keyring"),
+    ("dots", "닷츠 (웹)", "dots"),
+    ("grok", "그록봇 (웹)", "grok"),
+    ("openbot", "오픈봇 (웹)", "openbot"),
+];
+
+pub fn preset_info(id: &str) -> Option<(&'static str, &'static str)> {
+    PRESETS
+        .iter()
+        .find(|(pid, _, _)| *pid == id)
+        .map(|(_, name, user)| (*name, *user))
+}
+
+pub fn guest_of(p: &bottalks_core::models::Person) -> Option<&str> {
+    if p.machine == "tool" && p.mux.as_deref() == Some(bottalks_core::models::WEB_MUX) {
+        Some(p.harness.as_deref().unwrap_or("pickle"))
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestSessionRecord {
+    pub h: String,
+    pub exp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebGuestRecord {
+    pub id: String,
+    pub name: String,
+    pub user: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    #[serde(default)]
+    pub sessions: Vec<GuestSessionRecord>,
+}
+
+impl WebGuestRecord {
+    pub fn is_ready(&self) -> bool {
+        self.salt.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+            && self.hash.as_deref().map(|h| !h.is_empty()).unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebConfig {
+    #[serde(default)]
+    pub on: bool,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub guests: Vec<WebGuestRecord>,
+}
+
+fn sha256_hex(input: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    hex::encode(h.finalize())
+}
+
+/// Computes scrypt with Node.js default parameters (N=16384, r=8, p=1, dkLen=32) so existing
+/// `web.json` password hashes created by Node's `crypto.scryptSync(pass, saltHex, 32)` verify identically.
+pub fn scrypt_hash_node_compat(pass: &str, salt: &str) -> String {
+    let params = Params::new(14, 8, 1, 32).expect("valid scrypt params");
+    let clipped: String = pass.chars().take(200).collect();
+    let mut out = [0u8; 32];
+    scrypt(clipped.as_bytes(), salt.as_bytes(), &params, &mut out).expect("scrypt succeeded");
+    hex::encode(out)
+}
+
+pub struct WebStore {
+    file: PathBuf,
+}
+
+impl WebStore {
+    pub fn new(home: &Path) -> Self {
+        Self {
+            file: home.join("web.json"),
+        }
+    }
+
+    pub fn read(&self) -> WebConfig {
+        fs::read_to_string(&self.file)
+            .ok()
+            .and_then(|s| serde_json::from_str::<WebConfig>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn write(&self, cfg: &WebConfig) -> CoreResult<()> {
+        let raw = serde_json::to_string(cfg)
+            .map_err(|e| CoreError::internal(format!("web.json 직렬화 실패: {e}")))?;
+        write_file_atomic_600(&self.file, raw.as_bytes())
+            .map_err(|e| CoreError::internal(format!("web.json 저장 실패: {e}")))
+    }
+
+    pub fn ready_guests(&self) -> Vec<WebGuestRecord> {
+        self.read()
+            .guests
+            .into_iter()
+            .filter(|g| g.is_ready())
+            .collect()
+    }
+
+    pub fn add_guest(&self, id: &str) -> CoreResult<()> {
+        let (name, user) =
+            preset_info(id).ok_or_else(|| CoreError::bad("더할 수 없는 손님입니다"))?;
+        let mut cfg = self.read();
+        if !cfg.guests.iter().any(|g| g.id == id) {
+            cfg.guests.push(WebGuestRecord {
+                id: id.to_string(),
+                name: name.to_string(),
+                user: user.to_string(),
+                salt: None,
+                hash: None,
+                sessions: Vec::new(),
+            });
+            self.write(&cfg)?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_guest(&self, id: &str) -> CoreResult<()> {
+        let mut cfg = self.read();
+        cfg.guests.retain(|g| g.id != id);
+        self.write(&cfg)
+    }
+
+    pub fn new_pass(&self, id: &str) -> CoreResult<(String, String)> {
+        let mut cfg = self.read();
+        let g = cfg
+            .guests
+            .iter_mut()
+            .find(|g| g.id == id)
+            .ok_or_else(|| CoreError::bad("없는 손님입니다"))?;
+        let mut pbytes = [0u8; 15];
+        let mut sbytes = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut pbytes);
+        rand::thread_rng().fill_bytes(&mut sbytes);
+        let pass = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pbytes);
+        let salt = hex::encode(sbytes);
+        let hash = scrypt_hash_node_compat(&pass, &salt);
+        g.salt = Some(salt);
+        g.hash = Some(hash);
+        g.sessions.clear();
+        let user = g.user.clone();
+        self.write(&cfg)?;
+        Ok((user, pass))
+    }
+
+    pub fn check_credentials(&self, user: &str, pass: &str) -> Option<String> {
+        let cfg = self.read();
+        let g = cfg.guests.iter().find(|x| x.is_ready() && x.user == user);
+        let salt = g
+            .and_then(|x| x.salt.as_deref())
+            .unwrap_or("00000000000000000000000000000000");
+        let computed = scrypt_hash_node_compat(pass, salt);
+        let guest = g?;
+        let expected = guest.hash.as_deref()?;
+        if constant_time_str_eq(&computed, expected) {
+            Some(guest.id.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn create_session(&self, guest_id: &str) -> CoreResult<String> {
+        let mut cfg = self.read();
+        let g = cfg
+            .guests
+            .iter_mut()
+            .find(|g| g.id == guest_id)
+            .ok_or_else(|| CoreError::bad("없는 손님입니다"))?;
+        let mut raw = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut raw);
+        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+        let now = now_ms();
+        g.sessions.retain(|s| s.exp > now);
+        if g.sessions.len() >= 20 {
+            let drain = g.sessions.len() - 19;
+            g.sessions.drain(0..drain);
+        }
+        g.sessions.push(GuestSessionRecord {
+            h: sha256_hex(&token),
+            exp: now + 30 * 86_400_000,
+        });
+        self.write(&cfg)?;
+        Ok(token)
+    }
+
+    pub fn who(&self, cookie_token: &str) -> Option<(String, String)> {
+        if cookie_token.is_empty() {
+            return None;
+        }
+        let h = sha256_hex(cookie_token);
+        let now = now_ms();
+        let cfg = self.read();
+        cfg.guests
+            .into_iter()
+            .find(|g| g.is_ready() && g.sessions.iter().any(|s| s.h == h && s.exp > now))
+            .map(|g| (g.id, g.name))
+    }
+
+    pub fn logout(&self, cookie_token: &str) -> CoreResult<()> {
+        if cookie_token.is_empty() {
+            return Ok(());
+        }
+        let h = sha256_hex(cookie_token);
+        let mut cfg = self.read();
+        for g in &mut cfg.guests {
+            g.sessions.retain(|s| s.h != h);
+        }
+        self.write(&cfg)
+    }
+
+    pub fn end_all_sessions(&self) -> CoreResult<()> {
+        let mut cfg = self.read();
+        for g in &mut cfg.guests {
+            g.sessions.clear();
+        }
+        self.write(&cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrypt_matches_and_cookie_sessions_work() {
+        let dir = std::env::temp_dir().join(format!("bottalks-web-{}", rand::random::<u64>()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = WebStore::new(&dir);
+        store.add_guest("grok").unwrap();
+        let (user, pass) = store.new_pass("grok").unwrap();
+        assert_eq!(user, "grok");
+        assert_eq!(store.check_credentials(&user, &pass).as_deref(), Some("grok"));
+        assert!(store.check_credentials(&user, "wrong-password").is_none());
+        let tok = store.create_session("grok").unwrap();
+        assert_eq!(store.who(&tok).unwrap().0, "grok");
+        store.logout(&tok).unwrap();
+        assert!(store.who(&tok).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

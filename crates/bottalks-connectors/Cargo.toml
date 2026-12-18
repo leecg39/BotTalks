@@ -1,0 +1,25 @@
+[package]
+name = "bottalks-connectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+bottalks-core = { path = "../bottalks-core" }
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+notify.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+scrypt.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
