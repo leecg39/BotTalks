@@ -10,6 +10,7 @@ bottalks-core = { path = "../bottalks-core" }
 chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
+libc.workspace = true
 notify.workspace = true
 rand.workspace = true
 regex.workspace = true

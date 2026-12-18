@@ -1,13 +1,13 @@
-use bottalks_connectors::net_guard::is_public_ipv4;
+use bottalks_connectors::net_guard::resolve_and_check_public;
 use bottalks_core::models::now_ms;
 use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, Semaphore, watch};
 use url::Url;
 
 const HTML_LIMIT: usize = 256 * 1024;
@@ -53,14 +53,32 @@ impl<T: Clone> CacheMap<T> {
     fn get(&mut self, key: &str) -> Option<T> {
         let now = now_ms();
         if let Some(entry) = self.map.get(key)
-            && entry.expires > now {
-                return Some(entry.value.clone());
-            }
-        self.map.remove(key);
+            && entry.expires > now
+        {
+            return Some(entry.value.clone());
+        }
+        if self.map.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
         None
     }
 
     fn insert(&mut self, key: String, value: T) {
+        let now = now_ms();
+        // Prune expired entries first
+        let expired: Vec<String> = self
+            .map
+            .iter()
+            .filter(|(_, v)| v.expires <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for ek in expired {
+            self.map.remove(&ek);
+            self.order.retain(|k| k != &ek);
+        }
+        if self.map.contains_key(&key) {
+            self.order.retain(|k| k != &key);
+        }
         while self.map.len() >= CACHE_LIMIT {
             if let Some(oldest) = self.order.pop_front() {
                 self.map.remove(&oldest);
@@ -72,17 +90,20 @@ impl<T: Clone> CacheMap<T> {
         self.map.insert(
             key,
             Timed {
-                expires: now_ms() + LIVE_FOR_MS,
+                expires: now + LIVE_FOR_MS,
                 value,
             },
         );
     }
 }
 
+type InFlightSender = Arc<watch::Sender<Option<Option<LinkPreview>>>>;
+
 #[derive(Clone)]
 pub struct SelfChatLinks {
     previews: Arc<Mutex<CacheMap<Option<LinkPreview>>>>,
     image_urls: Arc<Mutex<CacheMap<Url>>>,
+    in_flight: Arc<Mutex<HashMap<String, InFlightSender>>>,
     permits: Arc<Semaphore>,
 }
 
@@ -97,6 +118,7 @@ impl SelfChatLinks {
         Self {
             previews: Arc::new(Mutex::new(CacheMap::default())),
             image_urls: Arc::new(Mutex::new(CacheMap::default())),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
             permits: Arc::new(Semaphore::new(6)),
         }
     }
@@ -107,14 +129,100 @@ impl SelfChatLinks {
         if let Some(cached) = self.previews.lock().await.get(&key) {
             return cached;
         }
+
+        // Coalesce concurrent requests using watch channel subscribed under lock (zero lost wakeups)
+        enum Role {
+            Leader(InFlightSender),
+            Follower(watch::Receiver<Option<Option<LinkPreview>>>),
+        }
+        let role = {
+            let mut inflight = self.in_flight.lock().await;
+            if let Some(tx) = inflight.get(&key) {
+                Role::Follower(tx.subscribe())
+            } else {
+                let (tx, _rx) = watch::channel(None);
+                let tx = Arc::new(tx);
+                inflight.insert(key.clone(), tx.clone());
+                Role::Leader(tx)
+            }
+        };
+
+        let leader_tx = match role {
+            Role::Follower(mut rx) => {
+                let res_opt = {
+                    let waited = tokio::time::timeout(
+                        Duration::from_secs(7),
+                        rx.wait_for(|v| v.is_some()),
+                    )
+                    .await;
+                    match waited {
+                        Ok(Ok(guard)) => guard.as_ref().cloned(),
+                        _ => None,
+                    }
+                };
+                if let Some(res) = res_opt {
+                    return res;
+                }
+                return self.previews.lock().await.get(&key).flatten();
+            }
+            Role::Leader(tx) => tx,
+        };
+
+        struct InFlightGuard {
+            map: Arc<Mutex<HashMap<String, InFlightSender>>>,
+            key: String,
+            tx: InFlightSender,
+        }
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                let _ = self.tx.send_if_modified(|v| {
+                    if v.is_none() {
+                        *v = Some(None);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                let map = self.map.clone();
+                let key = self.key.clone();
+                let tx = self.tx.clone();
+                if let Ok(mut g) = map.try_lock() {
+                    if g.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &tx)) {
+                        g.remove(&key);
+                    }
+                } else {
+                    tokio::spawn(async move {
+                        let mut g = map.lock().await;
+                        if g.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &tx)) {
+                            g.remove(&key);
+                        }
+                    });
+                }
+            }
+        }
+        let _guard = InFlightGuard {
+            map: self.in_flight.clone(),
+            key: key.clone(),
+            tx: leader_tx.clone(),
+        };
+
         let _permit = self.permits.try_acquire().ok()?;
-        let fetched = fetch_public_bytes(&url, &["text/html", "application/xhtml+xml"], HTML_LIMIT, true).await;
+        let fetched =
+            fetch_public_bytes(&url, &["text/html", "application/xhtml+xml"], HTML_LIMIT, true)
+                .await;
         let result = match fetched {
             Some((final_url, _ct, bytes)) => {
                 let html = String::from_utf8_lossy(&bytes);
                 let fields = parse_open_graph(&html);
-                let title = clean_entity_text(fields.get("og:title").map(|s| s.as_str()).unwrap_or(""), 180);
-                let description = clean_entity_text(fields.get("og:description").map(|s| s.as_str()).unwrap_or(""), 360);
+                let title =
+                    clean_entity_text(fields.get("og:title").map(|s| s.as_str()).unwrap_or(""), 180);
+                let description = clean_entity_text(
+                    fields
+                        .get("og:description")
+                        .map(|s| s.as_str())
+                        .unwrap_or(""),
+                    360,
+                );
                 let raw_img = fields
                     .get("og:image:secure_url")
                     .or_else(|| fields.get("og:image"))
@@ -125,14 +233,18 @@ impl SelfChatLinks {
                     None
                 } else {
                     let image_key = if let Some(iu) = image_url {
-                        let k = hex::encode(Sha256::digest(iu.as_str().as_bytes()))[..32].to_string();
+                        let k = hex::encode(Sha256::digest(iu.as_str().as_bytes()))[..32]
+                            .to_string();
                         self.image_urls.lock().await.insert(k.clone(), iu);
                         Some(k)
                     } else {
                         None
                     };
                     let site_raw = clean_entity_text(
-                        fields.get("og:site_name").map(|s| s.as_str()).unwrap_or(""),
+                        fields
+                            .get("og:site_name")
+                            .map(|s| s.as_str())
+                            .unwrap_or(""),
                         100,
                     );
                     let site = if site_raw.is_empty() {
@@ -151,6 +263,7 @@ impl SelfChatLinks {
             None => None,
         };
         self.previews.lock().await.insert(key, result.clone());
+        let _ = leader_tx.send(Some(result.clone()));
         result
     }
 
@@ -197,45 +310,46 @@ pub fn web_address(value: &str, base: Option<&Url>) -> Option<Url> {
     Some(url)
 }
 
-async fn resolve_public_ipv4(host: &str, port: u16) -> Option<SocketAddr> {
-    let addrs = tokio::net::lookup_host((host, port)).await.ok()?;
-    for sa in addrs {
-        if let IpAddr::V4(v4) = sa.ip()
-            && is_public_ipv4(v4)
-        {
-            return Some(SocketAddr::new(IpAddr::V4(v4), port));
-        }
-    }
-    None
-}
-
 async fn fetch_public_bytes(
     initial: &Url,
     allowed_types: &[&str],
     limit: usize,
     truncate: bool,
 ) -> Option<(Url, String, Vec<u8>)> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(6500);
     let mut current = initial.clone();
     for _ in 0..4 {
+        let rem = deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())?;
+        let addrs = tokio::time::timeout(rem, resolve_and_check_public(&current, false))
+            .await
+            .ok()?
+            .ok()?;
         let host = current.host_str()?.to_string();
-        let port = current.port_or_known_default()?;
-        let pinned = resolve_public_ipv4(&host, port).await?;
-
+        let rem2 = deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())?;
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_millis(6500))
-            .resolve(&host, pinned)
+            .timeout(rem2)
+            .resolve_to_addrs(&host, &addrs)
             .user_agent("BotTalks-Link-Preview/1.0")
             .build()
             .ok()?;
 
-        let mut resp = client
-            .get(current.as_str())
-            .header("accept", allowed_types.join(", "))
-            .header("accept-encoding", "identity")
-            .send()
-            .await
-            .ok()?;
+        let mut resp = tokio::time::timeout(
+            rem2,
+            client
+                .get(current.as_str())
+                .header("accept", allowed_types.join(", "))
+                .header("accept-encoding", "identity")
+                .send(),
+        )
+        .await
+        .ok()?
+        .ok()?;
 
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
@@ -266,13 +380,23 @@ async fn fetch_public_bytes(
             return None;
         }
         let mut buf = Vec::new();
-        while let Ok(Some(chunk)) = resp.chunk().await {
+        loop {
+            let rem_chunk = deadline
+                .checked_duration_since(tokio::time::Instant::now())
+                .filter(|d| !d.is_zero())?;
+            let chunk = tokio::time::timeout(rem_chunk, resp.chunk())
+                .await
+                .ok()?
+                .ok()?;
+            let Some(bytes) = chunk else {
+                break;
+            };
             let avail = limit.saturating_sub(buf.len());
-            if chunk.len() > avail && !truncate {
+            if bytes.len() > avail && !truncate {
                 return None;
             }
-            let take = chunk.len().min(avail);
-            buf.extend_from_slice(&chunk[..take]);
+            let take = bytes.len().min(avail);
+            buf.extend_from_slice(&bytes[..take]);
             if truncate && (buf.len() >= limit || contains_head_end(&buf)) {
                 break;
             }

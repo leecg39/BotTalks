@@ -10,9 +10,9 @@ use bottalks_connectors::grok_bot::{
 };
 use bottalks_connectors::guestmcp::{GuestMcpStore, random_b64url};
 use bottalks_connectors::openbot::{
-    LocalOpenBotAgent, OpenBotWebhookStore, find_local_openbot_avatar, list_local_openbot_agents,
-    make_delivery_id, openbot_automation_dir, post_openbot_webhook_with_id,
-    read_local_openbot_connection, send_local_openbot_turn,
+    DEFAULT_OPENBOT_REPLY_MS, LocalOpenBotAgent, OpenBotWebhookStore, find_local_openbot_avatar,
+    list_local_openbot_agents, make_delivery_id, openbot_automation_dir,
+    post_openbot_webhook_with_id, read_local_openbot_connection, send_local_openbot_turn,
 };
 use bottalks_connectors::webguest::{PRESETS, WebStore, guest_of};
 use bottalks_core::auth::{AuthTokens, write_file_atomic_600};
@@ -21,9 +21,10 @@ use bottalks_core::error::CoreError;
 use bottalks_core::models::{
     Message, PeerMachine, PeerSession, Person, ProfileEntry, Room, SelfChatState, WEB_MUX, now_ms,
 };
+use bottalks_core::secret::SecretString;
 use bottalks_core::room_logic::{
-    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, WakeMode, called, chat_join, chat_leave, chat_pass,
-    chat_post, chat_say, chat_tick, chat_wait_for, normalize_name, post, short_name,
+    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, called, chat_join, chat_leave, chat_pass, chat_say,
+    chat_tick, chat_wait_for, meeting_tick, normalize_name, post, short_name,
 };
 use bottalks_core::store::Store;
 use bottalks_remote::ssh::{
@@ -230,6 +231,9 @@ pub struct AppState {
     pub bridges: Mutex<BridgeState>,
     pub uploads: Mutex<HashMap<String, UploadBuffer>>,
     pub peer_cache: Mutex<PeerCache>,
+    pub peer_refresh_lock: Mutex<()>,
+    pub openbot_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    pub dots_pending: Mutex<Option<(SecretString, i64)>>,
     pub mobile_presence: Mutex<MobilePresence>,
     pub web_store: WebStore,
     pub guest_mcp: GuestMcpStore,
@@ -328,6 +332,9 @@ impl AppState {
             bridges: Mutex::new(BridgeState::default()),
             uploads: Mutex::new(HashMap::new()),
             peer_cache: Mutex::new(PeerCache::default()),
+            peer_refresh_lock: Mutex::new(()),
+            openbot_locks: Mutex::new(HashMap::new()),
+            dots_pending: Mutex::new(None),
             mobile_presence: Mutex::new(MobilePresence::default()),
             web_store,
             guest_mcp,
@@ -1134,29 +1141,43 @@ impl AppState {
     }
 
     pub async fn refresh_peers(self: &Arc<Self>) -> Vec<PeerMachine> {
+        let _refresh_guard = self.peer_refresh_lock.lock().await;
+        // Re-check cache freshness after acquiring lock to prevent refresh stampedes
+        {
+            let c = self.peer_cache.lock().await;
+            if let Some(ref list) = c.list
+                && now_ms() - c.at <= 12_000
+            {
+                return list.clone();
+            }
+        }
         let machines = self.machines.read().await.clone();
-        let mut results = Vec::with_capacity(machines.len());
-        for m in machines {
+        let mut results: Vec<Option<PeerMachine>> = vec![None; machines.len()];
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for (idx, m) in machines.into_iter().enumerate() {
             if m.ssh.is_some() {
-                match discover_remote_peers(&m).await {
-                    Ok(sessions) => {
-                        self.sync_remote_openbot_avatars(m.clone(), &sessions).await;
-                        results.push(PeerMachine {
-                            id: m.id,
-                            label: m.label,
-                            error: None,
-                            sessions,
-                        });
-                    }
-                    Err(err) => {
-                        results.push(PeerMachine {
+                let this = self.clone();
+                join_set.spawn(async move {
+                    let pm = match discover_remote_peers(&m).await {
+                        Ok(sessions) => {
+                            this.sync_remote_openbot_avatars(m.clone(), &sessions).await;
+                            PeerMachine {
+                                id: m.id,
+                                label: m.label,
+                                error: None,
+                                sessions,
+                            }
+                        }
+                        Err(err) => PeerMachine {
                             id: m.id,
                             label: m.label,
                             error: Some(err),
                             sessions: Vec::new(),
-                        });
-                    }
-                }
+                        },
+                    };
+                    (idx, pm)
+                });
             } else {
                 let raw = local_peers();
                 let sessions = raw
@@ -1189,7 +1210,7 @@ impl AppState {
                         })
                     })
                     .collect();
-                results.push(PeerMachine {
+                results[idx] = Some(PeerMachine {
                     id: m.id,
                     label: m.label,
                     error: None,
@@ -1197,10 +1218,18 @@ impl AppState {
                 });
             }
         }
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((idx, pm)) = joined
+                && idx < results.len()
+            {
+                results[idx] = Some(pm);
+            }
+        }
+        let final_list: Vec<PeerMachine> = results.into_iter().flatten().collect();
         let mut cache = self.peer_cache.lock().await;
         cache.at = now_ms();
-        cache.list = Some(results.clone());
-        results
+        cache.list = Some(final_list.clone());
+        final_list
     }
 
     async fn sync_remote_openbot_avatars(
@@ -1243,15 +1272,22 @@ impl AppState {
 
     pub async fn peer_list_v2(self: &Arc<Self>) -> Vec<PeerMachine> {
         self.sync_grok_profiles().await;
-        let cached = {
+        let (cached, needs_bg_refresh) = {
             let mut c = self.peer_cache.lock().await;
-            c.asked = now_ms();
-            if c.list.is_some() && now_ms() - c.at <= 12_000 {
-                c.list.clone()
+            let now = now_ms();
+            c.asked = now;
+            if let Some(ref l) = c.list {
+                (Some(l.clone()), now - c.at > 12_000)
             } else {
-                None
+                (None, false)
             }
         };
+        if needs_bg_refresh && self.peer_refresh_lock.try_lock().is_ok() {
+            let this = self.clone();
+            tokio::spawn(async move {
+                let _ = this.refresh_peers().await;
+            });
+        }
         let mut list = match cached {
             Some(l) => l,
             None => self.refresh_peers().await,
@@ -1987,11 +2023,23 @@ impl AppState {
                                 )),
                             )
                             .await;
-                        if let Ok(Ok(out)) = handle.await {
-                            let txt = out.text.trim().to_string();
-                            if !txt.is_empty() {
-                                state.post_aside_talk(&rid, &pid, &clip_reply(&txt)).await;
+                        match handle.await {
+                            Ok(Ok(out)) => {
+                                let txt = out.text.trim().to_string();
+                                if !txt.is_empty() {
+                                    state.post_aside_talk(&rid, &pid, &clip_reply(&txt)).await;
+                                }
                             }
+                            Ok(Err(e)) => {
+                                state
+                                    .post_aside_talk(
+                                        &rid,
+                                        &pid,
+                                        &clip_reply(&format!("({agent_name}에 묻지 못했습니다: {e})")),
+                                    )
+                                    .await;
+                            }
+                            Err(_) => {}
                         }
                     }
                 }
@@ -2038,28 +2086,51 @@ impl AppState {
                                 )),
                             )
                             .await;
-                        if let Ok(res) = handle.await
-                            && !res.text.trim().is_empty() {
+                        if let Ok(res) = handle.await {
+                            if let Some(err) = res.error {
+                                state
+                                    .post_aside_talk(&rid, &pid, &format!("({agent_name} {err})"))
+                                    .await;
+                            } else if !res.text.trim().is_empty() {
                                 state
                                     .post_aside_talk(&rid, &pid, &clip_reply(res.text.trim()))
                                     .await;
                             }
+                        }
                     }
                 }
             });
         }
 
-        // Spawn local OpenBot Local Scripts tasks
+        // Spawn local OpenBot Local Scripts tasks (serialized per agent_id, with REPLY_MS race + late aside)
         for (pid, agent_name, agent_id, prompt) in tasks_local_ob {
             let state = self.clone();
             let rid = room_id.to_string();
             tokio::spawn(async move {
+                let agent_lock = {
+                    let mut locks = state.openbot_locks.lock().await;
+                    locks
+                        .entry(agent_id.clone())
+                        .or_insert_with(|| Arc::new(Mutex::new(())))
+                        .clone()
+                };
                 let call_ms = std::env::var("OPENBOT_CALL_MS")
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(20 * 60 * 1000);
-                match send_local_openbot_turn(&agent_id, &agent_name, &prompt, call_ms).await {
-                    Ok(txt) => {
+                let reply_ms = std::env::var("OPENBOT_REPLY_MS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(DEFAULT_OPENBOT_REPLY_MS);
+                let aid_run = agent_id.clone();
+                let aname_run = agent_name.clone();
+                // Acquire per-agent serialization lock INSIDE the timed task so reply_ms covers queue wait too
+                let mut handle = tokio::spawn(async move {
+                    let _serial = agent_lock.lock().await;
+                    send_local_openbot_turn(&aid_run, &aname_run, &prompt, call_ms).await
+                });
+                match tokio::time::timeout(Duration::from_millis(reply_ms), &mut handle).await {
+                    Ok(Ok(Ok(txt))) => {
                         let clean = txt.trim().to_string();
                         state
                             .finish_agent_turn(
@@ -2073,7 +2144,7 @@ impl AppState {
                             )
                             .await;
                     }
-                    Err(e) => {
+                    Ok(Ok(Err(e))) => {
                         state
                             .finish_agent_turn(
                                 &rid,
@@ -2081,6 +2152,38 @@ impl AppState {
                                 Some(clip_reply(&format!("({agent_name}에 묻지 못했습니다: {e})"))),
                             )
                             .await;
+                    }
+                    Ok(Err(_)) => {
+                        state.finish_agent_turn(&rid, &pid, None).await;
+                    }
+                    Err(_) => {
+                        state
+                            .finish_agent_turn(
+                                &rid,
+                                &pid,
+                                Some(format!(
+                                    "({agent_name}이(가) OpenBot에서 작업 중입니다. 끝나면 답을 올리겠습니다)"
+                                )),
+                            )
+                            .await;
+                        match handle.await {
+                            Ok(Ok(txt)) => {
+                                let clean = txt.trim().to_string();
+                                if !clean.is_empty() {
+                                    state.post_aside_talk(&rid, &pid, &clip_reply(&clean)).await;
+                                }
+                            }
+                            Ok(Err(e)) => {
+                                state
+                                    .post_aside_talk(
+                                        &rid,
+                                        &pid,
+                                        &clip_reply(&format!("({agent_name}에 묻지 못했습니다: {e})")),
+                                    )
+                                    .await;
+                            }
+                            Err(_) => {}
+                        }
                     }
                 }
             });
@@ -2120,7 +2223,8 @@ impl AppState {
             } else if let Some(t) = text
                 && !t.trim().is_empty()
             {
-                let _ = chat_post(room, pid, &t, WakeMode::None);
+                let pname = room.people[p_idx].name.clone();
+                let _ = post(room, pname, &t, "talk", Some(pid.to_string()));
             }
             Some(room.clone())
         };
@@ -2181,25 +2285,54 @@ impl AppState {
                         let mut rooms = state.rooms.write().await;
                         let now = now_ms();
                         for room in rooms.values_mut() {
-                            let mut changed = false;
-                            if room.status != "done"
-                                && room.is_chat()
-                                && chat_tick(room, now, DEFAULT_JOIN_MS, DEFAULT_TURN_MS)
-                            {
-                                changed = true;
+                            let has_schedules = room
+                                .schedules
+                                .as_ref()
+                                .is_some_and(|s| !s.is_empty());
+                            if room.status == "done" && !has_schedules {
+                                continue;
                             }
-                            if dispatch_room_schedules(room, now) {
+                            let mut draft = room.clone();
+                            let mut changed = false;
+                            if draft.status != "done" {
+                                if draft.is_chat() {
+                                    if chat_tick(&mut draft, now, DEFAULT_JOIN_MS, DEFAULT_TURN_MS) {
+                                        changed = true;
+                                    }
+                                } else if meeting_tick(
+                                    &mut draft,
+                                    now,
+                                    DEFAULT_JOIN_MS,
+                                    DEFAULT_TURN_MS,
+                                ) {
+                                    changed = true;
+                                }
+                            }
+                            if dispatch_room_schedules(&mut draft, now) {
                                 changed = true;
                             }
                             if changed {
-                                changed_ids.push(room.clone());
+                                // Persist draft FIRST so storage failures never cause split-brain
+                                match state.store.save_room(&draft) {
+                                    Ok(()) => {
+                                        let rid = draft.id.clone();
+                                        *room = draft;
+                                        changed_ids.push(rid);
+                                    }
+                                    Err(e) => {
+                                        tracing::error!(
+                                            room_id = %draft.id,
+                                            error = %e,
+                                            "tick/schedule persistence failed; keeping previous room state"
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
-                    for r in changed_ids {
-                        state.save_room(&r).await;
-                        state.bump_room(&r.id).await;
-                        state.dispatch_turns(&r.id).await;
+                    for rid in changed_ids {
+                        state.bump_room(&rid).await;
+                        state.dispatch_turns(&rid).await;
                     }
 
                     // Cleanup expired chunk uploads every 30s

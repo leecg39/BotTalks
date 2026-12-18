@@ -15,14 +15,21 @@ use bottalks_connectors::openbot::{
     read_local_openbot_connection, test_openbot_webhook, validate_webhook_input,
 };
 use bottalks_connectors::webguest::{PRESETS, guest_of};
+use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::error::CoreError;
 use bottalks_core::models::{Message, Person, ProfileEntry, Room, WEB_MUX, now_ms};
 use bottalks_core::room_logic::{
     NewChatMember, WakeMode, chat_add, chat_join, chat_leave, chat_pass, chat_post, chat_say,
-    chat_tell, chat_wait_for, finish_room, new_chat, post as room_post, short_name,
+    chat_tell, chat_wait_for, finish_room, meeting_begin, meeting_close, meeting_join,
+    meeting_leave, meeting_pass, meeting_reach, meeting_reinvite, meeting_resume, meeting_say,
+    meeting_tell, meeting_wait_for, new_chat, new_room, post as room_post, short_name,
 };
-use bottalks_core::secret::constant_time_str_eq;
+use bottalks_core::secret::{SecretString, constant_time_str_eq};
 use bottalks_core::self_chat::{AddNoteInput, SaveDraftInput, add_note, save_draft};
+use bottalks_core::service::{
+    connect_or_disconnect_tool, find_binary, install_autostart_opts, is_autostart_installed,
+    tool_status_all, uninstall_autostart_opts,
+};
 use bottalks_remote::tailscale;
 use bottalks_scheduler::{ScheduleActionInput, apply_schedule_action, snapshot as schedule_snapshot};
 use serde::Deserialize;
@@ -103,26 +110,47 @@ pub fn build_owner_router(state: Arc<AppState>) -> Router {
         .route("/api/rooms/{id}/card", post(post_room_card))
         .route("/api/rooms/{id}/aside", post(post_room_aside))
         .route("/api/rooms/{id}/choose", post(post_room_choose))
-        // Media & chunked upload
-        .route("/api/media", post(post_media))
+        // Media & chunked upload (per-route body limits)
+        .route(
+            "/api/media",
+            post(post_media).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
         .route("/api/media/{name}", get(get_media))
-        .route("/api/upload", post(post_upload))
+        .route(
+            "/api/upload",
+            post(post_upload).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         // Bridges
         .route("/api/pickle", get(bridge_pickle).post(bridge_pickle))
-        .route("/api/pickle/profile", post(post_pickle_profile))
+        .route(
+            "/api/pickle/profile",
+            post(post_pickle_profile).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route("/api/muse", get(bridge_muse).post(bridge_muse))
-        .route("/api/muse/profile", post(post_muse_profile))
+        .route(
+            "/api/muse/profile",
+            post(post_muse_profile).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route("/api/aside", get(bridge_aside).post(bridge_aside))
         .route("/api/openbot", get(bridge_openbot).post(bridge_openbot))
-        .route("/api/openbot/avatar", post(post_openbot_avatar))
+        .route(
+            "/api/openbot/avatar",
+            post(post_openbot_avatar).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route("/api/dots", get(bridge_dots).post(bridge_dots))
         .route("/api/toolrun", get(bridge_toolrun).post(bridge_toolrun))
         .route("/api/browser-agent/{id}", get(bridge_browser_agent))
         .route("/api/desk", get(get_desk).post(post_desk))
         // Setup
         .route("/api/setup", get(get_setup))
-        .route("/api/setup/star", get(get_setup_star))
-        .route("/api/setup/update", get(get_setup_update))
+        .route(
+            "/api/setup/star",
+            get(get_setup_star).post(post_setup_star),
+        )
+        .route(
+            "/api/setup/update",
+            get(get_setup_update).post(post_setup_update),
+        )
         .route("/api/setup/web", get(get_setup_web))
         .route("/api/setup/web/on", post(post_setup_web_on))
         .route("/api/setup/web/guest", post(post_setup_web_guest))
@@ -145,10 +173,24 @@ pub fn build_owner_router(state: Arc<AppState>) -> Router {
             "/api/setup/tailscale/remove",
             post(post_setup_tailscale_remove),
         )
-        .route("/api/setup/autostart", post(post_setup_stub))
-        .route("/api/setup/connect", post(post_setup_stub))
-        .route("/api/setup/disconnect", post(post_setup_stub))
-        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .route("/api/setup/autostart", post(post_setup_autostart))
+        .route("/api/setup/connect", post(post_setup_connect))
+        .route("/api/setup/disconnect", post(post_setup_disconnect))
+        .route("/api/setup/dots/token", post(post_setup_dots_token))
+        .route("/api/setup/dots/pick", post(post_setup_dots_pick))
+        .route(
+            "/api/setup/pickle/passkey/start",
+            post(post_setup_pickle_passkey_start),
+        )
+        .route(
+            "/api/setup/pickle/passkey/cancel",
+            post(post_setup_pickle_passkey_cancel),
+        )
+        .route(
+            "/api/setup/pickle/passkey/status",
+            get(get_setup_pickle_passkey_status),
+        )
+        .layer(DefaultBodyLimit::max(200 * 1024))
         .with_state(state)
 }
 
@@ -349,8 +391,10 @@ async fn get_self_chat(
 async fn post_self_chat_note(
     _owner: ExtractOwner,
     State(state): State<Arc<AppState>>,
-    Json(body): Json<AddNoteInput>,
+    Json(raw): Json<Value>,
 ) -> Result<Response, ApiError> {
+    let body: AddNoteInput =
+        serde_json::from_value(raw).map_err(|_| ApiError::bad("메모 형식이 올바르지 않습니다"))?;
     let media_dir = state.paths.media_dir();
     let mut sc = state.self_chat.lock().await;
     add_note(&mut sc, body, |name| {
@@ -376,8 +420,10 @@ async fn post_self_chat_note(
 async fn post_self_chat_draft(
     _owner: ExtractOwner,
     State(state): State<Arc<AppState>>,
-    Json(body): Json<SaveDraftInput>,
+    Json(raw): Json<Value>,
 ) -> Result<Response, ApiError> {
+    let body: SaveDraftInput =
+        serde_json::from_value(raw).map_err(|_| ApiError::bad("초안 형식이 올바르지 않습니다"))?;
     let mut sc = state.self_chat.lock().await;
     save_draft(&mut sc, body)?;
     let snap = sc.clone();
@@ -461,17 +507,24 @@ async fn post_push_wake(
 
 #[derive(Deserialize)]
 struct PeersQuery {
-    #[allow(dead_code)]
     v: Option<String>,
 }
 
 async fn get_peers(
     _auth: ExtractOwnerOrPlugin,
     State(state): State<Arc<AppState>>,
-    Query(_q): Query<PeersQuery>,
+    Query(q): Query<PeersQuery>,
 ) -> Result<Response, ApiError> {
     let machines = state.peer_list_v2().await;
-    Ok(json_no_store(json!({ "machines": machines })))
+    if q.v.as_deref() == Some("2") {
+        Ok(json_no_store(json!({ "machines": machines })))
+    } else {
+        let peers: Vec<_> = machines
+            .iter()
+            .flat_map(|m| m.sessions.iter().cloned())
+            .collect();
+        Ok(json_no_store(json!({ "peers": peers, "machines": machines })))
+    }
 }
 
 // ---------- Rooms List & Create ----------
@@ -795,15 +848,251 @@ async fn post_rooms(
         state.save_room(&room).await;
         state.desk_notify.notify_waiters();
 
+        let invites = build_room_invites(&room, state.port);
         let mut view = state.room_view(&room, is_plugin).await;
         if let Some(obj) = view.as_object_mut() {
-            obj.insert("invites".to_string(), json!([]));
+            obj.insert("invites".to_string(), Value::Array(invites));
             obj.insert("self".to_string(), Value::Array(scodes));
         }
         return Ok(json_no_store(view));
     }
 
-    Err(ApiError::bad("kind: \"chat\" 형식으로 대화방을 열어 주세요"))
+    // Meeting / Goal room creation (owner-only, >= 2 participants)
+    let topic: String = body
+        .get("topic")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    if topic.is_empty() {
+        return Err(ApiError::bad("회의 주제를 적어 주세요"));
+    }
+    let goal: String = body
+        .get("goal")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(500)
+        .collect();
+    let rounds = body
+        .get("rounds")
+        .and_then(|v| v.as_u64())
+        .filter(|n| *n > 0)
+        .map(|n| n.clamp(1, 20) as u32);
+    let want = body
+        .get("who")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if want.len() < 2 || want.len() > 10 {
+        return Err(ApiError::bad("회의 참가자를 2~10명 골라 주세요"));
+    }
+    let all_sessions: Vec<_> = state
+        .peer_list_v2()
+        .await
+        .into_iter()
+        .flat_map(|m| m.sessions)
+        .collect();
+    let mut members: Vec<NewChatMember> = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut explicit_mods: Vec<usize> = Vec::new();
+    for w in &want {
+        let machine = w.get("machine").and_then(|v| v.as_str()).unwrap_or("");
+        let key = w.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        let is_mod_flag = w.get("mod").and_then(|v| v.as_bool()) == Some(true);
+        if let Some(found) = all_sessions
+            .iter()
+            .find(|y| y.machine == machine && y.key == key)
+        {
+            if found.machine != "local"
+                && found.machine != ORCA
+                && !is_program_machine(&found.machine)
+                && found.remote.is_none()
+                && found.bridge_session_id.is_none()
+            {
+                return Err(ApiError::bad(format!(
+                    "{}: 원격 제어가 꺼져 있어 초대가 닿지 않습니다",
+                    found.name
+                )));
+            }
+            let dedup = format!("{}:{}", found.machine, found.key);
+            if !seen_keys.insert(dedup) {
+                continue;
+            }
+            if is_mod_flag {
+                explicit_mods.push(members.len());
+            }
+            members.push(NewChatMember {
+                name: found.name.clone(),
+                session_id: found.session_id.clone(),
+                machine: found.machine.clone(),
+                bridge: if found.machine == "local" {
+                    None
+                } else {
+                    found.bridge_session_id.clone()
+                },
+                orca: found.orca.clone(),
+                remote: found.remote.clone(),
+                harness: Some(found.harness.clone()),
+                mux: Some(found.mux.clone()),
+                app_id: if found.machine == "local" {
+                    found.app_id.clone()
+                } else {
+                    None
+                },
+            });
+        } else if let Some(raw_name) = w
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let m_clean = if machine.is_empty() { "local" } else { machine };
+            let dedup = format!("{m_clean}:{raw_name}");
+            if !seen_keys.insert(dedup) {
+                continue;
+            }
+            if is_mod_flag {
+                explicit_mods.push(members.len());
+            }
+            members.push(NewChatMember {
+                name: raw_name.chars().take(60).collect(),
+                session_id: w.get("sessionId").and_then(|v| v.as_str()).map(str::to_string),
+                machine: m_clean.to_string(),
+                bridge: None,
+                orca: None,
+                remote: None,
+                harness: w.get("harness").and_then(|v| v.as_str()).map(str::to_string),
+                mux: w.get("mux").and_then(|v| v.as_str()).map(str::to_string),
+                app_id: None,
+            });
+        } else {
+            return Err(ApiError::bad("보관했거나 없는 세션입니다"));
+        }
+    }
+    if members.len() < 2 {
+        return Err(ApiError::bad("서로 다른 회의 참가자를 2명 이상 골라 주세요"));
+    }
+    if explicit_mods.len() > 1 {
+        return Err(ApiError::bad("진행자는 한 명만 고를 수 있습니다"));
+    }
+    let mod_idx = if let Some(&idx) = explicit_mods.first() {
+        idx
+    } else if let Some(raw_mod) = body.get("mod").and_then(|v| v.as_u64()) {
+        let idx = raw_mod as usize;
+        if idx >= members.len() {
+            return Err(ApiError::bad("진행자 번호가 올바르지 않습니다"));
+        }
+        idx
+    } else {
+        0
+    };
+    if members[mod_idx].machine == PICKLE {
+        return Err(ApiError::bad("피클은 회의 진행자를 맡을 수 없습니다"));
+    }
+    let room = new_room(topic, goal, rounds, members, mod_idx);
+    let rid = room.id.clone();
+    let invites = build_room_invites(&room, state.port);
+    state.rooms.write().await.insert(rid.clone(), room.clone());
+    state.save_room(&room).await;
+    state.desk_notify.notify_waiters();
+
+    let mut view = state.room_view(&room, false).await;
+    if let Some(obj) = view.as_object_mut() {
+        obj.insert("invites".to_string(), Value::Array(invites));
+    }
+    Ok(json_no_store(view))
+}
+
+fn format_invite_text(
+    is_chat: bool,
+    room_id: &str,
+    title: &str,
+    goal: &str,
+    p: &Person,
+    port: u16,
+) -> String {
+    let code = format!("{}.{}.{}", port, room_id, p.token.as_deref().unwrap_or(""));
+    if is_chat {
+        format!(
+            "봇톡스 대화방 초대({title}). 아래 명령으로 참가해 주세요:\n\
+             `bottalks wait {code}` (차례 대기)\n\
+             `bottalks say {code} \"내용\"` (말하기)\n\
+             `bottalks pass {code}` (넘기기)\n\
+             `bottalks leave {code}` (나가기)"
+        )
+    } else {
+        let goal_line = if goal.is_empty() {
+            String::new()
+        } else {
+            format!("\n목표: {goal}")
+        };
+        format!(
+            "봇톡스 회의 초대({title}){goal_line}\n\
+             `bottalks wait {code}` / `bottalks say {code} \"내용\"` / `bottalks pass {code}` / `bottalks reach {code}` / `bottalks leave {code}`"
+        )
+    }
+}
+
+fn build_room_invites(room: &Room, port: u16) -> Vec<Value> {
+    let title = room.title.as_deref().unwrap_or(&room.topic);
+    let is_chat = room.is_chat();
+    room.people
+        .iter()
+        .filter(|p| {
+            !is_program_machine(&p.machine)
+                && p.machine != ORCA
+                && p.machine != "tool"
+                && p.remote.is_none()
+                && p.state == "invited"
+        })
+        .map(|p| {
+            let code = format!("{}.{}.{}", port, room.id, p.token.as_deref().unwrap_or(""));
+            let (to, via) = if let Some(ref b) = p.bridge {
+                (format!("bridge:{b}"), "bridge")
+            } else if let Some(ref app) = p.app_id {
+                (app.clone(), "app")
+            } else {
+                (p.name.clone(), "name")
+            };
+            let invite_txt = format_invite_text(is_chat, &room.id, title, &room.goal, p, port);
+            json!({
+                "room": room.id,
+                "pid": p.id,
+                "to": to,
+                "via": via,
+                "name": p.name,
+                "code": code,
+                "message": invite_txt,
+                "inviteText": invite_txt,
+            })
+        })
+        .collect()
+}
+
+fn keep_src(raw: Option<Value>) -> Option<Value> {
+    let arr = raw?.as_array()?.clone();
+    let cleaned: Vec<Value> = arr
+        .into_iter()
+        .take(10)
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let id = obj.get("id")?.as_str()?.trim();
+            if id.is_empty() || id.chars().count() >= 200 {
+                return None;
+            }
+            let n = obj.get("n").and_then(|v| v.as_u64()).unwrap_or(0).min(20);
+            Some(json!({ "id": id, "n": n }))
+        })
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(Value::Array(cleaned))
+    }
 }
 
 fn preview_person(inp: &NewChatMember) -> Person {
@@ -915,6 +1204,7 @@ async fn post_room_tell(
             .to_string();
         let mut ctx: Option<Value> = None;
 
+        let mut press_chosen: Option<(usize, usize)> = None;
         if let Some(press) = body.get("press").and_then(|v| v.as_object())
             && let (Some(n), Some(i)) = (
                 press.get("n").and_then(|v| v.as_u64()).map(|x| x as usize),
@@ -931,7 +1221,7 @@ async fn post_room_tell(
                 return Err(ApiError::bad("누를 수 없는 단추입니다"));
             }
             text = ps[i].clone();
-            room.messages[m_idx].chosen = Some(i);
+            press_chosen = Some((m_idx, i));
             let by_id = room.messages[m_idx].by.clone();
             let author_is_muse = by_id.as_deref().is_some_and(|bid| {
                 room.people
@@ -961,7 +1251,14 @@ async fn post_room_tell(
             }
         }
 
-        chat_tell(room, &text, ctx, None)?;
+        if room.is_chat() {
+            chat_tell(room, &text, ctx, None)?;
+        } else {
+            meeting_tell(room, &text)?;
+        }
+        if let Some((m_idx, i)) = press_chosen {
+            room.messages[m_idx].chosen = Some(i);
+        }
         room.clone()
     };
     state.save_room(&saved).await;
@@ -1286,17 +1583,25 @@ async fn post_room_resume(
         let room = rooms
             .get_mut(&id)
             .ok_or_else(|| ApiError::not_found("없는 방"))?;
-        room.status = "talking".to_string();
-        room.ended_at = None;
-        room.resumed = Some(room.resumed.unwrap_or(0) + 1);
-        if !text.trim().is_empty() {
-            chat_tell(room, text, None, None)?;
+        if room.is_chat() {
+            room.status = "talking".to_string();
+            room.ended_at = None;
+            room.resumed = Some(room.resumed.unwrap_or(0) + 1);
+            if !text.trim().is_empty() {
+                chat_tell(room, text, None, None)?;
+            }
+        } else {
+            let now = now_ms();
+            meeting_resume(room, text, |p| {
+                p.wait_at.is_some_and(|w| now - w < 60_000)
+            })?;
         }
         room.clone()
     };
     state.save_room(&saved).await;
     state.bump_room(&saved.id).await;
     state.dispatch_turns(&saved.id).await;
+    state.desk_notify.notify_waiters();
     Ok(json_no_store(json!({ "ok": true })))
 }
 
@@ -1312,19 +1617,24 @@ async fn post_room_reinvite(
         let room = rooms
             .get_mut(&id)
             .ok_or_else(|| ApiError::not_found("없는 방"))?;
-        let p = room
-            .people
-            .iter_mut()
-            .find(|x| x.id == pid)
-            .ok_or_else(|| ApiError::not_found("없는 참가자"))?;
-        p.state = "invited".to_string();
-        p.handed = None;
-        p.leased = None;
-        p.error = None;
+        if room.is_chat() {
+            let p = room
+                .people
+                .iter_mut()
+                .find(|x| x.id == pid)
+                .ok_or_else(|| ApiError::not_found("없는 참가자"))?;
+            p.state = "invited".to_string();
+            p.handed = Some(false);
+            p.leased = Some(0);
+            p.error = None;
+        } else {
+            meeting_reinvite(room, pid)?;
+        }
         room.clone()
     };
     state.save_room(&saved).await;
     state.bump_room(&saved.id).await;
+    state.desk_notify.notify_waiters();
     Ok(json_no_store(json!({ "ok": true })))
 }
 
@@ -1338,8 +1648,12 @@ async fn post_room_begin(
         let room = rooms
             .get_mut(&id)
             .ok_or_else(|| ApiError::not_found("없는 방"))?;
-        if room.status == "waiting" {
-            room.status = "talking".to_string();
+        if room.is_chat() {
+            if room.status == "waiting" {
+                room.status = "talking".to_string();
+            }
+        } else {
+            meeting_begin(room)?;
         }
         room.clone()
     };
@@ -1358,7 +1672,11 @@ async fn post_room_close(
         let room = rooms
             .get_mut(&id)
             .ok_or_else(|| ApiError::not_found("없는 방"))?;
-        room.status = "closing".to_string();
+        if room.is_chat() {
+            room.status = "closing".to_string();
+        } else {
+            meeting_close(room);
+        }
         room.clone()
     };
     state.save_room(&saved).await;
@@ -1562,6 +1880,9 @@ async fn get_room_schedules(
     let room = rooms
         .get(&id)
         .ok_or_else(|| ApiError::not_found("없는 방"))?;
+    if !room.is_chat() {
+        return Err(ApiError::bad("대화방에서만 예약을 쓸 수 있습니다"));
+    }
     let snap = schedule_snapshot(room, now_ms());
     Ok(json_no_store(
         serde_json::to_value(snap).unwrap_or_else(|_| json!({})),
@@ -1572,19 +1893,26 @@ async fn post_room_schedules(
     _owner: ExtractOwner,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(body): Json<ScheduleActionInput>,
+    Json(raw): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let (snap, saved) = {
+    let body: ScheduleActionInput = serde_json::from_value(raw)
+        .map_err(|_| ApiError::bad("예약 요청 형식이 올바르지 않습니다"))?;
+    let snap = {
         let mut rooms = state.rooms.write().await;
         let room = rooms
             .get_mut(&id)
             .ok_or_else(|| ApiError::not_found("없는 방"))?;
-        let (changed, snap) = apply_schedule_action(room, body, now_ms())?;
-        (snap, if changed { Some(room.clone()) } else { None })
+        let mut draft = room.clone();
+        let (changed, snap) = apply_schedule_action(&mut draft, body, now_ms())?;
+        if changed {
+            state
+                .store
+                .save_room(&draft)
+                .map_err(|_| ApiError(CoreError::internal("예약을 저장하지 못했습니다")))?;
+            *room = draft;
+        }
+        snap
     };
-    if let Some(r) = saved {
-        state.save_room(&r).await;
-    }
     Ok(json_no_store(
         serde_json::to_value(snap).unwrap_or_else(|_| json!({})),
     ))
@@ -1627,7 +1955,11 @@ async fn get_room_wait(
         if let Some(p) = room.people.iter_mut().find(|x| x.id == pid) {
             p.wait_at = Some(now_ms());
         }
-        chat_join(room, &pid);
+        if room.is_chat() {
+            chat_join(room, &pid);
+        } else {
+            meeting_join(room, &pid);
+        }
         let clone = room.clone();
         drop(rooms);
         state.save_room(&clone).await;
@@ -1639,10 +1971,16 @@ async fn get_room_wait(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
     loop {
         let notified = notifier.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         {
             let mut rooms = state.rooms.write().await;
             if let Some(room) = rooms.get_mut(&id) {
-                let res = chat_wait_for(room, &pid, &owner_lbl);
+                let res = if room.is_chat() {
+                    chat_wait_for(room, &pid, &owner_lbl)
+                } else {
+                    meeting_wait_for(room, &pid)
+                };
                 if res.state != "wait" {
                     let clone = room.clone();
                     drop(rooms);
@@ -1670,7 +2008,7 @@ async fn post_room_say(
     let pid = resolve_participant_id(&state, &id, &caller.raw_token).await?;
     let req_id = body.get("req").and_then(|v| v.as_str()).map(|s| s.to_string());
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
-    let src = body.get("src").cloned();
+    let src = keep_src(body.get("src").cloned());
 
     let saved = {
         let mut rooms = state.rooms.write().await;
@@ -1683,7 +2021,11 @@ async fn post_room_say(
         {
             return Ok(json_no_store(json!({ "ok": true })));
         }
-        chat_say(room, &pid, text)?;
+        if room.is_chat() {
+            chat_say(room, &pid, text)?;
+        } else {
+            meeting_say(room, &pid, text)?;
+        }
         if let Some(p) = room.people.iter_mut().find(|x| x.id == pid) {
             if is_program_machine(&p.machine)
                 && let Some(src_val) = src
@@ -1720,7 +2062,11 @@ async fn post_room_pass(
         {
             return Ok(json_no_store(json!({ "ok": true })));
         }
-        chat_pass(room, &pid)?;
+        if room.is_chat() {
+            chat_pass(room, &pid)?;
+        } else {
+            meeting_pass(room, &pid)?;
+        }
         if let Some(p) = room.people.iter_mut().find(|x| x.id == pid) {
             p.last_req = req_id;
         }
@@ -1743,7 +2089,11 @@ async fn post_room_leave(
         let room = rooms
             .get_mut(&id)
             .ok_or_else(|| ApiError::not_found("없는 방"))?;
-        chat_leave(room, &pid, "나감");
+        if room.is_chat() {
+            chat_leave(room, &pid, "나감");
+        } else {
+            meeting_leave(room, &pid, "나감");
+        }
         room.clone()
     };
     state.save_room(&saved).await;
@@ -1757,8 +2107,21 @@ async fn post_room_reach(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let _pid = resolve_participant_id(&state, &id, &caller.raw_token).await?;
-    Err(ApiError::bad("대화방에는 진행자가 없습니다"))
+    let pid = resolve_participant_id(&state, &id, &caller.raw_token).await?;
+    let saved = {
+        let mut rooms = state.rooms.write().await;
+        let room = rooms
+            .get_mut(&id)
+            .ok_or_else(|| ApiError::not_found("없는 방"))?;
+        if room.is_chat() {
+            return Err(ApiError::bad("대화방에는 진행자가 없습니다"));
+        }
+        meeting_reach(room, &pid)?;
+        room.clone()
+    };
+    state.save_room(&saved).await;
+    state.bump_room(&saved.id).await;
+    Ok(json_no_store(json!({ "ok": true })))
 }
 
 async fn post_room_post(
@@ -1782,7 +2145,7 @@ async fn post_room_post(
         if !is_tool {
             return Err(ApiError::forbidden("권한 없음"));
         }
-        chat_post(room, &pid, text, WakeMode::None)?;
+        chat_post(room, &pid, text, WakeMode::Full)?;
         room.clone()
     };
     let n = saved.messages.len();
@@ -2024,7 +2387,7 @@ async fn post_room_aside(
 ) -> Result<Response, ApiError> {
     let pid = resolve_participant_id(&state, &id, &caller.raw_token).await?;
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
-    let src = body.get("src").cloned();
+    let src = keep_src(body.get("src").cloned());
     let saved = {
         let mut rooms = state.rooms.write().await;
         let room = rooms
@@ -2628,6 +2991,10 @@ async fn lease_desk_invites(state: &AppState) -> Vec<Value> {
                 continue;
             }
             let mut touched = false;
+            let is_chat = r.is_chat();
+            let rid_s = r.id.clone();
+            let title_s = r.title.clone().unwrap_or_else(|| r.topic.clone());
+            let goal_s = r.goal.clone();
             for p in &mut r.people {
                 if out.len() >= 10 {
                     break;
@@ -2651,13 +3018,18 @@ async fn lease_desk_invites(state: &AppState) -> Vec<Value> {
                 } else {
                     (p.name.clone(), "name")
                 };
+                let code = format!("{}.{}.{}", state.port, rid_s, p.token.as_deref().unwrap_or(""));
+                let invite_txt =
+                    format_invite_text(is_chat, &rid_s, &title_s, &goal_s, p, state.port);
                 out.push(json!({
-                    "room": r.id,
+                    "room": rid_s,
                     "pid": p.id,
                     "to": to,
                     "via": via,
                     "name": p.name,
-                    "message": format!("봇톡스 대화방 초대: {}", r.title.as_deref().unwrap_or(&r.topic)),
+                    "code": code,
+                    "message": invite_txt,
+                    "inviteText": invite_txt,
                 }));
             }
             if touched {
@@ -2709,19 +3081,23 @@ async fn get_setup(
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
     state.sync_grok_profiles().await;
-    let tools_avail = state.cli_runner.list_available().await;
-    let has_tool = |id: &str| tools_avail.iter().any(|t| t.tool == id);
+    let tools_status = tokio::task::spawn_blocking(tool_status_all)
+        .await
+        .unwrap_or_default();
     let web_cfg = state.web_store.read();
     let web_guests = state.web_store.ready_guests();
     let grok_info = read_grok_bot_info(&grok_bot_data_dir());
     let ob_local = read_local_openbot_connection();
     let ob_wh = state.openbot_webhook.status();
-
-    let tools_map = json!({
-        "claude": { "label": "Claude Code", "found": has_tool("claude"), "connected": has_tool("claude") },
-        "codex": { "label": "Codex", "found": has_tool("codex"), "connected": has_tool("codex") },
-        "gemini": { "label": "Gemini CLI", "found": has_tool("gemini"), "connected": has_tool("gemini") },
-    });
+    let bridges = state.bridges.lock().await;
+    let now = now_ms();
+    let pickle_running = now - bridges.pickle_seen < 35_000;
+    let muse_running = now - bridges.muse_seen < 35_000;
+    let aside_running = now - bridges.aside_seen < 60_000;
+    let dots_running = now - bridges.dots_seen < 35_000;
+    let ob_running = ob_local.is_some() || now - bridges.openbot_seen < 60_000;
+    let browser_seen = bridges.browser_seen.clone();
+    drop(bridges);
 
     let grok_json = json!({
         "installed": grok_info.installed,
@@ -2729,28 +3105,131 @@ async fn get_setup(
         "signedIn": grok_info.signed_in,
         "appVersion": grok_info.app_version,
         "count": grok_info.agents.len(),
+        "agentCount": grok_info.agents.len(),
         "primary": grok_info.primary,
         "agents": grok_info.agents,
         "webOn": web_cfg.on,
         "webGuest": web_guests.iter().any(|g| g.id == "grok"),
     });
 
+    let ob_local_ready = ob_local.is_some();
+    let ob_local_why = if ob_local_ready {
+        Value::Null
+    } else {
+        json!("OpenBot 앱을 켜고 에이전트 설정 › 권한에서 Local scripts를 켜 주세요.")
+    };
     let openbot_json = json!({
+        "configured": ob_wh.configured,
+        "url": ob_wh.url,
+        "eventType": ob_wh.event_type,
+        "hasSecret": ob_wh.has_secret,
+        "updatedAt": ob_wh.updated_at,
+        "webOn": web_cfg.on,
+        "webGuest": web_guests.iter().any(|g| g.id == "openbot"),
+        "localReady": ob_local_ready,
+        "localConnected": ob_local_ready,
+        "localRunning": ob_running,
+        "localWhy": ob_local_why,
         "local": {
-            "ok": ob_local.is_some(),
-            "connected": ob_local.is_some(),
-            "running": ob_local.is_some(),
+            "ok": ob_local_ready,
+            "connected": ob_local_ready,
+            "running": ob_running,
         },
         "webhook": ob_wh,
     });
 
+    let pickle_logged = state.paths.home.join("pickle-session.json").exists();
+    let ego_bin = std::env::var_os("EGO_BROWSER_BIN")
+        .filter(|s| !s.is_empty())
+        .is_some()
+        || find_binary("ego-browser").is_some();
+    let aside_bin = std::env::var_os("ASIDE_BIN")
+        .filter(|s| !s.is_empty())
+        .is_some()
+        || find_binary("aside").is_some();
     let dots_connected = read_dots_config(&state.paths.home).is_some();
-    let agents_map = json!({
-        "pickle": { "label": "피클", "connected": false, "running": now_ms() - state.bridges.lock().await.pickle_seen < 35_000, "ready": false, "need": "login", "why": null },
-        "muse": { "label": "뮤즈", "connected": false, "running": now_ms() - state.bridges.lock().await.muse_seen < 35_000, "ready": false, "need": null, "why": null },
-        "aside": { "label": "어사이드", "connected": false, "running": now_ms() - state.bridges.lock().await.aside_seen < 60_000, "ready": false, "need": null, "why": null },
-        "dots": { "label": "Dots", "connected": dots_connected, "running": now_ms() - state.bridges.lock().await.dots_seen < 35_000, "ready": dots_connected, "need": if dots_connected { Value::Null } else { json!("token") }, "why": null },
-    });
+
+    let mut agents_obj = serde_json::Map::new();
+    agents_obj.insert(
+        "pickle".to_string(),
+        json!({
+            "label": "피클",
+            "connected": pickle_logged,
+            "running": pickle_running,
+            "ready": pickle_logged,
+            "need": if pickle_logged { Value::Null } else { json!("login") },
+            "why": Value::Null,
+        }),
+    );
+    agents_obj.insert(
+        "muse".to_string(),
+        json!({
+            "label": "뮤즈",
+            "connected": state.paths.home.join("muse-ego.json").exists(),
+            "running": muse_running,
+            "ready": ego_bin,
+            "need": if ego_bin { Value::Null } else { json!("install") },
+            "why": if ego_bin { Value::Null } else { json!("Ego Browser CLI가 필요합니다.") },
+        }),
+    );
+    agents_obj.insert(
+        "aside".to_string(),
+        json!({
+            "label": "어사이드",
+            "connected": aside_running,
+            "running": aside_running,
+            "ready": aside_bin,
+            "need": if aside_bin { Value::Null } else { json!("install") },
+            "why": if aside_bin { Value::Null } else { json!("Aside CLI가 필요합니다.") },
+        }),
+    );
+    agents_obj.insert(
+        "dots".to_string(),
+        json!({
+            "label": "Dots",
+            "connected": dots_connected,
+            "running": dots_running,
+            "ready": dots_connected,
+            "need": if dots_connected { Value::Null } else { json!("token") },
+            "why": Value::Null,
+        }),
+    );
+    for agent in BROWSER_AGENTS {
+        let cfg_exists = state
+            .paths
+            .home
+            .join(format!("{}.json", agent.machine))
+            .exists();
+        let is_running = browser_seen
+            .get(agent.machine)
+            .is_some_and(|t| now - *t < 35_000);
+        agents_obj.insert(
+            agent.machine.to_string(),
+            json!({
+                "label": agent.label,
+                "connected": cfg_exists || is_running,
+                "running": is_running,
+                "ready": ego_bin,
+                "need": if ego_bin { Value::Null } else { json!("install") },
+                "why": if ego_bin { Value::Null } else { json!("Ego Browser CLI가 필요합니다.") },
+            }),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let ws_ok = state.paths.home.join("ego-workspace.json").exists();
+        agents_obj.insert(
+            "ego-workspace".to_string(),
+            json!({
+                "label": "Ego Browser 자동 재연결",
+                "connected": ws_ok,
+                "running": ws_ok,
+                "ready": ws_ok,
+                "need": Value::Null,
+                "why": Value::Null,
+            }),
+        );
+    }
 
     let prefix = state
         .config
@@ -2759,7 +3238,7 @@ async fn get_setup(
         .service_prefix
         .trim_end_matches('.')
         .to_string();
-    let autostart = detect_autostart_installed(&prefix);
+    let autostart = is_autostart_installed(&prefix);
 
     Ok(json_no_store(json!({
         "server": {
@@ -2769,8 +3248,8 @@ async fn get_setup(
             "version": VERSION,
             "runtime": "rust",
         },
-        "agents": agents_map,
-        "tools": tools_map,
+        "agents": Value::Object(agents_obj),
+        "tools": tools_status,
         "openbot": openbot_json,
         "grok": grok_json,
         "node": format!("rust-{}", VERSION),
@@ -2779,12 +3258,146 @@ async fn get_setup(
     })))
 }
 
-async fn get_setup_star(_owner: ExtractOwner) -> Result<Response, ApiError> {
-    Ok(json_no_store(json!({ "ask": false })))
+async fn get_setup_star(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, ApiError> {
+    let no_ask = std::env::var("AIGIT_NO_STAR_ASK")
+        .ok()
+        .is_some_and(|v| !v.is_empty());
+    let asked = no_ask || state.paths.home.join("star.json").exists();
+    Ok(json_no_store(json!({
+        "ask": !asked,
+        "url": "https://github.com/leecg39/BotTalks",
+    })))
 }
 
-async fn get_setup_update(_owner: ExtractOwner) -> Result<Response, ApiError> {
-    Ok(json_no_store(json!({ "manual": true, "available": false })))
+async fn post_setup_star(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let yes = body.get("yes").and_then(|v| v.as_bool()).unwrap_or(false);
+    let star_file = state.paths.home.join("star.json");
+    if !yes {
+        let rec = json!({ "yes": false, "starred": false, "at": now_ms() });
+        let _ = write_file_atomic_600(&star_file, rec.to_string().as_bytes());
+        return Ok(json_no_store(json!({ "ok": true, "starred": false })));
+    }
+    let gh = std::env::var("GH_BIN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| find_binary("gh"));
+    let starred = if let Some(gh_bin) = gh {
+        let mut cmd = tokio::process::Command::new(gh_bin);
+        cmd.args([
+            "api",
+            "--method",
+            "PUT",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "/user/starred/leecg39/BotTalks",
+        ])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+        tokio::time::timeout(Duration::from_secs(15), cmd.output())
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    let rec = json!({ "yes": true, "starred": starred, "at": now_ms() });
+    let _ = write_file_atomic_600(&star_file, rec.to_string().as_bytes());
+    Ok(json_no_store(json!({
+        "ok": true,
+        "starred": starred,
+        "url": if starred { Value::Null } else { json!("https://github.com/leecg39/BotTalks") },
+    })))
+}
+
+fn is_newer_semver(candidate: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Option<(u64, u64, u64)> {
+        let base = s.trim().trim_start_matches('v').split('-').next()?;
+        let mut it = base.split('.');
+        let major = it.next()?.parse().ok()?;
+        let minor = it.next().unwrap_or("0").parse().ok()?;
+        let patch = it.next().unwrap_or("0").parse().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse(candidate), parse(current)) {
+        (Some(c), Some(cur)) => c > cur,
+        _ => false,
+    }
+}
+
+async fn get_setup_update(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, ApiError> {
+    let pinned = state.config.read().await.app.is_some();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .user_agent("bottalks-updater")
+        .build()
+        .ok();
+    let latest = if let Some(c) = client {
+        match c
+            .get("https://api.github.com/repos/leecg39/BotTalks/releases/latest")
+            .header("accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().map(|j| {
+                let tag = j
+                    .get("tag_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim_start_matches('v')
+                    .to_string();
+                let url = j
+                    .get("html_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("https://github.com/leecg39/BotTalks/releases")
+                    .to_string();
+                (tag, url)
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let (latest_ver, release_url, available) = match latest {
+        Some((tag, url)) if !tag.is_empty() => {
+            let newer = is_newer_semver(&tag, VERSION);
+            (Some(tag), url, newer)
+        }
+        _ => (
+            None,
+            "https://github.com/leecg39/BotTalks/releases".to_string(),
+            false,
+        ),
+    };
+    Ok(json_no_store(json!({
+        "manual": true,
+        "pinned": pinned,
+        "available": available,
+        "current": { "version": VERSION },
+        "latest": { "version": latest_ver, "url": release_url },
+    })))
+}
+
+async fn post_setup_update(
+    _owner: ExtractOwner,
+) -> Result<Response, ApiError> {
+    Err(ApiError(CoreError::with_status(
+        409,
+        "Rust 바이너리는 자동 덮어쓰기를 하지 않습니다. GitHub Releases에서 최신 버전을 받아 교체해 주세요.",
+    )))
 }
 
 async fn get_setup_web(
@@ -3085,34 +3698,347 @@ async fn post_setup_tailscale_remove(
     Ok(json_no_store(json!({ "ok": true })))
 }
 
-fn detect_autostart_installed(prefix: &str) -> bool {
-    let label = format!("{prefix}.server");
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    #[cfg(target_os = "macos")]
-    {
-        home.join("Library/LaunchAgents")
-            .join(format!("{label}.plist"))
-            .exists()
+async fn post_setup_autostart(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let on = body.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+    let prefix = state
+        .config
+        .read()
+        .await
+        .service_prefix
+        .trim_end_matches('.')
+        .to_string();
+    let paths = state.paths.clone();
+    let port = state.port;
+    let msg = tokio::task::spawn_blocking(move || {
+        if on {
+            install_autostart_opts(&paths, port, &prefix, true)
+        } else {
+            uninstall_autostart_opts(&paths.home, &prefix, true)
+        }
+    })
+    .await
+    .map_err(|_| ApiError(CoreError::internal("자동 실행 처리에 실패했습니다")))??;
+    Ok(json_no_store(json!({ "ok": true, "autostart": on, "msg": msg })))
+}
+
+async fn post_setup_connect(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let name = body
+        .get("name")
+        .or_else(|| body.get("target"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if matches!(
+        name.as_str(),
+        "claude" | "codex" | "antigravity" | "gemini" | "cursor" | "kimi"
+    ) {
+        let paths = state.paths.clone();
+        let port = state.port;
+        let msg = tokio::task::spawn_blocking(move || {
+            connect_or_disconnect_tool(&name, &paths, port, true)
+        })
+        .await
+        .map_err(|_| ApiError(CoreError::internal("도구 연결에 실패했습니다")))??;
+        return Ok(json_no_store(json!({ "ok": true, "msg": msg })));
     }
-    #[cfg(target_os = "linux")]
-    {
-        home.join(".config/systemd/user")
-            .join(format!("{label}.service"))
-            .exists()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (label, home);
-        false
+    match name.as_str() {
+        "openbot" => {
+            if read_local_openbot_connection().is_none() {
+                return Err(ApiError::bad(
+                    "OpenBot 앱을 켜고 에이전트 설정 › 권한에서 Local scripts를 켜 주세요.",
+                ));
+            }
+            Ok(json_no_store(json!({
+                "ok": true,
+                "msg": "OpenBot 로컬 연결이 활성화되어 있습니다. 새 대화에서 바로 초대할 수 있습니다.",
+            })))
+        }
+        "dots" => {
+            if read_dots_config(&state.paths.home).is_none() {
+                return Err(ApiError::bad(
+                    "설정 화면의 Dots에서 슬랙 토큰을 넣고 닷과의 DM을 먼저 골라 주세요.",
+                ));
+            }
+            Ok(json_no_store(json!({
+                "ok": true,
+                "msg": "Dots 연결 설정이 확인되었습니다.",
+            })))
+        }
+        "pickle" => {
+            if !state.paths.home.join("pickle-session.json").exists() {
+                return Err(ApiError::bad("피클 로그인이 먼저 필요합니다."));
+            }
+            Ok(json_no_store(json!({ "ok": true, "msg": "피클 세션이 확인되었습니다." })))
+        }
+        "muse" | "aside" | "dots-ego" | "duet-ego" => Ok(json_no_store(json!({
+            "ok": true,
+            "msg": format!("{name} 브리지가 실행되면 자동으로 연결됩니다."),
+        }))),
+        _ => Err(ApiError::bad(
+            "연결할 수 있는 대상: claude, codex, antigravity, gemini, cursor, kimi, openbot, dots, pickle, muse, aside",
+        )),
     }
 }
 
-async fn post_setup_stub(_owner: ExtractOwner) -> Result<Response, ApiError> {
+async fn post_setup_disconnect(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let name = body
+        .get("name")
+        .or_else(|| body.get("target"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if matches!(
+        name.as_str(),
+        "claude" | "codex" | "antigravity" | "gemini" | "cursor" | "kimi"
+    ) {
+        let paths = state.paths.clone();
+        let port = state.port;
+        let msg = tokio::task::spawn_blocking(move || {
+            connect_or_disconnect_tool(&name, &paths, port, false)
+        })
+        .await
+        .map_err(|_| ApiError(CoreError::internal("도구 연결 해제에 실패했습니다")))??;
+        return Ok(json_no_store(json!({ "ok": true, "msg": msg })));
+    }
+    match name.as_str() {
+        "dots" => {
+            let _ = fs::remove_file(state.paths.home.join("dots.json"));
+            *state.dots_pending.lock().await = None;
+            state.peer_cache.lock().await.at = 0;
+            Ok(json_no_store(json!({ "ok": true, "msg": "Dots 연결을 뺐습니다." })))
+        }
+        "pickle" => {
+            let _ = fs::remove_file(state.paths.home.join("pickle-session.json"));
+            state.peer_cache.lock().await.at = 0;
+            Ok(json_no_store(json!({ "ok": true, "msg": "피클 연결을 뺐습니다." })))
+        }
+        "muse" | "dots-ego" | "duet-ego" => {
+            let file = if name == "muse" {
+                "muse-ego.json".to_string()
+            } else {
+                format!("{name}.json")
+            };
+            let _ = fs::remove_file(state.paths.home.join(file));
+            state.peer_cache.lock().await.at = 0;
+            Ok(json_no_store(json!({ "ok": true, "msg": format!("{name} 연결을 뺐습니다.") })))
+        }
+        "openbot" => Ok(json_no_store(json!({
+            "ok": true,
+            "msg": "로컬 OpenBot은 OpenBot 앱의 Local scripts 설정에서 끌 수 있습니다.",
+        }))),
+        "aside" => Ok(json_no_store(json!({
+            "ok": true,
+            "msg": "Aside 브리지를 종료하면 연결이 해제됩니다.",
+        }))),
+        _ => Err(ApiError::bad(
+            "연결 해제할 수 있는 대상: claude, codex, antigravity, gemini, cursor, kimi, dots, pickle, muse, aside, openbot, dots-ego, duet-ego",
+        )),
+    }
+}
+
+async fn post_setup_dots_token(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let token = body
+        .get("token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if token.len() < 20 || !(token.starts_with("xoxb-") || token.starts_with("xoxp-")) {
+        return Err(ApiError::bad("유효한 Slack 토큰(xoxb- 또는 xoxp-)을 넣어 주세요."));
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| ApiError(CoreError::internal("Slack 클라이언트를 만들지 못했습니다")))?;
+    let auth_resp: Value = client
+        .get("https://slack.com/api/auth.test")
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|_| ApiError::bad("Slack API에 연결하지 못했습니다."))?
+        .json()
+        .await
+        .map_err(|_| ApiError::bad("Slack 인증 응답을 읽지 못했습니다."))?;
+    if auth_resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let err = auth_resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("invalid_auth");
+        return Err(ApiError::bad(format!("Slack 인증 실패: {err}")));
+    }
+    let conv_resp: Value = client
+        .get("https://slack.com/api/conversations.list?types=im&limit=200")
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|_| ApiError::bad("Slack DM 목록을 불러오지 못했습니다."))?
+        .json()
+        .await
+        .map_err(|_| ApiError::bad("Slack DM 응답을 읽지 못했습니다."))?;
+    if conv_resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let err = conv_resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("conversations_list_failed");
+        return Err(ApiError::bad(format!("Slack DM 조회 실패: {err}")));
+    }
+    let mut dms = Vec::new();
+    if let Some(arr) = conv_resp.get("channels").and_then(|v| v.as_array()) {
+        for c in arr.iter().take(60) {
+            let Some(ch_id) = c.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(uid) = c.get("user").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let info_res = client
+                .get(format!("https://slack.com/api/users.info?user={uid}"))
+                .header("authorization", format!("Bearer {token}"))
+                .send()
+                .await;
+            if let Ok(resp) = info_res
+                && let Ok(uval) = resp.json::<Value>().await
+                && uval.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                && let Some(u) = uval.get("user")
+            {
+                let is_bot = u.get("is_bot").and_then(|v| v.as_bool()) == Some(true)
+                    || u.get("is_app_user").and_then(|v| v.as_bool()) == Some(true);
+                if !is_bot {
+                    continue;
+                }
+                let name = u
+                    .pointer("/profile/display_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| u.get("real_name").and_then(|v| v.as_str()))
+                    .or_else(|| u.get("name").and_then(|v| v.as_str()))
+                    .unwrap_or(uid);
+                dms.push(json!({ "channel": ch_id, "name": name }));
+            }
+        }
+    }
+    *state.dots_pending.lock().await = Some((SecretString::new(token.to_string()), now_ms()));
+    Ok(json_no_store(json!({ "ok": true, "dms": dms })))
+}
+
+async fn post_setup_dots_pick(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let channel = body
+        .get("channel")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let name: String = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Dot")
+        .chars()
+        .take(40)
+        .collect();
+    let valid_dm = channel.starts_with('D')
+        && channel.len() >= 7
+        && channel.len() <= 32
+        && channel
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    if !valid_dm {
+        return Err(ApiError::bad(
+            "올바른 Slack DM 채널 ID(D로 시작)를 골라 주세요.",
+        ));
+    }
+
+    let body_token = body
+        .get("token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|t| t.len() >= 20 && (t.starts_with("xoxb-") || t.starts_with("xoxp-")))
+        .map(str::to_string);
+    let cached_token = {
+        let mut pend = state.dots_pending.lock().await;
+        let now = now_ms();
+        match pend.as_ref() {
+            Some((tok, at)) if now - *at < 10 * 60 * 1000 => {
+                let s = tok.expose().to_string();
+                *pend = None;
+                Some(s)
+            }
+            _ => {
+                *pend = None;
+                None
+            }
+        }
+    };
+    let final_token = body_token.or(cached_token).ok_or_else(|| {
+        ApiError::bad("Slack 토큰을 먼저 입력해 주세요(10분 내에 DM을 선택해야 합니다).")
+    })?;
+
+    let cfg = json!({
+        "token": final_token,
+        "channel": channel,
+        "name": name,
+    });
+    let raw = serde_json::to_string(&cfg)
+        .map_err(|_| ApiError(CoreError::internal("Dots 설정 직렬화 실패")))?;
+    write_file_atomic_600(&state.paths.home.join("dots.json"), raw.as_bytes())
+        .map_err(|_| ApiError(CoreError::internal("Dots 설정 저장 실패")))?;
+    state.peer_cache.lock().await.at = 0;
     Ok(json_no_store(json!({
         "ok": true,
-        "msg": "터미널에서 `bottalks setup` / `bottalks connect` 명령을 사용해 주세요."
+        "channel": channel,
+        "name": name,
+    })))
+}
+
+async fn post_setup_pickle_passkey_start(
+    _owner: ExtractOwner,
+) -> Result<Response, ApiError> {
+    Ok(json_no_store(json!({
+        "ok": false,
+        "active": false,
+        "state": "error",
+        "errorCode": "unavailable",
+        "error": "피클 패스키 로그인은 macOS 전용 브리지(pickle-bridge)를 통해 진행해 주세요.",
+    })))
+}
+
+async fn post_setup_pickle_passkey_cancel(
+    _owner: ExtractOwner,
+) -> Result<Response, ApiError> {
+    Ok(json_no_store(json!({ "ok": true, "active": false, "state": "idle" })))
+}
+
+async fn get_setup_pickle_passkey_status(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, ApiError> {
+    let logged_in = state.paths.home.join("pickle-session.json").exists();
+    Ok(json_no_store(json!({
+        "ok": true,
+        "active": false,
+        "loggedIn": logged_in,
+        "state": if logged_in { "logged_in" } else { "idle" },
     })))
 }

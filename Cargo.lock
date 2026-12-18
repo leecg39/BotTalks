@@ -242,6 +242,7 @@ dependencies = [
  "chrono",
  "hex",
  "hmac 0.12.1",
+ "libc",
  "notify",
  "rand 0.8.8",
  "regex",

@@ -116,6 +116,8 @@ struct WakeRuntime {
     expires: i64,
     delivered: HashSet<String>,
     in_flight: bool,
+    retrigger: bool,
+    generation: u64,
 }
 
 #[derive(Clone)]
@@ -139,6 +141,8 @@ impl SelfChatPush {
                 expires: 0,
                 delivered: HashSet::new(),
                 in_flight: false,
+                retrigger: false,
+                generation: 0,
             })),
         }
     }
@@ -219,6 +223,10 @@ impl SelfChatPush {
             rt.last_tick = now;
             rt.expires = now + RETRY_WAKE_MS;
             rt.delivered.clear();
+            rt.generation = rt.generation.wrapping_add(1);
+            if rt.in_flight {
+                rt.retrigger = true;
+            }
         }
         let this = self.clone();
         tokio::spawn(async move {
@@ -228,32 +236,37 @@ impl SelfChatPush {
     }
 
     pub async fn tick(&self) {
-        let should_run = {
+        let mut my_gen = {
             let mut rt = self.runtime.lock().await;
             let now = now_ms();
             if now - rt.last_tick > POLL_MS + 8_000 {
                 rt.expires = now + RETRY_WAKE_MS;
                 rt.delivered.clear();
+                rt.generation = rt.generation.wrapping_add(1);
             }
             rt.last_tick = now;
             if rt.in_flight || now > rt.expires {
-                false
-            } else {
-                rt.in_flight = true;
-                true
+                return;
             }
+            rt.in_flight = true;
+            rt.generation
         };
-        if !should_run {
-            return;
+
+        loop {
+            let _ = self.tick_inner(my_gen).await;
+            let mut rt = self.runtime.lock().await;
+            if rt.retrigger && now_ms() <= rt.expires {
+                rt.retrigger = false;
+                my_gen = rt.generation;
+                continue;
+            }
+            rt.retrigger = false;
+            rt.in_flight = false;
+            break;
         }
-
-        let _ = self.tick_inner().await;
-
-        let mut rt = self.runtime.lock().await;
-        rt.in_flight = false;
     }
 
-    async fn tick_inner(&self) -> Result<(), ()> {
+    async fn tick_inner(&self, my_gen: u64) -> Result<(), ()> {
         let current = self.read_state().await.map_err(|_| ())?;
         let pending: Vec<String> = {
             let rt = self.runtime.lock().await;
@@ -265,7 +278,10 @@ impl SelfChatPush {
                 .collect()
         };
         if pending.is_empty() {
-            self.runtime.lock().await.expires = 0;
+            let mut rt = self.runtime.lock().await;
+            if rt.generation == my_gen {
+                rt.expires = 0;
+            }
             return Ok(());
         }
 
@@ -292,25 +308,41 @@ impl SelfChatPush {
         let origin = format!("{}/", url.origin().ascii_serialization());
         let auth = vapid_authorization(&current, &origin).map_err(|_| ())?;
 
+        let mut join_set = tokio::task::JoinSet::new();
         for endpoint in pending {
-            if let Ok(resp) = client
-                .post(&endpoint)
-                .header("Authorization", &auth)
-                .header("TTL", "21600")
-                .header("Topic", "bottalks-notes-wake")
-                .header("Urgency", "normal")
-                .header("Content-Length", "0")
-                .send()
-                .await
-            {
-                let code = resp.status().as_u16();
-                if resp.status().is_success() || code == 404 || code == 410 {
-                    self.runtime.lock().await.delivered.insert(endpoint.clone());
+            let c = client.clone();
+            let a = auth.clone();
+            join_set.spawn(async move {
+                let status = c
+                    .post(&endpoint)
+                    .header("Authorization", &a)
+                    .header("TTL", "21600")
+                    .header("Topic", "bottalks-notes-wake")
+                    .header("Urgency", "normal")
+                    .header("Content-Length", "0")
+                    .send()
+                    .await
+                    .ok()
+                    .map(|r| r.status().as_u16());
+                (endpoint, status)
+            });
+        }
+        let mut dead_endpoints = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            if let Ok((endpoint, Some(code))) = res {
+                if (200..300).contains(&code) || code == 404 || code == 410 {
+                    let mut rt = self.runtime.lock().await;
+                    if rt.generation == my_gen {
+                        rt.delivered.insert(endpoint.clone());
+                    }
                 }
                 if code == 404 || code == 410 {
-                    let _ = self.unsubscribe(&endpoint).await;
+                    dead_endpoints.push(endpoint);
                 }
             }
+        }
+        for ep in dead_endpoints {
+            let _ = self.unsubscribe(&ep).await;
         }
         Ok(())
     }

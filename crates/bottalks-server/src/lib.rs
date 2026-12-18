@@ -22,11 +22,20 @@ pub struct ServerOptions {
 }
 
 pub async fn run_server(opts: ServerOptions) -> anyhow::Result<()> {
+    let owner_addr = SocketAddr::from(([127, 0, 0, 1], opts.port));
+    let owner_listener = match TcpListener::bind(owner_addr).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            tracing::info!(
+                port = opts.port,
+                "another BotTalkS server is already listening; exiting cleanly"
+            );
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
     let state = AppState::new(opts.paths, opts.port, opts.enable_builtin_runners)?;
     let _bg_handles = state.spawn_background_tasks();
-
-    let owner_addr = SocketAddr::from(([127, 0, 0, 1], opts.port));
-    let owner_listener = TcpListener::bind(owner_addr).await?;
     let owner_router = build_owner_router(state.clone());
 
     tracing::info!(

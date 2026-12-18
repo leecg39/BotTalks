@@ -124,21 +124,30 @@ pub fn find_grok_bot_avatar(avatar_key: &str, data_dir: &Path) -> Option<AvatarF
 }
 
 fn pid_alive(pid: i64) -> bool {
-    if pid <= 0 {
+    if pid <= 0 || pid > i32::MAX as i64 {
         return false;
     }
     #[cfg(unix)]
     {
-        // Non-invasive existence check using `kill -0`
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(std::process::Stdio::null())
+        // SAFETY: kill(pid, 0) only probes process existence without sending a signal.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
             .unwrap_or(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         false

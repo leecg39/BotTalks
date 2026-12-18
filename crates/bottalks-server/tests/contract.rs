@@ -1925,3 +1925,401 @@ async fn phase2_mcp_events_challenge_delivery_410_and_openbot_webhook() {
     assert!(!p_404.ok);
     assert!(p_404.message.contains("404"));
 }
+
+#[tokio::test]
+async fn phase3_meeting_mode_setup_parity_body_limits_and_plugin_wake() {
+    let h = spawn_test_servers().await;
+    let base = format!("http://127.0.0.1:{}", h.owner_port);
+
+    // 1) GET /api/setup schema parity: flat openbot, grok.agentCount, all 6 tools, browser agents
+    let setup: Value = h
+        .client
+        .get(format!("{base}/api/setup"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(setup["openbot"].get("localReady").is_some());
+    assert!(setup["openbot"].get("configured").is_some());
+    assert!(setup["grok"].get("agentCount").is_some());
+    for tool_id in ["claude", "codex", "antigravity", "gemini", "cursor", "kimi"] {
+        assert!(
+            setup["tools"].get(tool_id).is_some(),
+            "tool {tool_id} missing from /api/setup"
+        );
+    }
+    assert!(setup["agents"].get("dots-ego").is_some());
+    assert!(setup["agents"].get("duet-ego").is_some());
+
+    // 2) Star API persists star.json (0600) and stops asking
+    let star_post: Value = h
+        .client
+        .post(format!("{base}/api/setup/star"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "yes": false }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(star_post["starred"], false);
+    assert!(h.dir.join("star.json").exists());
+    let star_get: Value = h
+        .client
+        .get(format!("{base}/api/setup/star"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(star_get["ask"], false);
+
+    // 3) Dots pick (enforces D-channel + token) + disconnect + update 409 + pickle passkey status
+    let bad_dots = h
+        .client
+        .post(format!("{base}/api/setup/dots/pick"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "channel": "C99999999", "name": "BadChan" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_dots.status(), 400);
+
+    let pick_res: Value = h
+        .client
+        .post(format!("{base}/api/setup/dots/pick"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "channel": "D99999999",
+            "name": "MyDot",
+            "token": "xoxb-test-token-1234567890"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pick_res["ok"], true);
+
+    let upd_post = h
+        .client
+        .post(format!("{base}/api/setup/update"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upd_post.status(), 409);
+    let peers_legacy: Value = h
+        .client
+        .get(format!("{base}/api/peers"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(peers_legacy["peers"].as_array().unwrap().iter().any(|s| s["name"] == "Dots - MyDot"));
+    let disc_dots: Value = h
+        .client
+        .post(format!("{base}/api/setup/disconnect"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "name": "dots" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(disc_dots["ok"], true);
+
+    let pk_status: Value = h
+        .client
+        .get(format!("{base}/api/setup/pickle/passkey/status"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pk_status["ok"], true);
+
+    // 4) Meeting / Goal room full HTTP lifecycle (supports who[i].mod flag from UI)
+    let meeting: Value = h
+        .client
+        .post(format!("{base}/api/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "topic": "아키텍처 회의",
+            "goal": "모듈 경계 확정",
+            "who": [
+                { "machine": "local", "name": "진행자A", "mod": true },
+                { "machine": "local", "name": "참가자B", "mod": false }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mid = meeting["id"].as_str().unwrap().to_string();
+    assert_eq!(meeting["status"], "gathering");
+    assert_eq!(meeting["invites"].as_array().unwrap().len(), 2);
+    assert!(meeting["invites"][0]["inviteText"].as_str().unwrap().contains("bottalks wait"));
+
+    // Non-chat schedules must return 400
+    let sched_non_chat = h
+        .client
+        .get(format!("{base}/api/rooms/{mid}/schedules"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sched_non_chat.status(), 400);
+
+    // Grab participant tokens from AppState
+    let (tok0, tok1) = {
+        let rooms = h.state.rooms.read().await;
+        let r = rooms.get(&mid).unwrap();
+        (
+            r.people[0].token.clone().unwrap(),
+            r.people[1].token.clone().unwrap(),
+        )
+    };
+
+    // Participant 0 waits (joins); participant 1 waits (joins -> starts round 1 with p0's turn!)
+    let client0 = h.client.clone();
+    let url_wait = format!("{base}/api/rooms/{mid}/wait");
+    let tok0_c = tok0.clone();
+    let w0_task = tokio::spawn(async move {
+        client0
+            .get(&url_wait)
+            .header("x-agenttalk", &tok0_c)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Join p1 via /wait (shortly returns wait after p0 gets turn; let's trigger join by racing or spawning)
+    let client1 = h.client.clone();
+    let url_wait1 = format!("{base}/api/rooms/{mid}/wait");
+    let tok1_c = tok1.clone();
+    let w1_task = tokio::spawn(async move {
+        client1
+            .get(&url_wait1)
+            .header("x-agenttalk", &tok1_c)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+
+    let w0 = tokio::time::timeout(Duration::from_secs(3), w0_task)
+        .await
+        .expect("p0 should receive round 1 turn")
+        .unwrap();
+    assert_eq!(w0["state"], "turn");
+    assert!(w0["text"].as_str().unwrap().contains("진행자"));
+
+    // Owner interrupts via /tell -> p0 say triggers REREAD (400)
+    let tell_m = h
+        .client
+        .post(format!("{base}/api/rooms/{mid}/tell"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "text": "성능 목표도 넣어 주세요" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tell_m.status(), 200);
+    let say_reread = h
+        .client
+        .post(format!("{base}/api/rooms/{mid}/say"))
+        .header("x-agenttalk", &tok0)
+        .json(&json!({ "text": "시작합시다" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(say_reread.status(), 400);
+
+    // p0 re-waits & says -> p1 wakes up!
+    let w0b: Value = h
+        .client
+        .get(format!("{base}/api/rooms/{mid}/wait"))
+        .header("x-agenttalk", &tok0)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(w0b["text"].as_str().unwrap().contains("성능 목표도 넣어 주세요"));
+    let say0 = h
+        .client
+        .post(format!("{base}/api/rooms/{mid}/say"))
+        .header("x-agenttalk", &tok0)
+        .json(&json!({ "text": "모듈 경계와 성능 목표를 논의합시다" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(say0.status(), 200);
+
+    let w1 = tokio::time::timeout(Duration::from_secs(3), w1_task)
+        .await
+        .expect("p1 should wake up after p0 speaks")
+        .unwrap();
+    assert_eq!(w1["state"], "turn");
+
+    // p1 says -> round 2 back to p0 -> p0 calls /reach -> closing -> summary -> done
+    let _ = h
+        .client
+        .post(format!("{base}/api/rooms/{mid}/say"))
+        .header("x-agenttalk", &tok1)
+        .json(&json!({ "text": "동의합니다" }))
+        .send()
+        .await
+        .unwrap();
+    let _ = h
+        .client
+        .get(format!("{base}/api/rooms/{mid}/wait"))
+        .header("x-agenttalk", &tok0)
+        .send()
+        .await
+        .unwrap();
+    let reach_res = h
+        .client
+        .post(format!("{base}/api/rooms/{mid}/reach"))
+        .header("x-agenttalk", &tok0)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reach_res.status(), 200);
+    let _ = h
+        .client
+        .get(format!("{base}/api/rooms/{mid}/wait"))
+        .header("x-agenttalk", &tok0)
+        .send()
+        .await
+        .unwrap();
+    let sum_res = h
+        .client
+        .post(format!("{base}/api/rooms/{mid}/say"))
+        .header("x-agenttalk", &tok0)
+        .json(&json!({ "text": "결론: 모듈 경계 확정" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sum_res.status(), 200);
+    let m_view: Value = h
+        .client
+        .get(format!("{base}/api/rooms/{mid}"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(m_view["status"], "done");
+
+    // 5) Per-route body limit: >200KB JSON rejected on normal route (413), >200KB accepted on /api/media
+    let big_body = json!({ "kind": "chat", "title": "x".repeat(250_000), "who": [] });
+    let limit_res = h
+        .client
+        .post(format!("{base}/api/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&big_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(limit_res.status(), 413);
+
+    let big_png_payload = STANDARD.encode(vec![0x89u8; 300_000]);
+    let media_big = h
+        .client
+        .post(format!("{base}/api/media"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "b64": big_png_payload, "ext": "png" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(media_big.status(), 200);
+
+    // 6) Invalid JSON schema on /api/self-chat/notes returns JSON 400 (not 422)
+    let bad_note = h
+        .client
+        .post(format!("{base}/api/self-chat/notes"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "unexpected": 123 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_note.status(), 400);
+    let bad_note_json: Value = bad_note.json().await.unwrap();
+    assert!(bad_note_json["error"].is_string());
+
+    // 7) Plugin /post wakes @mentioned agent (WakeMode::Full)
+    let _ = h
+        .client
+        .get(format!("{base}/api/pickle"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap();
+    let chat_room: Value = h
+        .client
+        .post(format!("{base}/api/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "kind": "chat",
+            "who": [
+                { "machine": "tool", "name": "플러그인봇", "harness": "codex" },
+                { "machine": "pickle", "key": "pickle:피클 - 피클" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cid = chat_room["id"].as_str().unwrap().to_string();
+    let (tool_tok, pickle_id) = {
+        let rooms = h.state.rooms.read().await;
+        let r = rooms.get(&cid).unwrap();
+        let tp = r.people.iter().find(|p| p.machine == "tool").unwrap();
+        let pp = r.people.iter().find(|p| p.machine == "pickle").unwrap();
+        (tp.token.clone().unwrap(), pp.id.clone())
+    };
+    let post_wake = h
+        .client
+        .post(format!("{base}/api/rooms/{cid}/post"))
+        .header("x-agenttalk", &tool_tok)
+        .json(&json!({ "text": "@피클 확인 부탁해요" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_wake.status(), 200);
+    {
+        let rooms = h.state.rooms.read().await;
+        let r = rooms.get(&cid).unwrap();
+        assert!(
+            r.queue.contains(&pickle_id) || r.active.as_ref().is_some_and(|a| a.contains_key(&pickle_id)),
+            "plugin /post @mention must wake mentioned participant"
+        );
+    }
+}

@@ -310,14 +310,66 @@ async fn terminate_process_group(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
+#[cfg(windows)]
+fn resolve_windows_npm_shim(bin: &Path) -> Option<(PathBuf, PathBuf)> {
+    let raw = fs::read_to_string(bin).ok()?;
+    let parent = bin.parent()?;
+    for line in raw.lines() {
+        if let Some(pos) = line.find("%dp0%\\") {
+            let rest = &line[pos + 6..];
+            let end = rest.find('"').unwrap_or(rest.len());
+            let rel = rest[..end].trim();
+            if rel.ends_with(".js") || rel.ends_with(".mjs") || rel.ends_with(".cjs") {
+                let script = parent.join(rel);
+                if script.is_file() {
+                    let node = which_tool("node").unwrap_or_else(|| PathBuf::from("node.exe"));
+                    return Some((node, script));
+                }
+            }
+        }
+    }
+    None
+}
+
 async fn run_command_with_timeout(
     bin: &Path,
     args: &[String],
     timeout_ms: u64,
 ) -> (Option<i32>, String, String, bool, Option<String>) {
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .current_dir(std::env::temp_dir())
+    let mut cmd = {
+        #[cfg(windows)]
+        {
+            let low = bin.to_string_lossy().to_ascii_lowercase();
+            if low.ends_with(".cmd") || low.ends_with(".bat") {
+                // Never invoke `cmd /C` with untrusted prompts (BatBadBut / CVE-2024-24576).
+                // Resolve npm `.cmd` shims directly to `node.exe <script.js>` instead.
+                if let Some((node, script)) = resolve_windows_npm_shim(bin) {
+                    let mut c = Command::new(node);
+                    c.arg(script).args(args);
+                    c
+                } else {
+                    return (
+                        None,
+                        String::new(),
+                        String::new(),
+                        false,
+                        Some("Windows .cmd/.bat 래퍼에서 직접 실행 대상을 찾지 못했습니다".into()),
+                    );
+                }
+            } else {
+                let mut c = Command::new(bin);
+                c.args(args);
+                c
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = Command::new(bin);
+            c.args(args);
+            c
+        }
+    };
+    cmd.current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

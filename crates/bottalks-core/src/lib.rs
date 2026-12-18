@@ -6,4 +6,5 @@ pub mod models;
 pub mod room_logic;
 pub mod secret;
 pub mod self_chat;
+pub mod service;
 pub mod store;

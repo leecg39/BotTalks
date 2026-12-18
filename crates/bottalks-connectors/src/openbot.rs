@@ -494,6 +494,7 @@ pub async fn list_local_openbot_agents() -> Option<Vec<LocalOpenBotAgent>> {
     let conn = read_local_openbot_connection()?;
     let base_dir = conn.dir.parent().unwrap_or(&conn.dir);
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(6))
         .build()
         .ok()?;
@@ -546,33 +547,70 @@ pub async fn list_local_openbot_agents() -> Option<Vec<LocalOpenBotAgent>> {
     Some(out)
 }
 
+pub const DEFAULT_OPENBOT_REPLY_MS: u64 = 270_000;
+
 pub async fn send_local_openbot_turn(
     agent_id: &str,
     agent_name: &str,
     prompt: &str,
     call_ms: u64,
 ) -> Result<String, String> {
-    let conn = read_local_openbot_connection()
+    let mut conn = read_local_openbot_connection()
         .ok_or_else(|| "로컬 OpenBot이 꺼져 있거나 Local scripts가 꺼져 있습니다.".to_string())?;
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())?;
-    let base = format!(
-        "{}/v1/agents/{}",
-        conn.url.trim_end_matches('/'),
-        urlencoding_segment(agent_id)
-    );
-    let receipt: Value = client
-        .post(format!("{base}/messages"))
-        .header("authorization", format!("Bearer {}", conn.token.expose()))
-        .json(&serde_json::json!({
-            "text": prompt,
-            "clientMessageId": format!("bottalks-{}", uuid::Uuid::new_v4()),
-        }))
-        .send()
-        .await
-        .map_err(|_| format!("OpenBot에 연결할 수 없습니다({})", conn.url))?
+    let client_msg_id = format!("bottalks-{}", uuid::Uuid::new_v4());
+    let payload = serde_json::json!({
+        "text": prompt,
+        "clientMessageId": client_msg_id,
+    });
+
+    // POST message with one automatic token/url reload retry on HTTP 401 or transient connection error
+    let mut resp_opt = None;
+    for attempt in 0..2 {
+        let base = format!(
+            "{}/v1/agents/{}",
+            conn.url.trim_end_matches('/'),
+            urlencoding_segment(agent_id)
+        );
+        match client
+            .post(format!("{base}/messages"))
+            .header("authorization", format!("Bearer {}", conn.token.expose()))
+            .json(&payload)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().as_u16() == 401 && attempt == 0 => {
+                if let Some(reloaded) = read_local_openbot_connection() {
+                    conn = reloaded;
+                    continue;
+                }
+                return Err("OpenBot 인증 토큰이 만료되었습니다.".to_string());
+            }
+            Ok(r) if !r.status().is_success() => {
+                return Err(format!("OpenBot 응답 오류 (HTTP {})", r.status().as_u16()));
+            }
+            Ok(r) => {
+                resp_opt = Some(r);
+                break;
+            }
+            Err(_) if attempt == 0 => {
+                if let Some(reloaded) = read_local_openbot_connection() {
+                    conn = reloaded;
+                    continue;
+                }
+                return Err(format!("OpenBot에 연결할 수 없습니다({})", conn.url));
+            }
+            Err(_) => {
+                return Err(format!("OpenBot에 연결할 수 없습니다({})", conn.url));
+            }
+        }
+    }
+    let receipt: Value = resp_opt
+        .ok_or_else(|| format!("OpenBot에 연결할 수 없습니다({})", conn.url))?
         .json()
         .await
         .map_err(|e| e.to_string())?;
@@ -591,37 +629,99 @@ pub async fn send_local_openbot_turn(
         .to_string();
 
     let deadline = tokio::time::Instant::now() + Duration::from_millis(call_ms.max(10_000));
-    let poll_url = format!("{base}/deliveries/{}", urlencoding_segment(&delivery_id));
+    let mut poll_count: u32 = 0;
+    let mut consecutive_errs: u32 = 0;
     loop {
-        if let Ok(resp) = client
+        let agent_base = format!(
+            "{}/v1/agents/{}",
+            conn.url.trim_end_matches('/'),
+            urlencoding_segment(agent_id),
+        );
+        let poll_url = format!("{agent_base}/deliveries/{}", urlencoding_segment(&delivery_id));
+        match client
             .get(&poll_url)
             .header("authorization", format!("Bearer {}", conn.token.expose()))
             .send()
             .await
-            && let Ok(st) = resp.json::<Value>().await
         {
-            let status = st.get("status").and_then(|v| v.as_str()).unwrap_or("");
-            if status == "completed" {
-                return Ok(st
-                    .get("answer")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string());
+            Ok(resp) if resp.status().as_u16() == 401 => {
+                consecutive_errs += 1;
+                if let Some(reloaded) = read_local_openbot_connection() {
+                    conn = reloaded;
+                }
+                if consecutive_errs >= 5 {
+                    return Err("OpenBot 인증 토큰이 만료되었습니다.".to_string());
+                }
             }
-            if matches!(status, "failed" | "interrupted" | "cancelled") {
-                let err = st.get("error").and_then(|v| v.as_str()).unwrap_or("");
-                let ans = st.get("answer").and_then(|v| v.as_str()).unwrap_or("");
-                let detail = [err.trim(), ans.trim()]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                return Ok(if detail.is_empty() {
-                    format!("({agent_name}: {status})")
-                } else {
-                    detail
-                });
+            Ok(resp) if resp.status().is_success() => {
+                consecutive_errs = 0;
+                if let Ok(st) = resp.json::<Value>().await {
+                    let status = st.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                    if status == "completed" {
+                        return Ok(st
+                            .get("answer")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string());
+                    }
+                    if matches!(status, "failed" | "interrupted" | "cancelled") {
+                        let err = st.get("error").and_then(|v| v.as_str()).unwrap_or("");
+                        let ans = st.get("answer").and_then(|v| v.as_str()).unwrap_or("");
+                        let detail = [err.trim(), ans.trim()]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        return Ok(if detail.is_empty() {
+                            format!("({agent_name}: {status})")
+                        } else {
+                            detail
+                        });
+                    }
+                    // Periodically check `/v1/agents/{id}/pending` for human approval prompts
+                    poll_count += 1;
+                    if poll_count.is_multiple_of(3)
+                        && let Ok(pr) = client
+                            .get(format!("{agent_base}/pending"))
+                            .header("authorization", format!("Bearer {}", conn.token.expose()))
+                            .send()
+                            .await
+                        && pr.status().is_success()
+                        && let Ok(pv) = pr.json::<Value>().await
+                    {
+                        let has_pending = pv
+                            .get("pending")
+                            .or_else(|| pv.get("items"))
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|a| !a.is_empty())
+                            || pv.get("hasPending").and_then(|v| v.as_bool()) == Some(true);
+                        if has_pending {
+                            return Ok(format!(
+                                "({agent_name}이(가) OpenBot 앱에서 사용자 확인을 기다리고 있습니다. OpenBot 앱에서 승인해 주세요.)"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                if (400..500).contains(&code) && code != 408 && code != 429 {
+                    return Err(format!("OpenBot 상태 조회 오류 (HTTP {code})"));
+                }
+                consecutive_errs += 1;
+                if consecutive_errs >= 10 {
+                    return Err(format!("OpenBot 서버 오류 지속 (HTTP {code})"));
+                }
+            }
+            Err(_) => {
+                consecutive_errs += 1;
+                if let Some(reloaded) = read_local_openbot_connection() {
+                    conn = reloaded;
+                }
+                if consecutive_errs >= 10 {
+                    return Err(format!("OpenBot 연결이 끊어졌습니다({})", conn.url));
+                }
             }
         }
         if tokio::time::Instant::now() >= deadline {
