@@ -505,6 +505,7 @@
 
   function renderDock() {
     dock.innerHTML = ''
+    dock.setAttribute('part', expanded ? 'toolbar' : 'launcher')
     const mk = (html, title, cls, onClick, disabled = false) => {
       const b = document.createElement('button')
       b.type = 'button'
@@ -635,6 +636,21 @@
 
   function mount() {
     if (!document.body || document.getElementById(ROOT_ID)) return
+    const actions = document.querySelector('#sdlg .dh-actions')
+    if (actions) {
+      const feedback = document.createElement('button')
+      feedback.className = 'cf-only ib'
+      feedback.type = 'button'
+      feedback.id = 'cf-feedback'
+      feedback.title = feedback.ariaLabel = t('UI 피드백 열기 (Alt+A)', 'Open UI feedback (Alt+A)')
+      feedback.innerHTML = '<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
+      feedback.onclick = () => {
+        document.getElementById('sx').click()
+        expanded = true
+        setPicking(true)
+      }
+      actions.prepend(feedback)
+    }
     document.body.appendChild(host)
     renderPins()
     renderDock()

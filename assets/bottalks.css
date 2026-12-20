@@ -634,7 +634,6 @@ html.bottalks.campfire[data-theme="night"] {
 .cf-filters button { padding:5px 2px 9px; font-weight:600; color:var(--mutfg); border-bottom:2px solid transparent }
 .cf-filters [aria-pressed="true"] { color:var(--link); border-color:currentColor }
 .cf-choices { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding-bottom:max(16px,env(safe-area-inset-bottom)) }
-body:has(#bt-agentation-host) .cf-choices { padding-bottom:76px }
 .cf-choice { width:100%; display:grid; grid-template-columns:28px minmax(0,1fr); gap:4px 10px; text-align:left; padding:13px 15px; border-bottom:1px solid var(--line); outline-offset:-2px }
 .cf-choice:hover { background:var(--rail) }
 .cf-choice[aria-current] { background:var(--selected); box-shadow:inset 3px 0 var(--ring) }
@@ -691,13 +690,11 @@ body:has(#bt-agentation-host) .cf-choices { padding-bottom:76px }
 @media (hover:none),(max-width:680px) {
   .cf-link:not(.has-replies) { opacity:1; right:13px; top:3px; padding:12px }
 }
-/* Keep the local UI feedback control clear of both send buttons. */
-.campfire body:has(#bt-agentation-host) .app:not(.cf-open,.set-open) main form.say { padding-right:76px }
-.campfire body:has(#bt-agentation-host) .cf-reply { margin-right:76px }
+/* Campfire exposes the feedback launcher in Settings and retains Alt+A. */
+.campfire body:has(#cf-feedback) #bt-agentation-host::part(launcher) { display:none }
 @media (max-width:680px) {
   .campfire #say .box { gap:2px; padding-inline:4px }
   .campfire #say .ib { width:38px; min-width:38px }
-  .campfire body:has(#bt-agentation-host) .app:not(.cf-open,.set-open) #say { padding-right:70px }
   .campfire #say .send { padding-inline:7px }
   .campfire .cf-search input { font-size:16px }
 }
