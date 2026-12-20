@@ -27,12 +27,10 @@
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(annotations)) } catch {}
   }
 
-  function isKo() {
-    return (document.documentElement.lang || 'ko').toLowerCase().startsWith('ko')
-  }
-
-  function t(ko, en) {
-    return isKo() ? ko : en
+  // Browser translation can rewrite <html lang> after the app has loaded.
+  const feedbackLabels = () => {
+    const code = document.getElementById('language')?.value
+    return (window.botLocales.messages[code] || window.botLocales.messages.en).feedback
   }
 
   function buildSelector(el) {
@@ -80,7 +78,7 @@
   function formatMarkdown() {
     const theme = document.documentElement.dataset.theme || 'white'
     const lines = [
-      `## UI 피드백 (${location.origin}${location.pathname})`,
+      `## ${feedbackLabels().title} (${location.origin}${location.pathname})`,
       `- Viewport: ${window.innerWidth}×${window.innerHeight} · Theme: ${theme}`,
       '',
     ]
@@ -377,11 +375,11 @@
     popTarget.textContent = info.shortName
     popTarget.title = info.selector
     popInput.value = comment
-    popInput.placeholder = t('이 요소에 대한 수정/피드백을 입력하세요…', 'Describe what to change on this element…')
-    popDel.textContent = t('삭제', 'Delete')
+    popInput.placeholder = feedbackLabels().placeholder
+    popDel.textContent = feedbackLabels().del
     popDel.hidden = id == null
-    popCancel.textContent = t('취소', 'Cancel')
-    popSave.textContent = id == null ? t('추가', 'Add') : t('저장', 'Save')
+    popCancel.textContent = feedbackLabels().cancel
+    popSave.textContent = id == null ? feedbackLabels().add : feedbackLabels().save
 
     pop.classList.add('open')
     const w = Math.min(320, window.innerWidth - 24)
@@ -491,7 +489,7 @@
     const md = formatMarkdown()
     try {
       await navigator.clipboard.writeText(md)
-      notify(t(`피드백 ${annotations.length}건을 복사했습니다`, `Copied ${annotations.length} annotation(s)`))
+      notify(feedbackLabels().copied(annotations.length))
     } catch {
       const ta = document.createElement('textarea')
       ta.value = md
@@ -499,7 +497,7 @@
       ta.select()
       document.execCommand('copy')
       ta.remove()
-      notify(t(`피드백 ${annotations.length}건을 복사했습니다`, `Copied ${annotations.length} annotation(s)`))
+      notify(feedbackLabels().copied(annotations.length))
     }
   }
 
@@ -522,7 +520,7 @@
       const count = annotations.length ? `<span class="badge">${annotations.length}</span>` : ''
       dock.appendChild(mk(
         `<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>${count}`,
-        t('UI 피드백 툴바 열기 (Alt+A)', 'Open UI Feedback toolbar (Alt+A)'),
+        feedbackLabels().toolbar,
         '',
         () => { expanded = true; setPicking(true) }
       ))
@@ -530,8 +528,8 @@
     }
 
     dock.appendChild(mk(
-      `<svg viewBox="0 0 24 24"><path d="M4 4l7 17 2.5-7.5L21 11z"/></svg><span>${t('선택', 'Pick')}</span>`,
-      t('요소 선택 모드 (Alt+A)', 'Toggle element picker (Alt+A)'),
+      `<svg viewBox="0 0 24 24"><path d="M4 4l7 17 2.5-7.5L21 11z"/></svg><span>${feedbackLabels().pick}</span>`,
+      feedbackLabels().toggle,
       picking ? 'active' : '',
       () => setPicking(!picking)
     ))
@@ -540,7 +538,7 @@
       showPins
         ? `<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`
         : `<svg viewBox="0 0 24 24"><path d="M9.9 4.2A10.9 10.9 0 0 1 12 4c6.5 0 10 8 10 8a18.5 18.5 0 0 1-2.2 3.2M6.6 6.6A18.5 18.5 0 0 0 2 12s3.5 8 10 8a10.6 10.6 0 0 0 5.4-1.6M2 2l20 20"/></svg>`,
-      showPins ? t('핀 숨기기', 'Hide pins') : t('핀 보이기', 'Show pins'),
+      showPins ? feedbackLabels().hide : feedbackLabels().show,
       '',
       () => { showPins = !showPins; renderPins(); renderDock() }
     ))
@@ -551,8 +549,8 @@
 
     const countBadge = annotations.length ? `<span class="badge">${annotations.length}</span>` : ''
     dock.appendChild(mk(
-      `<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>${t('복사', 'Copy')}</span>${countBadge}`,
-      t('마크다운 피드백 복사', 'Copy Markdown feedback'),
+      `<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>${feedbackLabels().copy}</span>${countBadge}`,
+      feedbackLabels().markdown,
       '',
       copyFeedback,
       !annotations.length
@@ -561,7 +559,7 @@
     if (annotations.length) {
       dock.appendChild(mk(
         `<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>`,
-        t('전체 피드백 지우기', 'Clear all annotations'),
+        feedbackLabels().clear,
         'danger',
         () => {
           annotations = []
@@ -569,14 +567,14 @@
           closePopover()
           renderPins()
           renderDock()
-          notify(t('피드백을 모두 지웠습니다', 'Cleared all annotations'))
+          notify(feedbackLabels().cleared)
         }
       ))
     }
 
     dock.appendChild(mk(
       `<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
-      t('툴바 접기', 'Collapse toolbar'),
+      feedbackLabels().collapse,
       '',
       () => { expanded = false; setPicking(false); closePopover(); renderDock() }
     ))
@@ -642,7 +640,7 @@
       feedback.className = 'cf-only ib'
       feedback.type = 'button'
       feedback.id = 'cf-feedback'
-      feedback.title = feedback.ariaLabel = t('UI 피드백 열기 (Alt+A)', 'Open UI feedback (Alt+A)')
+      feedback.title = feedback.ariaLabel = feedbackLabels().open
       feedback.innerHTML = '<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
       feedback.onclick = () => {
         document.getElementById('sx').click()
@@ -650,6 +648,10 @@
         setPicking(true)
       }
       actions.prepend(feedback)
+      document.addEventListener('bottalks-language', () => {
+        feedback.title = feedback.ariaLabel = feedbackLabels().open
+        renderDock()
+      })
     }
     document.body.appendChild(host)
     renderPins()

@@ -47,7 +47,7 @@ pub fn render_ui_html(old_ui: bool) -> String {
 pub fn is_allowed_js_asset(name: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^(?:selfchat(?:outbox|push|media|composer|preview)?|roomscheduler|chatscroll|agentation|campfire)\.js$")
+        Regex::new(r"^(?:selfchat(?:outbox|push|media|composer|preview)?|roomscheduler|chatscroll|agentation|campfire|locales)\.js$")
             .unwrap()
     })
     .is_match(name)

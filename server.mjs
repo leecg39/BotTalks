@@ -527,7 +527,7 @@ http.createServer(async (q, s) => {
       s.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-cache' })
       return s.end(fs.readFileSync(path.join(DIR, 'assets', 'bottalks.css')))
     }
-    if (q.method === 'GET' && seg.length === 2 && seg[0] === 'assets' && /^(?:selfchat(?:outbox|push|media|composer|preview)?|roomscheduler|chatscroll|agentation|campfire)\.js$/.test(seg[1])) {
+    if (q.method === 'GET' && seg.length === 2 && seg[0] === 'assets' && /^(?:selfchat(?:outbox|push|media|composer|preview)?|roomscheduler|chatscroll|agentation|campfire|locales)\.js$/.test(seg[1])) {
       s.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' })
       return s.end(fs.readFileSync(path.join(DIR, 'assets', seg[1])))
     }

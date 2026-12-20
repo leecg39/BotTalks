@@ -27,6 +27,10 @@ html.bottalks {
   --outgoing-text: #1e1b4b;
   --unread: #4f46e5;
   --shadow: 0 1px 2px #24365813;
+  --side-default: clamp(238px, 26vw, 312px);
+  --set-default: clamp(360px, 32vw, 460px);
+  --side-width: var(--side-custom, var(--side-default));
+  --set-width: var(--set-custom, var(--set-default));
 }
 
 html.bottalks[data-theme="night"] {
@@ -58,20 +62,48 @@ html.bottalks[data-theme="night"] {
   font: 14px/1.55 var(--sans);
   letter-spacing: -.01em;
 }
-.bottalks .app { grid-template-columns: clamp(238px, 26vw, 312px) minmax(0, 1fr) 0px; }
-.bottalks .app.set-open { grid-template-columns: clamp(238px, 26vw, 312px) minmax(0, 1fr) clamp(360px, 32vw, 460px); }
-.bottalks .set-panel-inner { width: clamp(360px, 32vw, 460px); }
+.bottalks .app { grid-template-columns: var(--side-width) minmax(0, 1fr) 0px; }
+.bottalks .app.set-open { grid-template-columns: var(--side-width) minmax(0, 1fr) var(--set-width); }
+.bottalks .app.side-closed,
+html.bottalks[data-side="closed"] .app { grid-template-columns: 0px minmax(0, 1fr) 0px; }
+.bottalks .app.side-closed.set-open,
+html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: 0px minmax(0, 1fr) var(--set-width); }
+.bottalks .set-panel-inner { width: var(--set-width); }
 .bottalks .set-panel .dh { min-height: 70px; padding: 12px 18px; gap: 12px; }
 .bottalks .set-panel .dh b { font-size: 16px; font-weight: 750; letter-spacing: -.03em; }
 .bottalks .set-panel .dh-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .bottalks .set-panel #sx { display: none; }
-.bottalks .side { background: var(--bg); }
-.bottalks #gear {
+.language-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 8px 18px; border-bottom: 1px solid var(--line);
+}
+.language-row label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.language-row label svg { width: 18px; height: 18px; color: var(--mutfg); }
+.language-row select {
+  min-width: 0; width: 48%; max-width: 190px; min-height: 38px; padding: 6px 10px;
+  font: inherit; background: var(--card); color: var(--fg);
+  border: 1px solid var(--input); border-radius: 8px; cursor: pointer;
+}
+.language-row select:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.bottalks .set .srow { flex-wrap: wrap; }
+.bottalks .set .srow .tx { flex-basis: 104px; overflow-wrap: anywhere; }
+.bottalks .set .srow .on { flex-wrap: wrap; max-width: 100%; white-space: normal; }
+.bottalks .set .srow .btn { max-width: 100%; min-height: 30px; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.bottalks .set .ctr { flex-wrap: nowrap; }
+.bottalks .set .ctr input { min-width: 0; }
+@media (max-width: 680px) {
+  .language-row select { min-height: 44px; font-size: 16px; }
+  .bottalks .draft-actions { flex-wrap: wrap; }
+}
+.bottalks .side { background: var(--bg); min-width: 0; }
+.bottalks #gear,
+.bottalks #side-toggle {
   flex: none;
   background: var(--sec);
   color: var(--fg);
 }
-.bottalks #gear.on {
+.bottalks #gear.on,
+.bottalks #side-toggle.on {
   background: var(--acc);
   color: var(--accfg);
 }
@@ -329,13 +361,19 @@ html.bottalks[data-theme="night"] {
 .bottalks .attb { border-radius: 10px; color: var(--pri); }
 
 @media (max-width: 960px) {
-  .bottalks .app, .bottalks .app.set-open { grid-template-columns: clamp(238px, 26vw, 312px) minmax(0, 1fr); }
+  .bottalks .app, .bottalks .app.set-open { grid-template-columns: var(--side-width) minmax(0, 1fr); }
+  .bottalks .app.side-closed, .bottalks .app.side-closed.set-open,
+  html.bottalks[data-side="closed"] .app, html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: 0px minmax(0, 1fr); }
+  .bottalks .set-panel { width: min(var(--set-custom, 420px), calc(100vw - 44px)); }
   .bottalks .set-panel-inner { width: 100%; }
   .bottalks .set-panel #sx { display: grid; }
 }
 
 @media (max-width: 680px) {
-  .bottalks .app, .bottalks .app.set-open { grid-template-columns: minmax(0, 1fr); }
+  .bottalks .app, .bottalks .app.set-open,
+  .bottalks .app.side-closed, .bottalks .app.side-closed.set-open,
+  html.bottalks[data-side="closed"] .app, html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: minmax(0, 1fr); }
+  .bottalks .set-panel { width: 100%; }
   .bottalks .side { border-right: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
   .bottalks .sideh { min-height: 68px; }
   .bottalks header { min-height: 62px; gap: 6px; padding: max(10px, env(safe-area-inset-top)) 12px 10px; }
@@ -529,15 +567,22 @@ html.bottalks.campfire {
   --line:#e4e6ec; --input:#d8dae3; --pri:#192033; --ring:#4f5de6; --unread:#2c64f0;
   --rail:#f6f6f8; --selected:#f3f4fe; --link:#244ec6; --tag:#eef3ff;
   --cf-side:224px; --cf-thread:clamp(340px,24vw,390px); --cf-pad:24px; --r:8px;
+  --side-default:var(--cf-side); --thread-width:var(--thread-custom, var(--cf-thread));
 }
 html.bottalks.campfire[data-theme="night"] {
   --fg:#eef0f7; --mutfg:#b0b6c7; --acc:#313749; --accfg:#fff; --sec:#292f3f;
   --line:#333b4f; --input:#485169; --pri:#505ece; --ring:#97a7ff; --unread:#4959ce;
   --rail:#131825; --selected:#252c49; --link:#b5c8ff; --tag:#303960;
 }
-.campfire .app { grid-template-columns:var(--cf-side) minmax(0,1fr) 0; grid-template-rows:minmax(0,1fr) }
-.campfire .app.cf-open { grid-template-columns:var(--cf-side) minmax(0,1fr) var(--cf-thread) }
-.campfire .app.set-open { grid-template-columns:var(--cf-side) minmax(0,1fr) clamp(360px,32vw,460px) }
+.campfire .app { grid-template-columns:var(--side-width) minmax(0,1fr) 0; grid-template-rows:minmax(0,1fr) }
+.campfire .app.cf-open { grid-template-columns:var(--side-width) minmax(0,1fr) var(--thread-width) }
+.campfire .app.set-open { grid-template-columns:var(--side-width) minmax(0,1fr) var(--set-width) }
+.campfire .app.side-closed,
+html.bottalks.campfire[data-side="closed"] .app { grid-template-columns:0px minmax(0,1fr) 0 }
+.campfire .app.side-closed.cf-open,
+html.bottalks.campfire[data-side="closed"] .app.cf-open { grid-template-columns:0px minmax(0,1fr) var(--thread-width) }
+.campfire .app.side-closed.set-open,
+html.bottalks.campfire[data-side="closed"] .app.set-open { grid-template-columns:0px minmax(0,1fr) var(--set-width) }
 .campfire .app.cf-open .set-panel { display:none }
 .campfire .app:not(.set-open) .set-panel { box-shadow:none }
 .campfire .side { background:var(--rail); min-width:0; overflow:auto }
@@ -545,8 +590,10 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire .sideh .brand { font-size:16px; gap:9px }
 .campfire .brand-emblem { width:30px; height:30px }
 .campfire .ib { width:34px; height:34px; border-radius:8px }
-.campfire #new,.campfire #gear { background:none; color:var(--mutfg) }
-.campfire :is(#gear,#new,.cf-agent,.cf-account):hover,.campfire #gear.on { background:var(--acc); color:var(--fg) }
+.campfire #new,.campfire #gear,.campfire #side-toggle { background:none; color:var(--mutfg) }
+.campfire :is(#gear,#side-toggle,#new,.cf-agent,.cf-account):hover,.campfire #gear.on { background:var(--acc); color:var(--fg) }
+.campfire #side-toggle.on { background:none; color:var(--mutfg) }
+.campfire #side-toggle:not(.on) { background:var(--tag); color:var(--link) }
 .campfire .cf-search { display:flex; align-items:center; gap:6px; margin:4px 12px 12px; border-radius:7px; border:1px solid var(--line); background:var(--bg); padding:7px 10px; color:var(--mutfg) }
 .campfire .cf-search:focus-within { border-color:var(--ring) }
 .campfire .cf-search input { border:0; outline:none; background:none; font:inherit; font-size:14px; flex:1; color:var(--fg); min-width:0 }
@@ -642,7 +689,7 @@ html.bottalks.campfire[data-theme="night"] {
 .cf-post:disabled { opacity:1; background:var(--sec); color:var(--mutfg) }
 .cf-post:not(:disabled):hover,.campfire #say .send:not(:disabled):hover { background:var(--link); color:var(--bg) }
 .cf-emojis { background:var(--pop); padding:6px; display:flex; flex-wrap:wrap; position:absolute; bottom:calc(100% - 5px); z-index:8; box-shadow:0 5px 20px #0002; border:1px solid var(--line); border-radius:10px; max-width:calc(100% - 40px) }
-.cf-thread { display:flex; flex-direction:column; background:var(--bg); min-width:0; border-left:1px solid var(--line); overflow:hidden }
+.cf-thread { position:relative; display:flex; flex-direction:column; background:var(--bg); min-width:0; border-left:1px solid var(--line); overflow:hidden }
 .cf-panel-head { padding:7px 16px; font-size:14px; flex:none }
 .cf-panel-head small { font-size:12px; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--mutfg) }
 .cf-choose { display:inline-flex; align-items:center; gap:6px; min-height:32px; border:1px solid var(--line); padding:4px 8px; border-radius:7px; font-size:13px; white-space:nowrap }
@@ -689,14 +736,20 @@ html.bottalks.campfire[data-theme="night"] {
   .campfire .sideh .brand { font-size:15px; gap:6px }
 }
 @media (max-width:999px) {
-  .campfire .app,.campfire .app.cf-open { grid-template-columns:var(--cf-side) minmax(0,1fr) 0px }
-  .cf-thread { position:fixed; z-index:24; inset:0 0 0 auto; width:min(410px,100vw); box-shadow:0 0 30px #15172b25 }
+  .campfire .app,.campfire .app.cf-open { grid-template-columns:var(--side-width) minmax(0,1fr) 0px }
+  .campfire .app.side-closed,.campfire .app.side-closed.cf-open,
+  html.bottalks.campfire[data-side="closed"] .app,html.bottalks.campfire[data-side="closed"] .app.cf-open { grid-template-columns:0px minmax(0,1fr) 0px }
+  .cf-thread { position:fixed; z-index:24; inset:0 0 0 auto; width:min(var(--thread-custom,410px),calc(100vw - 44px)); box-shadow:0 0 30px #15172b25 }
 }
 @media (max-width:960px) {
-  .campfire .app,.campfire .app.set-open,.campfire .app.cf-open { grid-template-columns:var(--cf-side) minmax(0,1fr) }
+  .campfire .app,.campfire .app.set-open,.campfire .app.cf-open { grid-template-columns:var(--side-width) minmax(0,1fr) }
+  .campfire .app.side-closed,.campfire .app.side-closed.set-open,.campfire .app.side-closed.cf-open,
+  html.bottalks.campfire[data-side="closed"] .app,html.bottalks.campfire[data-side="closed"] .app.set-open,html.bottalks.campfire[data-side="closed"] .app.cf-open { grid-template-columns:0px minmax(0,1fr) }
 }
 @media (max-width:680px) {
-  .campfire .app,.campfire .app.set-open,.campfire .app.cf-open { grid-template-columns:minmax(0,1fr) }
+  .campfire .app,.campfire .app.set-open,.campfire .app.cf-open,
+  .campfire .app.side-closed,.campfire .app.side-closed.set-open,.campfire .app.side-closed.cf-open,
+  html.bottalks.campfire[data-side="closed"] .app,html.bottalks.campfire[data-side="closed"] .app.set-open,html.bottalks.campfire[data-side="closed"] .app.cf-open { grid-template-columns:minmax(0,1fr) }
   .campfire .app:not(.inroom) main { display:none }
   .campfire #rooms { flex:1 0 105px }
   .campfire .app.inroom .side { display:none }
@@ -728,4 +781,499 @@ html.bottalks.campfire[data-theme="night"] {
 @media (max-width:680px) {
   .campfire #say .box { gap:2px; padding-inline:4px }
   .campfire .cf-search input { font-size:16px }
+}
+
+/* ============================================================================
+ * Collapsible left panel & draggable panel resizers (Classic & Campfire)
+ * ============================================================================ */
+@media (min-width: 681px) {
+  .bottalks .app.side-closed .side,
+  html.bottalks[data-side="closed"] .app .side {
+    border-right-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .bottalks .side {
+    transition: opacity .16s ease;
+  }
+  .bottalks .app.side-closed #resize-side,
+  html.bottalks[data-side="closed"] .app #resize-side,
+  .bottalks .app:not(.set-open) #resize-settings,
+  .bottalks .cf-thread[hidden] #resize-thread {
+    display: none;
+  }
+}
+@media (max-width: 680px) {
+  .bottalks #side-toggle,
+  .bottalks .panel-resizer {
+    display: none !important;
+  }
+}
+html.panel-resizing,
+html.panel-resizing body {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+html.panel-resizing .app,
+html.panel-resizing .side,
+html.panel-resizing .set-panel {
+  transition: none !important;
+}
+.panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  z-index: 16;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.panel-resizer-left {
+  left: -4px;
+}
+.panel-resizer-right {
+  left: 0;
+  width: 8px;
+}
+.panel-resizer-right::before {
+  left: 1px;
+  transform: none;
+}
+.panel-resizer-right::after {
+  left: 2px;
+  transform: translateY(-50%) scaleY(.7);
+}
+.panel-resizer-right:hover::after,
+.panel-resizer-right:focus-visible::after,
+.panel-resizer-right.dragging::after {
+  transform: translateY(-50%) scaleY(1);
+}
+.panel-resizer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background .15s ease, width .15s ease;
+}
+.panel-resizer::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 36px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%) scaleY(.7);
+  background: transparent;
+  opacity: 0;
+  transition: opacity .15s ease, transform .15s ease, background .15s ease;
+}
+.panel-resizer:hover::before,
+.panel-resizer:focus-visible::before,
+.panel-resizer.dragging::before {
+  background: color-mix(in srgb, var(--ring) 72%, transparent);
+}
+.panel-resizer:hover::after,
+.panel-resizer:focus-visible::after,
+.panel-resizer.dragging::after {
+  background: var(--ring);
+  opacity: .92;
+  transform: translate(-50%, -50%) scaleY(1);
+}
+.panel-resizer.dragging::before {
+  width: 3px;
+  background: var(--ring);
+}
+.edition-choice .edition-badge {
+  margin-left: auto;
+  font-size: 15px;
+  line-height: 1;
+}
+
+/* ============================================================================
+ * Christmas Edition Theme · Warm Snow, Frosted Pine, Holly Cranberry & Gold
+ * ============================================================================ */
+html:not([data-edition="christmas"]) .xmas-backdrop {
+  display: none !important;
+}
+
+html.bottalks[data-edition="christmas"] {
+  --xmas-red: #b82534;
+  --xmas-red-deep: #941a27;
+  --xmas-pine: #195e41;
+  --xmas-pine-soft: #e6f3ec;
+  --xmas-gold: #c48f26;
+  --xmas-gold-soft: #fdf4df;
+  --bg: #fffdf9;
+  --fg: #1b2621;
+  --card: #ffffff;
+  --pop: #fffef9;
+  --popfg: var(--fg);
+  --pri: #b82534;
+  --prifg: #ffffff;
+  --sec: #edf3ef;
+  --secfg: #243d32;
+  --mut: #eef3ef;
+  --mutfg: #51665d;
+  --acc: #e4efe8;
+  --accfg: #143627;
+  --line: #e2dcd0;
+  --input: #cec8ba;
+  --ring: #b82534;
+  --err: #b82534;
+  --off: #798a82;
+  --canvas: #f5efe6;
+  --incoming: #ffffff;
+  --outgoing: #fbe8e7;
+  --outgoing-text: #4c141b;
+  --unread: #c42736;
+  --shadow: 0 2px 6px #233b2e12;
+}
+
+html.bottalks.campfire[data-edition="christmas"] {
+  --fg: #1b2621;
+  --mutfg: #51665d;
+  --acc: #e5f0e9;
+  --accfg: #143627;
+  --sec: #eef4f0;
+  --line: #e2dcd0;
+  --input: #cec8ba;
+  --pri: #b82534;
+  --ring: #b82534;
+  --unread: #c42736;
+  --rail: #f3f7f4;
+  --selected: #fdf5e7;
+  --link: #175c3f;
+  --tag: #e6f3ec;
+}
+
+html.bottalks[data-edition="christmas"][data-theme="night"] {
+  --xmas-red: #df3d4d;
+  --xmas-red-deep: #b42836;
+  --xmas-pine: #2f996e;
+  --xmas-pine-soft: #173429;
+  --xmas-gold: #eab95b;
+  --xmas-gold-soft: #3a2c14;
+  --bg: #0e1815;
+  --fg: #eff5f1;
+  --card: #15231f;
+  --pop: #182823;
+  --popfg: var(--fg);
+  --pri: #d83b4a;
+  --prifg: #ffffff;
+  --sec: #192b25;
+  --secfg: #d7ebe1;
+  --mut: #1a2d27;
+  --mutfg: #9eb7ac;
+  --acc: #20372f;
+  --accfg: #f3faf6;
+  --line: #233a32;
+  --input: #365248;
+  --ring: #eab95b;
+  --err: #ff8f9c;
+  --off: #7e968c;
+  --canvas: #0b1411;
+  --incoming: #172722;
+  --outgoing: #4f1c25;
+  --outgoing-text: #fff2f2;
+  --unread: #e04251;
+  --shadow: 0 2px 8px #04090770;
+}
+
+html.bottalks.campfire[data-edition="christmas"][data-theme="night"] {
+  --fg: #eff5f1;
+  --mutfg: #9eb7ac;
+  --acc: #20372f;
+  --accfg: #f3faf6;
+  --sec: #192b25;
+  --line: #233a32;
+  --input: #365248;
+  --pri: #d83b4a;
+  --ring: #eab95b;
+  --unread: #e04251;
+  --rail: #09110f;
+  --selected: #251c1d;
+  --link: #f1cb77;
+  --tag: #1b362b;
+}
+
+/* Festive fairy-light garland & drifting snowfall backdrop */
+.xmas-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  overflow: hidden;
+}
+.xmas-garland {
+  position: absolute;
+  top: env(safe-area-inset-top, 0px);
+  left: 0;
+  width: 100%;
+  height: 20px;
+  display: block;
+  opacity: .96;
+}
+.xmas-wire {
+  fill: none;
+  stroke: color-mix(in srgb, var(--xmas-pine) 62%, transparent);
+  stroke-width: 1.4;
+}
+html[data-edition="christmas"][data-theme="night"] .xmas-wire {
+  stroke: color-mix(in srgb, var(--xmas-gold) 36%, transparent);
+}
+.xmas-bulbs circle {
+  animation: xmas-twinkle 3.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.xmas-bulbs .b-red {
+  fill: #d83142;
+  filter: drop-shadow(0 1px 3px rgba(216, 49, 66, .55));
+}
+.xmas-bulbs .b-gold {
+  fill: #e3a830;
+  filter: drop-shadow(0 1px 3px rgba(227, 168, 48, .6));
+  animation-delay: .8s;
+}
+.xmas-bulbs .b-pine {
+  fill: #1f8a5b;
+  filter: drop-shadow(0 1px 3px rgba(31, 138, 91, .5));
+  animation-delay: 1.6s;
+}
+.xmas-bulbs .b-snow {
+  fill: #d9ecff;
+  filter: drop-shadow(0 1px 3px rgba(155, 200, 240, .65));
+  animation-delay: 2.3s;
+}
+html[data-edition="christmas"][data-theme="night"] .xmas-bulbs .b-red {
+  fill: #ff5768;
+  filter: drop-shadow(0 0 5px rgba(255, 87, 104, .8));
+}
+html[data-edition="christmas"][data-theme="night"] .xmas-bulbs .b-gold {
+  fill: #ffd26e;
+  filter: drop-shadow(0 0 5px rgba(255, 210, 110, .85));
+}
+html[data-edition="christmas"][data-theme="night"] .xmas-bulbs .b-pine {
+  fill: #45d193;
+  filter: drop-shadow(0 0 5px rgba(69, 209, 147, .75));
+}
+html[data-edition="christmas"][data-theme="night"] .xmas-bulbs .b-snow {
+  fill: #ffffff;
+  filter: drop-shadow(0 0 5px rgba(220, 240, 255, .85));
+}
+@keyframes xmas-twinkle {
+  0%, 100% { opacity: .98; }
+  50% { opacity: .48; }
+}
+
+/* Lightweight GPU-composited snowfall */
+.xmas-snow {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.xmas-snow span {
+  position: absolute;
+  top: -12px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #cce2f2 70%, transparent 100%);
+  box-shadow: 0 0 4px rgba(130, 172, 205, .45);
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: xmas-fall var(--dur, 14s) linear var(--del, 0s) infinite;
+}
+html[data-edition="christmas"][data-theme="night"] .xmas-snow span {
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #d8f2eb 65%, transparent 100%);
+  box-shadow: 0 0 6px rgba(235, 248, 255, .6);
+}
+.xmas-snow span:nth-child(1)  { left:  4%; width: 4px; height: 4px; --dur: 15s; --del: -2s;  --dx:  16px; }
+.xmas-snow span:nth-child(2)  { left:  9%; width: 6px; height: 6px; --dur: 19s; --del: -9s;  --dx: -18px; }
+.xmas-snow span:nth-child(3)  { left: 15%; width: 3px; height: 3px; --dur: 13s; --del: -5s;  --dx:  12px; }
+.xmas-snow span:nth-child(4)  { left: 21%; width: 5px; height: 5px; --dur: 17s; --del: -11s; --dx: -14px; }
+.xmas-snow span:nth-child(5)  { left: 27%; width: 4px; height: 4px; --dur: 16s; --del: -3s;  --dx:  20px; }
+.xmas-snow span:nth-child(6)  { left: 33%; width: 6px; height: 6px; --dur: 21s; --del: -14s; --dx: -16px; }
+.xmas-snow span:nth-child(7)  { left: 39%; width: 3px; height: 3px; --dur: 14s; --del: -7s;  --dx:  14px; }
+.xmas-snow span:nth-child(8)  { left: 45%; width: 5px; height: 5px; --dur: 18s; --del: -1s;  --dx: -19px; }
+.xmas-snow span:nth-child(9)  { left: 52%; width: 4px; height: 4px; --dur: 15s; --del: -10s; --dx:  15px; }
+.xmas-snow span:nth-child(10) { left: 58%; width: 6px; height: 6px; --dur: 20s; --del: -6s;  --dx: -12px; }
+.xmas-snow span:nth-child(11) { left: 64%; width: 3px; height: 3px; --dur: 13s; --del: -12s; --dx:  18px; }
+.xmas-snow span:nth-child(12) { left: 70%; width: 5px; height: 5px; --dur: 17s; --del: -4s;  --dx: -15px; }
+.xmas-snow span:nth-child(13) { left: 76%; width: 4px; height: 4px; --dur: 16s; --del: -13s; --dx:  13px; }
+.xmas-snow span:nth-child(14) { left: 82%; width: 6px; height: 6px; --dur: 22s; --del: -8s;  --dx: -20px; }
+.xmas-snow span:nth-child(15) { left: 87%; width: 3px; height: 3px; --dur: 14s; --del: -2s;  --dx:  10px; }
+.xmas-snow span:nth-child(16) { left: 92%; width: 5px; height: 5px; --dur: 18s; --del: -15s; --dx: -14px; }
+.xmas-snow span:nth-child(17) { left: 48%; width: 4px; height: 4px; --dur: 23s; --del: -17s; --dx:  22px; }
+.xmas-snow span:nth-child(18) { left: 96%; width: 4px; height: 4px; --dur: 16s; --del: -6s;  --dx: -16px; }
+@keyframes xmas-fall {
+  0%   { transform: translate3d(0, -10px, 0); opacity: 0; }
+  10%  { opacity: .5; }
+  88%  { opacity: .38; }
+  100% { transform: translate3d(var(--dx, 14px), 104vh, 0); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .xmas-bulbs circle,
+  .xmas-snow span {
+    animation: none !important;
+  }
+  .xmas-snow {
+    display: none;
+  }
+}
+
+/* Top ribbon trim & warm cabin/pine chrome accents */
+.xmas-backdrop::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--xmas-red) 0%, var(--xmas-gold) 26%, var(--xmas-pine) 52%, var(--xmas-gold) 78%, var(--xmas-red) 100%);
+}
+html.bottalks[data-edition="christmas"] .side {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--xmas-pine) 6%, var(--rail, var(--bg))) 0%, var(--rail, var(--bg)) 190px);
+}
+html.bottalks[data-edition="christmas"][data-theme="night"] .side {
+  background: linear-gradient(180deg, #10201a 0%, var(--rail, var(--bg)) 200px);
+}
+html.bottalks[data-edition="christmas"] header:not(.idle),
+html.bottalks[data-edition="christmas"] .cf-panel-head,
+html.bottalks[data-edition="christmas"] .set-panel .dh {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--xmas-gold) 7%, var(--bg)) 0%, var(--bg) 100%);
+  border-bottom-color: color-mix(in srgb, var(--xmas-gold) 24%, var(--line));
+}
+html.bottalks[data-edition="christmas"] .brand-emblem {
+  position: relative;
+  overflow: visible;
+}
+html.bottalks[data-edition="christmas"] .brand-emblem::after {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: -6px;
+  width: 17px;
+  height: 17px;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 12C9 6 4 6 3 10c3 1 5 3 9 2z' fill='%231b6e4a'/%3E%3Cpath d='M12 12c3-6 8-6 9-2-3 1-5 3-9 2z' fill='%2323835a'/%3E%3Ccircle cx='12' cy='12.5' r='2.5' fill='%23cf2637'/%3E%3Ccircle cx='9.8' cy='14.6' r='2.1' fill='%23b51d2d'/%3E%3Ccircle cx='14.3' cy='14.4' r='2.1' fill='%23e23b4b'/%3E%3C/svg%3E") center / contain no-repeat;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .25));
+}
+html.bottalks[data-edition="christmas"] .sideh .brand::after {
+  content: "❄";
+  font-size: 11px;
+  line-height: 1;
+  color: var(--xmas-gold);
+  margin-left: -2px;
+  opacity: .9;
+}
+
+/* Active channels, primary buttons, badges & date dividers */
+html.bottalks[data-edition="christmas"] .room.on {
+  box-shadow: inset 3px 0 0 var(--xmas-red);
+}
+html.bottalks[data-edition="christmas"][data-theme="night"] .room.on {
+  box-shadow: inset 3px 0 0 var(--xmas-gold);
+}
+html.bottalks[data-edition="christmas"] .room.on .rlogo {
+  color: var(--xmas-red);
+}
+html.bottalks[data-edition="christmas"][data-theme="night"] .room.on .rlogo {
+  color: var(--xmas-gold);
+}
+html.bottalks[data-edition="christmas"] .btn.pri,
+html.bottalks[data-edition="christmas"] .send,
+html.bottalks[data-edition="christmas"] .cf-post,
+html.bottalks[data-edition="christmas"]:not(.campfire) #new {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--xmas-red) 92%, #ff7684) 0%, var(--xmas-red) 100%);
+  color: #fff;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--xmas-red) 35%, transparent), inset 0 1px 0 rgba(255, 240, 210, .25);
+}
+html.bottalks[data-edition="christmas"] .btn.pri:not(:disabled):hover,
+html.bottalks[data-edition="christmas"] .send:not(:disabled):hover,
+html.bottalks[data-edition="christmas"] .cf-post:not(:disabled):hover,
+html.bottalks[data-edition="christmas"]:not(.campfire) #new:hover {
+  background: linear-gradient(180deg, var(--xmas-red) 0%, var(--xmas-red-deep) 100%);
+  color: #fff;
+  filter: none;
+}
+html.bottalks[data-edition="christmas"] .cf-post:disabled {
+  background: var(--sec);
+  color: var(--mutfg);
+  box-shadow: none;
+}
+html.bottalks[data-edition="christmas"] .day::before,
+html.bottalks[data-edition="christmas"] .day::after {
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--xmas-gold) 42%, var(--line)), transparent);
+}
+html.bottalks[data-edition="christmas"] .day time {
+  border: 1px solid color-mix(in srgb, var(--xmas-gold) 32%, var(--line));
+  background: color-mix(in srgb, var(--xmas-gold-soft) 55%, var(--bg));
+  color: color-mix(in srgb, var(--xmas-pine) 78%, var(--fg));
+}
+html.bottalks[data-edition="christmas"][data-theme="night"] .day time {
+  color: var(--xmas-gold);
+}
+html.bottalks[data-edition="christmas"] .day time::before,
+html.bottalks[data-edition="christmas"] .day time::after {
+  content: "❄";
+  font-size: 10px;
+  color: var(--xmas-gold);
+  opacity: .85;
+}
+html.bottalks[data-edition="christmas"] .day time::before { margin-right: 6px; }
+html.bottalks[data-edition="christmas"] .day time::after  { margin-left: 6px; }
+
+html.bottalks[data-edition="christmas"] .msg-name .cf-owner {
+  background: var(--xmas-gold-soft);
+  color: #8a4b00;
+  border: 1px solid color-mix(in srgb, var(--xmas-gold) 35%, transparent);
+}
+html.bottalks[data-edition="christmas"][data-theme="night"] .msg-name .cf-owner {
+  background: var(--xmas-gold-soft);
+  color: #f8d682;
+  border: 1px solid color-mix(in srgb, var(--xmas-gold) 30%, transparent);
+}
+html.bottalks[data-edition="christmas"] .cf-mention {
+  background: var(--xmas-pine-soft);
+  color: var(--link);
+}
+html.bottalks[data-edition="christmas"] #log .msg.cf-selected {
+  box-shadow: inset 3px 0 var(--xmas-gold);
+}
+html.bottalks[data-edition="christmas"] .cf-link.has-replies {
+  border-color: color-mix(in srgb, var(--xmas-pine) 24%, transparent);
+  background: color-mix(in srgb, var(--bg) 70%, var(--xmas-pine-soft));
+}
+html.bottalks[data-edition="christmas"] .cf-link.has-replies:hover {
+  border-color: var(--xmas-gold);
+  background: var(--xmas-pine-soft);
+}
+html.bottalks[data-edition="christmas"] .cf-agent.joined::before {
+  background: #1ea86b;
+}
+html.bottalks[data-edition="christmas"] .cf-mark:not([style]) {
+  background: linear-gradient(145deg, var(--xmas-pine) 0%, #103d2a 100%);
+}
+html.bottalks[data-edition="christmas"] .empty {
+  background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--xmas-gold) 12%, transparent) 0%, transparent 56%);
+}
+html.bottalks[data-edition="christmas"] #say .box:focus-within,
+html.bottalks[data-edition="christmas"] .cf-reply:focus-within {
+  border-color: var(--xmas-gold);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--xmas-gold) 20%, transparent);
+}
+html.bottalks[data-edition="christmas"] .cf-search:focus-within {
+  border-color: var(--xmas-pine);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--xmas-pine) 16%, transparent);
+}
+html.bottalks[data-edition="christmas"] .edition-choice {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--xmas-red) 7%, transparent), color-mix(in srgb, var(--xmas-pine) 7%, transparent));
 }

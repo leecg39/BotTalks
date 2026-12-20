@@ -48,7 +48,7 @@ function createNotePushControl({ request, $, language }) {
   }
 
   function render() {
-    const copy = labels[language()] || labels.ko
+    const copy = labels[language()] || window.botLocales?.messages[language()]?.push || labels.en
     heading.textContent = copy.title
     if (!secure) {
       button.disabled = true

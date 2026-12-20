@@ -1,10 +1,5 @@
-window.setupChatScroll = ({ area, logs, track, latest, language }) => {
+window.setupChatScroll = ({ area, logs, track, latest }) => {
   const thumb = track.querySelector('.chat-scroll-thumb');
-  const english = language === 'en';
-  const latestLabel = english ? 'Jump to latest message' : '맨 아래로 이동';
-  track.setAttribute('aria-label', english ? 'Chat scroll position' : '대화 스크롤 위치');
-  latest.setAttribute('aria-label', latestLabel);
-  latest.title = latestLabel;
   area.dataset.scrollEnhanced = '';
 
   let frame = 0;

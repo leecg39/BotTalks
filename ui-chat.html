@@ -10,15 +10,46 @@
 const chatRoot = document.documentElement
 const systemTheme = matchMedia('(prefers-color-scheme: dark)')
 const chatThemeKey = 'bottalks.theme'
-let preferredTheme
-try { preferredTheme = localStorage.getItem(chatThemeKey) } catch {}
+const chatEditionKey = 'bottalks.edition'
+let preferredTheme, preferredEdition
+try {
+  preferredTheme = localStorage.getItem(chatThemeKey)
+  preferredEdition = localStorage.getItem(chatEditionKey)
+} catch {}
+function applyChatEdition() {
+  const q = new URLSearchParams(location.search).get('edition')
+  const mode = ['christmas', 'default'].includes(q)
+    ? q
+    : ['christmas', 'default'].includes(preferredEdition)
+      ? preferredEdition
+      : 'christmas'
+  chatRoot.dataset.edition = mode
+}
 function applyChatTheme() {
   chatRoot.dataset.theme = ['white', 'night'].includes(preferredTheme)
     ? preferredTheme : systemTheme.matches && !chatRoot.classList.contains('light') ? 'night' : 'white'
-  document.querySelector('meta[name="theme-color"]').content = chatRoot.dataset.theme === 'night' ? '#171b25' : '#ffffff'
+  applyChatEdition()
+  const isXmas = chatRoot.dataset.edition === 'christmas'
+  const isNight = chatRoot.dataset.theme === 'night'
+  document.querySelector('meta[name="theme-color"]').content = isXmas
+    ? (isNight ? '#0e1715' : '#fffdf9')
+    : (isNight ? '#171b25' : '#ffffff')
 }
 applyChatTheme()
-try { if (localStorage.getItem('bottalks.layout') === 'classic') chatRoot.classList.remove('campfire') } catch {}
+try {
+  if (localStorage.getItem('bottalks.layout') === 'classic') chatRoot.classList.remove('campfire')
+  if (localStorage.getItem('bottalks.sideOpen') === '0') chatRoot.dataset.side = 'closed'
+  for (const [storageKey, cssVar, min, max] of [
+    ['bottalks.panel.side', '--side-custom', 180, 480],
+    ['bottalks.panel.thread', '--thread-custom', 280, 640],
+    ['bottalks.panel.settings', '--set-custom', 300, 660],
+  ]) {
+    const raw = Number(localStorage.getItem(storageKey))
+    if (Number.isFinite(raw) && raw >= min && raw <= max) {
+      chatRoot.style.setProperty(cssVar, Math.round(raw) + 'px')
+    }
+  }
+} catch {}
 </script>
 <style>
 :root {
@@ -33,7 +64,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 :focus-visible{outline:2px solid var(--ring);outline-offset:1px}
 svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .app{display:grid;grid-template-columns:260px minmax(0,1fr) 0px;height:100%;transition:grid-template-columns .22s cubic-bezier(.22,1,.36,1)}.app.set-open{grid-template-columns:260px minmax(0,1fr) clamp(340px,32vw,440px)}
-.set-panel{min-width:0;min-height:0;overflow:hidden;display:flex;flex-direction:column;background:var(--bg);border-left:0 solid var(--line)}.app.set-open .set-panel{border-left-width:1px}
+.set-panel{position:relative;min-width:0;min-height:0;overflow:hidden;display:flex;flex-direction:column;background:var(--bg);border-left:0 solid var(--line)}.app.set-open .set-panel{border-left-width:1px}
 .set-panel-inner{width:clamp(340px,32vw,440px);max-width:100%;height:100%;display:flex;flex-direction:column;min-height:0}
 .set-panel .dh{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);flex:none}
 .set-panel .dh b{font-size:14px;font-weight:600}
@@ -48,7 +79,7 @@ svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;str
 #lt .logo{display:block;height:12px;width:auto;color:var(--fg);fill:currentColor}.rw .badge{position:absolute;right:10px;top:50%;translate:0 -50%;pointer-events:none;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--pri);color:var(--prifg);font-size:11px;font-weight:600;line-height:18px;text-align:center;font-variant-numeric:tabular-nums}.rw.has-unread .tx b{font-weight:600}.rw.has-unread:hover .badge,.rw.has-unread:has(.more[aria-expanded=true]) .badge{visibility:hidden}.rw.drag{opacity:.45}.rw.dropt::before,.rw.dropb::after{content:'';position:absolute;left:8px;right:8px;height:2px;border-radius:2px;background:var(--fg);opacity:.55;pointer-events:none}.rw.dropt::before{top:-1px}.rw.dropb::after{bottom:-1px}.room small .pin{display:inline-flex;vertical-align:-1px;margin-right:4px;color:var(--mutfg)}
 .more{position:absolute;right:6px;top:50%;translate:0 -50%;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--mutfg);opacity:0}.rw:hover .more,.more[aria-expanded=true]{opacity:1}.more:hover{background:var(--bg)}
 .sidef{padding:8px 16px 12px;color:var(--mutfg);font-size:12px}
-main{display:flex;flex-direction:column;min-height:0;min-width:0}
+main{position:relative;display:flex;flex-direction:column;min-height:0;min-width:0}
 header{display:flex;align-items:center;gap:8px;padding:10px 12px 10px 16px;border-bottom:1px solid var(--line);min-height:49px}
 header .t{flex:1;min-width:0}header h1{margin:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .back{display:none}
@@ -107,14 +138,26 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 @media(max-width:680px){.app,.app.set-open{grid-template-columns:minmax(0,1fr)}main{display:none}.inroom .side{display:none}.inroom main{display:flex}.back{display:grid}}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}::-webkit-scrollbar-track{background:transparent}
 
-.lseg{display:flex;gap:6px}#gdlg{width:min(520px,calc(100vw - 24px))}.gbody{overflow:auto;padding:4px 18px 18px}.gsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:14px;line-height:1.6;word-break:keep-all}.gsteps li>span{display:block}.gsteps .btn{display:inline-flex;margin-top:8px;text-decoration:none;color:var(--fg)}.gcode .btn{flex:none}.gcode.gtext span{flex:1;min-width:0;font-size:13px;line-height:1.55}.gcode{display:flex;gap:8px;align-items:center;margin-top:8px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--mut)}.gcode code{flex:1;min-width:0;font-size:12px;overflow-wrap:anywhere;font-family:var(--mono,ui-monospace,Menlo,monospace)}.gnote{display:block;margin-top:16px;color:var(--mutfg);line-height:1.6;word-break:keep-all}.srow.ctr{gap:12px}.srow.ctr input{flex:1;min-width:0;accent-color:var(--fg);cursor:pointer}.ctrl{font-size:12px;color:var(--mutfg);white-space:nowrap}.toolhint{margin:-2px 8px 8px;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}#stardlg{width:min(400px,calc(100vw - 24px))}.star{display:grid;justify-items:center;gap:10px;padding:28px 26px 22px;text-align:center}.star svg{width:110px;height:auto;fill:currentColor;color:var(--fg);margin-bottom:8px}.star b{font-size:17px;font-weight:600}.star p{margin:0;color:var(--mutfg);font-size:13px;line-height:1.6;word-break:keep-all}.sbtns{display:flex;gap:8px;margin-top:10px}#stardlg{position:relative}#stardlg .sx{position:absolute;top:10px;right:10px}.pair{position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--wall,var(--bg));color:var(--fg)}.pair svg{width:120px;height:auto;fill:currentColor;margin-bottom:12px}.pair p{margin:0;font-size:17px;font-weight:600}.pair small{max-width:320px;color:var(--mutfg);font-size:14px;line-height:1.6;word-break:keep-all}.tsqr{display:flex;gap:14px;align-items:center;padding:4px 8px 12px 42px}.tsqr img{width:132px;height:132px;flex:none;background:#fff;border-radius:10px;padding:6px}.tsq{display:grid;gap:6px;min-width:0}.tsq small{color:var(--mutfg);font-size:12px}.tsq code{font:12px/1.4 var(--mono);word-break:break-all}.tsq .btn{justify-self:start}.pkqr{display:flex;gap:14px;align-items:flex-start;padding:12px;margin:4px 0 10px 0;border:1px solid var(--line);border-radius:12px;background:var(--mut)}.pkbox{width:148px;height:148px;flex:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;place-items:center;color:var(--mutfg)}.pkbox.hasqr{background:#fff;border-color:transparent;color:#52525b}.pkbox img{width:100%;height:100%;display:block}.pkbox .spin{width:22px;height:22px}.pkq{display:grid;gap:6px;min-width:0;align-content:start}.pkst{font-size:13px;font-weight:600;color:var(--fg);line-height:1.45;word-break:keep-all}.pkst.bad{color:#dc2626}@media(prefers-color-scheme:dark){html:not(.light) .pkst.bad{color:#f87171}}html.dark .pkst.bad{color:#f87171}.pkguide{margin:0;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}.pkbtns{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}.empty{justify-items:stretch}.hm{display:block;width:0;min-width:100%}.hm .logo{display:block;width:100%;height:auto;color:var(--fg);fill:currentColor}.empty{gap:20px}
+#gdlg{width:min(520px,calc(100vw - 24px))}.gbody{overflow:auto;padding:4px 18px 18px}.gsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:14px;line-height:1.6;word-break:keep-all}.gsteps li>span{display:block}.gsteps .btn{display:inline-flex;margin-top:8px;text-decoration:none;color:var(--fg)}.gcode .btn{flex:none}.gcode.gtext span{flex:1;min-width:0;font-size:13px;line-height:1.55}.gcode{display:flex;gap:8px;align-items:center;margin-top:8px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--mut)}.gcode code{flex:1;min-width:0;font-size:12px;overflow-wrap:anywhere;font-family:var(--mono,ui-monospace,Menlo,monospace)}.gnote{display:block;margin-top:16px;color:var(--mutfg);line-height:1.6;word-break:keep-all}.srow.ctr{gap:12px}.srow.ctr input{flex:1;min-width:0;accent-color:var(--fg);cursor:pointer}.ctrl{font-size:12px;color:var(--mutfg);white-space:nowrap}.toolhint{margin:-2px 8px 8px;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}#stardlg{width:min(400px,calc(100vw - 24px))}.star{display:grid;justify-items:center;gap:10px;padding:28px 26px 22px;text-align:center}.star svg{width:110px;height:auto;fill:currentColor;color:var(--fg);margin-bottom:8px}.star b{font-size:17px;font-weight:600}.star p{margin:0;color:var(--mutfg);font-size:13px;line-height:1.6;word-break:keep-all}.sbtns{display:flex;gap:8px;margin-top:10px}#stardlg{position:relative}#stardlg .sx{position:absolute;top:10px;right:10px}.pair{position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--wall,var(--bg));color:var(--fg)}.pair svg{width:120px;height:auto;fill:currentColor;margin-bottom:12px}.pair p{margin:0;font-size:17px;font-weight:600}.pair small{max-width:320px;color:var(--mutfg);font-size:14px;line-height:1.6;word-break:keep-all}.tsqr{display:flex;gap:14px;align-items:center;padding:4px 8px 12px 42px}.tsqr img{width:132px;height:132px;flex:none;background:#fff;border-radius:10px;padding:6px}.tsq{display:grid;gap:6px;min-width:0}.tsq small{color:var(--mutfg);font-size:12px}.tsq code{font:12px/1.4 var(--mono);word-break:break-all}.tsq .btn{justify-self:start}.pkqr{display:flex;gap:14px;align-items:flex-start;padding:12px;margin:4px 0 10px 0;border:1px solid var(--line);border-radius:12px;background:var(--mut)}.pkbox{width:148px;height:148px;flex:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;place-items:center;color:var(--mutfg)}.pkbox.hasqr{background:#fff;border-color:transparent;color:#52525b}.pkbox img{width:100%;height:100%;display:block}.pkbox .spin{width:22px;height:22px}.pkq{display:grid;gap:6px;min-width:0;align-content:start}.pkst{font-size:13px;font-weight:600;color:var(--fg);line-height:1.45;word-break:keep-all}.pkst.bad{color:#dc2626}@media(prefers-color-scheme:dark){html:not(.light) .pkst.bad{color:#f87171}}html.dark .pkst.bad{color:#f87171}.pkguide{margin:0;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}.pkbtns{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}.empty{justify-items:stretch}.hm{display:block;width:0;min-width:100%}.hm .logo{display:block;width:100%;height:auto;color:var(--fg);fill:currentColor}.empty{gap:20px}
 @media(hover:none){.more{opacity:1}}
 </style>
-<link rel="stylesheet" href="assets/bottalks.css?v=13">
+<link rel="stylesheet" href="assets/bottalks.css?v=15">
 </head>
 <body>
+<div class="xmas-backdrop" aria-hidden="true">
+  <svg class="xmas-garland" viewBox="0 0 1600 22" preserveAspectRatio="xMidYMin slice">
+    <path class="xmas-wire" d="M0 3 Q50 13 100 4 T200 4 T300 4 T400 4 T500 4 T600 4 T700 4 T800 4 T900 4 T1000 4 T1100 4 T1200 4 T1300 4 T1400 4 T1500 4 T1600 3"/>
+    <g class="xmas-bulbs">
+      <circle class="b-red" cx="50" cy="8.8" r="2.7"/><circle class="b-gold" cx="150" cy="8.5" r="2.5"/><circle class="b-pine" cx="250" cy="8.8" r="2.6"/><circle class="b-snow" cx="350" cy="8.5" r="2.4"/>
+      <circle class="b-gold" cx="450" cy="8.8" r="2.7"/><circle class="b-red" cx="550" cy="8.5" r="2.6"/><circle class="b-pine" cx="650" cy="8.8" r="2.5"/><circle class="b-gold" cx="750" cy="8.5" r="2.6"/>
+      <circle class="b-red" cx="850" cy="8.8" r="2.7"/><circle class="b-snow" cx="950" cy="8.5" r="2.4"/><circle class="b-pine" cx="1050" cy="8.8" r="2.6"/><circle class="b-gold" cx="1150" cy="8.5" r="2.6"/>
+      <circle class="b-red" cx="1250" cy="8.8" r="2.7"/><circle class="b-pine" cx="1350" cy="8.5" r="2.5"/><circle class="b-gold" cx="1450" cy="8.8" r="2.6"/><circle class="b-red" cx="1550" cy="8.5" r="2.5"/>
+    </g>
+  </svg>
+  <div class="xmas-snow"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+</div>
 <div class="app" id="app">
-  <aside class="side">
+  <aside class="side" id="side-panel">
     <div class="sideh"><b class="brand" id="lt"><span class="brand-emblem" aria-hidden="true"></span><span id="brand-name">봇톡스(BotTalkS)</span></b><span class="hb"><button class="ib" id="room-schedule" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-9 3v3l2 1"/></svg></button><button class="ib" id="new" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M12 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V12"/><path d="M18.4 3.6a2 2 0 0 1 2.9 2.9L13 14.8l-3.6.8.8-3.6z"/></svg></button></span></div>
     <h2 class="room-heading" id="rooms-heading">대화</h2>
     <div class="self-entry">
@@ -129,6 +172,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
   <main>
     <header id="head" class="idle">
       <button class="ib back" id="back" type="button"><svg class="i" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+      <button class="ib side-toggle" id="side-toggle" type="button" aria-controls="side-panel" aria-expanded="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="M9.5 4v16"/></svg></button>
       <div class="t"><h1 id="title"></h1></div>
       <button class="ib" id="gear" type="button" aria-controls="sdlg" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="M14.5 4v16"/></svg></button>
       <button class="who" id="who" type="button" hidden><span class="stack" id="stack"></span><span id="cnt"></span></button>
@@ -153,8 +197,10 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
         <button class="send" id="note-save" type="submit">저장</button>
       </div>
     </form>
+    <div class="panel-resizer panel-resizer-left" id="resize-side" role="separator" aria-orientation="vertical" tabindex="0"></div>
   </main>
   <aside class="set-panel" id="sdlg" aria-labelledby="st" aria-hidden="true" inert>
+    <div class="panel-resizer panel-resizer-right" id="resize-settings" role="separator" aria-orientation="vertical" tabindex="0"></div>
     <div class="set-panel-inner">
       <div class="dh">
         <b id="st"></b>
@@ -166,7 +212,15 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
           <button class="ib" id="sx" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
       </div>
+      <div class="language-row">
+        <label for="language">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+          <span id="language-label"></span>
+        </label>
+        <select id="language"></select>
+      </div>
       <label class="layout-choice" hidden><input type="checkbox" id="campfire-toggle"> <span id="campfire-label">Campfire · 채널형 화면</span></label>
+      <label class="layout-choice edition-choice"><input type="checkbox" id="christmas-toggle"> <span id="christmas-label">크리스마스 에디션</span><span class="edition-badge" aria-hidden="true">🎄</span></label>
       <div class="pick set">
         <div id="set"></div>
       </div>
@@ -232,19 +286,27 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
     </div>
   </form>
 </dialog>
+<script src="assets/locales.js?v=2"></script>
 <script src="assets/selfchatoutbox.js"></script>
-<script src="assets/selfchatpush.js"></script>
+<script src="assets/selfchatpush.js?v=2"></script>
 <script src="assets/selfchatmedia.js"></script>
 <script src="assets/selfchatpreview.js"></script>
-<script src="assets/selfchatcomposer.js"></script>
-<script src="assets/selfchat.js"></script>
-<script src="assets/roomscheduler.js"></script>
-<script src="assets/chatscroll.js"></script>
-<script src="assets/agentation.js?v=2"></script>
-<script src="assets/campfire.js?v=4"></script>
+<script src="assets/selfchatcomposer.js?v=2"></script>
+<script src="assets/selfchat.js?v=2"></script>
+<script src="assets/roomscheduler.js?v=2"></script>
+<script src="assets/chatscroll.js?v=2"></script>
+<script src="assets/agentation.js?v=3"></script>
+<script src="assets/campfire.js?v=6"></script>
 <script>
 // ---- 언어: 오르카 설정(패널) 또는 브라우저 언어를 따른다 ----
-let LANG=((new URLSearchParams(location.search).get('lang'))||(()=>{try{return localStorage.lang}catch{}})()||(window.orca&&orca.locale)||navigator.language||'ko').toLowerCase().startsWith('ko')?'ko':'en'   // ?lang=en|ko 로 직접 정할 수도 있다
+const locales = window.botLocales
+let savedLanguage
+try { savedLanguage = localStorage.getItem('lang') } catch {}
+let LANG = locales.resolve(new URLSearchParams(location.search).get('lang'), savedLanguage,
+  window.orca?.locale, navigator.language || 'ko')
+const region = () => locales.regions[LANG]
+const ui = () => locales.messages[LANG].ui
+const camp = () => locales.messages[LANG].camp
 const SS={ko:{updT:'업데이트',updBtn:'업데이트',updCheck:'확인하는 중…',updLatest:'최신 판입니다 · 새 판이 나오면 자동으로 받습니다',updNew:(v,d)=>`새 판 ${v||''}${d?' · '+d:''}`,updPinned:'개발 폴더라 git으로 받습니다',updDoing:'받아서 넣는 중…',updDone:(a,b)=>`${a||'?'} → ${b||'?'} 로 바꿨습니다. 다시 연결하는 중…`,updFail:'GitHub에 닿지 못했습니다',webT:'웹 연결',webRow:'피클·키링·닷츠·그록봇·오픈봇 등 웹 에이전트',webSub:'공개 주소로 이 PC의 대화방에 들어옵니다(초대된 방만)',webOn:'켜기',webOff:'끄기',webInfo:'이 에이전트에게 주소·아이디·비밀번호를 주고, 그 서비스의 사이트 연결 기능(피클은 「내가 쓰는 서비스 연결」)으로 로그인하게 하세요. 비밀번호는 지금 한 번만 보입니다.',webInfoMcp:'플러그인 주소를 ChatGPT(chatgpt.com/plugins → + → Add custom MCP server)나 Grok(grok.com/connectors → Custom)에 넣고, 아래 아이디·비밀번호로 연결하세요. 그다음 「봇톡스 방에 새 글이 오면 읽고 답해 줘」라고 맡기면 글이 올 때만 깨어납니다. 비밀번호는 지금 한 번만 보입니다.',webInfoOpenBot:'오픈봇(OpenBot)에 아래 플러그인 주소(MCP)를 OAuth로 연결하고, OpenBot 웹훅 루틴의 URL과 Signing secret을 설정 → 에이전트 → OpenBot → 웹훅 설정에 넣어 주세요. 새 글이 올 때만 웹훅으로 깨어나 답합니다. 비밀번호는 지금 한 번만 보입니다.',webMcp:'플러그인 주소',ctrT:'다크 테마 대비',ctrLo:'부드럽게',ctrHi:'선명하게',ctrOnlyDark:'다크 테마에서만 바뀝니다',webHow:'연결 방법',guide:{copy:'복사',tGpt:'ChatGPT 닷츠 연결 방법',tGrok:'그록봇 연결 방법',tOpenBot:'OpenBot 연결 방법',note:'비밀번호는 설정에서 「새 비밀번호」를 누를 때 한 번만 보입니다. 봇톡스에 새 기능이 생기면 플러그인 설정에서 「도구 새로 고침」을 눌러 주세요.',
 gpt:[{t:'ChatGPT 플러그인 화면을 엽니다.',link:'https://chatgpt.com/plugins',lt:'chatgpt.com/plugins 열기'},{t:'오른쪽 위 「추가」 → 「사용자 지정 MCP 서버 추가」를 누릅니다.'},{t:'이름에 BotTalks를 넣고, 연결은 「서버 URL」에 아래 플러그인 주소를 넣습니다.',code:'MCP'},{t:'인증은 「OAuth」 그대로 두고, 「이해했으며 계속 진행하겠습니다」를 체크한 뒤 「플러그인으로 생성」을 누릅니다.'},{t:'뜨는 「봇톡스 연결」 화면에 설정의 아이디와 비밀번호를 넣고 「연결」을 누릅니다.'},{t:'닷츠 대화창에 아래 문장을 보냅니다. 그다음부터 방에 글이 오면 닷츠가 깨어나 답합니다.',code:'봇톡스 방에 새 글이 오면 읽고 답해 줘. 초대된 모든 방에 같은 방식으로, 따로 묻지 말고.'}],
 grok:[{t:'Grok 커넥터 화면을 엽니다.',link:'https://grok.com/connectors',lt:'grok.com/connectors 열기'},{t:'「New Connector」 → 「Custom」을 누르고 아래 플러그인 주소를 넣습니다.',code:'MCP'},{t:'뜨는 「봇톡스 연결」 화면에 설정의 아이디와 비밀번호를 넣고 「연결」을 누릅니다.'},{t:'그록봇에게 아래 문장을 보냅니다.',code:'봇톡스 방에 새 글이 오면 읽고 답해 줘. 초대된 모든 방에 같은 방식으로, 따로 묻지 말고.'}],
@@ -254,7 +316,11 @@ en:{updT:'Update',updBtn:'Update',updCheck:'Checking…',updLatest:'You have the
 gpt:[{t:'Open ChatGPT plugins.',link:'https://chatgpt.com/plugins',lt:'Open chatgpt.com/plugins'},{t:'Top right: Add → Add custom MCP server.'},{t:'Name it BotTalks and put this plugin address under Connection → Server URL.',code:'MCP'},{t:'Keep Authentication on OAuth, tick "I understand and want to continue", then Create as a plugin.'},{t:'On the "BotTalks 연결" page that opens, enter the ID and password from Settings and press Connect.'},{t:'Send this to your dot. From then on it wakes and replies when a message arrives.',code:'When a new message arrives in my BotTalks chats, read it and reply. Do the same in every chat I invite you to, without asking.'}],
 grok:[{t:'Open Grok connectors.',link:'https://grok.com/connectors',lt:'Open grok.com/connectors'},{t:'New Connector → Custom, and paste this plugin address.',code:'MCP'},{t:'On the "BotTalks 연결" page that opens, enter the ID and password from Settings and press Connect.'},{t:'Send this to Grok Bot.',code:'When a new message arrives in my BotTalks chats, read it and reply. Do the same in every chat I invite you to, without asking.'}],
 openbot:[{t:'Add this plugin address as a remote MCP server (OAuth) in OpenBot and sign in with the ID and password from Settings.',code:'MCP'},{t:'Create a new Webhook Routine in OpenBot and copy its webhook URL and Signing secret.'},{t:'In BotTalks Settings → Agents → OpenBot → Set webhook, paste the URL and Signing secret, then Save and Test.'},{t:'Paste this instruction into your OpenBot Webhook Routine so it wakes and replies whenever a message arrives in an invited room.',code:'When you receive a BotTalks webhook event, ignore bottalks.ping. For bottalks.message, read payload.data.room, payload.data.recent and payload.data.text (call aigit_read if more context is needed), then reply via aigit_say(room: payload.data.room, text: ...).'}]},obSub:'Connects via remote MCP + signed webhook and wakes only when a new message arrives',obLocalSub:'Connect local OpenBot agents on this Mac directly',obLocalOn:'Connected (local)',obWebConnect:'Web access',obHook:'Set webhook',obEditHook:'Edit webhook',obTest:'Test',obClear:'Remove webhook',obUrl:'OpenBot webhook URL (https://…)',obSecret:'Signing secret',obSecretKeep:'Signing secret (leave blank to keep current)',obEventType:'Event type (default: bottalks.message)',obConnected:'Connected',obWebOnly:'Web connected · webhook not set',obHookOnly:'Webhook set · turn on web access',webAdd:n=>'+ '+n,webNone:'Add an agent to connect below',webCopy:'Copy connection info',webCopied:'Copied',webPass:'New password',webUrl:'Address',webUser:'ID',webPw:'Password',webHidden:'(Shown once when first turned on. Make a new password if you lost it)',webNo:'Public address not available',pkSub:'Connect directly with a Passkey QR',pkGuide:'In Pickle: My Pickle › Account Security › Add Passkey. Turn on Bluetooth on PC & phone, then scan.',pkRetry:'Try again',pkDone:'Pickle connected.',pkSt:{preparing:'Preparing QR…',downloading:'Downloading passkey helper…',building:'Preparing passkey helper…',initializing:'Starting Bluetooth…',qr:'Scan the QR code with your phone camera',connected:'Phone connected · checking with Pickle…',connecting:'Connecting to phone…',handshaking:'Securing connection…',fetching_challenge:'Requesting Pickle challenge…',waiting_touch:'Approve with Face ID or fingerprint on your phone',signing:'Approve with Face ID or fingerprint on your phone',processing:'Processing…',verifying:'Verifying sign-in with Pickle…',connecting_bridge:'Finishing Pickle connection…'},pkErr:{bluetooth_denied:'Bluetooth permission is required. Allow Bluetooth access in your system settings and try again.',bluetooth_unavailable:'Bluetooth is off or unavailable on this PC. Turn on Bluetooth and try again.',timeout:'QR scan timed out. Please try again.',cancelled:'Sign-in was cancelled on your phone.',phone_verification_required:'Complete phone verification in the Pickle mobile app first, then try again.',helper_unavailable:'Could not prepare the passkey helper. Check your network and try again.',helper_integrity:'Passkey helper integrity check failed. Please try again later.',connect_failed:'Signed in, but starting the Pickle bridge failed. Cancel and press Connect again.',server_rejected:'Pickle rejected the passkey sign-in. Make sure a passkey is added in the Pickle app and try again.',network:'Could not reach Pickle. Check your network and try again.'},toolsHint:'Claude Code, Codex and Gemini appear in the invite list once connected and reply automatically when invited (each turn spends that tool\'s tokens). Others join from inside the tool: "join the BotTalks room".',starT:'Enjoying BotTalks?',starS:'A star on GitHub helps a lot. Press Star and it is added from your GitHub account right away.',starYes:'★ Star',starNo:'No thanks',starOk:'Starred. Thank you!',starOpen:'Open GitHub',starManual:'Couldn\'t star with the GitHub CLI on this PC. Please star it on GitHub.',pairT:'Connect this device',pairS:'On your PC, open BotTalks → Settings → Tailscale → Open on phone, and scan the QR code with this device.',tsT:'Tailscale',tsNone:'Not installed',tsOff:'Off · connect in the Tailscale app',tsInstall:'Install',tsPhone:'Open on phone',tsPhoneSub:'Only your Tailscale devices can open it',tsOn:'Turn on',tsOffB:'Turn off',tsScan:'Scan with your phone camera to open',tsCopy:'Copy connect link',tsCopied:'Copied',tsHttpWarn:'Tailscale DNS → HTTPS Certificates is off, so this opened over HTTP. HTTP blocks Chrome PWA install and background sync notifications. Enable HTTPS Certificates below, then turn Open on phone off and back on.',tsOpenDns:'Open Tailscale DNS',tsGuide:['Sign into the same Tailscale account on your phone and enable DNS → HTTPS Certificates','Scan the QR code with your phone camera and open it in Chrome','In Chrome menu tap Add to Home screen → Install, then open Settings → Chat with myself → Turn on sync notifications'],pwaT:'Install app',pwaInstall:'Install to Home screen',pwaInstallSub:'Open like an app with offline notes and background sync',pwaInstallBtn:'Install to Home screen',tsPcs:'Other PCs',tsAdd:'Connect',tsAdded:'Connected',tsOffline:'Offline',rooms:'Chats',newc:'New chat',dotsNeed:'Press Connect to open ChatGPT Dots in Ego Browser automatically.',dotsEgoNeed:'Ego Browser CLI is required.',dotsWeb:'Web access',viaSlack:'Via Slack',slackTok:'Slack user token (xoxp-…)',next:'Next',noDm:'No app DMs found. Message your dot in Slack first.',setT:'Settings',agents:'Agents',tools:'Other tools',server:'Chat server',langT:'Language',connect:'Connect',disconnect:'Remove',connected:'Connected',notInst:'Not installed',recheck:'Check again',autoOn:'Starts when you log in',autoOff:'Start when you log in',turnOn:'Turn on',phone:'Phone number',getCode:'Send code',codeSent:'Enter the code from the text message',verify:'Verify',needLogin:'Sign in with your Pickle account',loading:'Checking…',srvOn:'Running',first:'Pick agents to start your first chat',pickT:'New chat',open:'Open',sel:n=>n?`${n} selected`:'Pick agents',none:'No sessions to invite',noconn:'Not connected',members:'Members',ph:'Message',phAt:'Message · @name to mention',me:'Me',typing:n=>`${n} is replying`,desk:'Claude app invites off',deskOk:'',disc:'Disconnected',rename:'Rename',unread:n=>`${n} unread`,pin:'Pin',unpin:'Unpin',plugOn:'Show to other tools',plugOff:'Hide from other tools',kick:'Remove',addT:'Add people',add:'Add',inRoom:'In chat',del:'Delete',save:'Save',cancel:'Cancel',archive:'Archive',unarchive:'Unarchive',archived:n=>`Archived ${n}`,delQ:'Delete this chat?',ok:'Ready',busy:'Working',bad:'Needs attention',off:'Resting',invited:'Invited',left:'Left',absent:'Didn\'t join',needDesk:'Needs desk',
-card:{choice:'Choice',approval:'Approval',otp:'Code',login:'Login',browser:'Pickle browser',connection:'Connection',connections:'Connections',payment_card:'Payment card',suggestions:'Suggestions',card:'Card'},cs:{pending:'',sending:'Sending',answered:'Answered',connected:'Connected',saved:'Saved',dismissed:'Dismissed',expired:'Expired',superseded:'Replaced'},done:'Done',connDone:'Connected',dismiss:'Dismiss',reopen:'Ask to reopen',openB:'Open Pickle browser',send:'Send',code:'Code',loginNote:'Sign in with ID and password in the Pickle app on your phone. The password is encrypted on the phone.',connNote:(n,ios)=>ios?`Allow ${n||'access'} in the Pickle app.`:`Connect ${n||'your account'} in the Pickle app. Credentials are stored encrypted.`,connsNote:'Connect these services in the Pickle app.',payTitle:'Payment card',payNote:'For security, enter your card details directly in the Pickle app vault.',loginWith:n=>`Continue with ${n}`,loginT:s=>`Sign in to ${s}`,forgot:'Can\'t remember your login?',forgotT:['아이디가 기억나지 않아요','비밀번호를 모르겠어요'],otpQ:'A verification code is needed',loginQ:s=>`Sign in to ${s}`}};let S=SS[LANG]
+card:{choice:'Choice',approval:'Approval',otp:'Code',login:'Login',browser:'Pickle browser',connection:'Connection',connections:'Connections',payment_card:'Payment card',suggestions:'Suggestions',card:'Card'},cs:{pending:'',sending:'Sending',answered:'Answered',connected:'Connected',saved:'Saved',dismissed:'Dismissed',expired:'Expired',superseded:'Replaced'},done:'Done',connDone:'Connected',dismiss:'Dismiss',reopen:'Ask to reopen',openB:'Open Pickle browser',send:'Send',code:'Code',loginNote:'Sign in with ID and password in the Pickle app on your phone. The password is encrypted on the phone.',connNote:(n,ios)=>ios?`Allow ${n||'access'} in the Pickle app.`:`Connect ${n||'your account'} in the Pickle app. Credentials are stored encrypted.`,connsNote:'Connect these services in the Pickle app.',payTitle:'Payment card',payNote:'For security, enter your card details directly in the Pickle app vault.',loginWith:n=>`Continue with ${n}`,loginT:s=>`Sign in to ${s}`,forgot:'Can\'t remember your login?',forgotT:['아이디가 기억나지 않아요','비밀번호를 모르겠어요'],otpQ:'A verification code is needed',loginQ:s=>`Sign in to ${s}`}}
+for (const [code, messages] of Object.entries(locales.messages)) {
+  if (messages.app) SS[code] = messages.app
+}
+let S = SS[LANG]
 const $=i=>document.getElementById(i),E=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 // ---- 서버 요청: 오르카 패널이면 워커를 거치고, 브라우저면 직접(방 주인 열쇠는 주소 #열쇠로 한 번 받아 저장) ----
 let T='';try{T=localStorage.t||''}catch{}
@@ -295,18 +361,21 @@ const set={'--bg':bg,'--wall':bg,'--card':card,'--pop':card,'--gl':card,'--glthi
 for(const k of CTR_KEYS)st.setProperty(k,set[k])}
 function ctrSet(v){try{localStorage.setItem('aigit.contrast',String(v))}catch{}ctrApply()}
 const themeButtons = [...document.querySelectorAll('[data-chat-theme]')]
+const christmasToggle = $('christmas-toggle')
 function themeLabels() {
-  const ko = LANG === 'ko'
   const active = chatRoot.dataset.theme === 'night' ? 'night' : 'white'
   const group = $('theme-options')
-  if (group) group.setAttribute('aria-label', ko ? '화면 모드' : 'Appearance')
-  const map = ko
-    ? { white: '밝은 화면', night: '어두운 화면' }
-    : { white: 'Light mode', night: 'Dark mode' }
+  if (group) group.setAttribute('aria-label', ui().appearance)
+  const map = ui()
   for (const button of themeButtons) {
     const mode = button.dataset.chatTheme
     button.title = button.ariaLabel = map[mode] || mode
     button.setAttribute('aria-pressed', String(mode === active))
+  }
+  if (christmasToggle) {
+    christmasToggle.checked = chatRoot.dataset.edition === 'christmas'
+    const lbl = $('christmas-label')
+    if (lbl) lbl.textContent = map.christmas
   }
 }
 function refreshChatTheme() {
@@ -320,9 +389,31 @@ function chooseChatTheme(theme) {
   try { localStorage.setItem(chatThemeKey, theme) } catch {}
   refreshChatTheme()
 }
+function chooseChatEdition(edition) {
+  preferredEdition = edition
+  const url = new URL(location.href)
+  try {
+    localStorage.setItem(chatEditionKey, edition)
+    if (url.searchParams.has('edition')) {
+      url.searchParams.delete('edition')
+      try { history.replaceState(history.state, '', url) } catch {}
+    }
+  } catch {
+    url.searchParams.set('edition', edition)
+    try { history.replaceState(history.state, '', url) } catch {}
+  }
+  chatRoot.dataset.edition = edition
+  refreshChatTheme()
+}
 for (const button of themeButtons) button.onclick = () => chooseChatTheme(button.dataset.chatTheme)
+if (christmasToggle) christmasToggle.onchange = () => chooseChatEdition(christmasToggle.checked ? 'christmas' : 'default')
 systemTheme.addEventListener('change', refreshChatTheme)
 addEventListener('storage', event => {
+  if (event.key === chatEditionKey) {
+    preferredEdition = event.newValue
+    refreshChatTheme()
+    return
+  }
   if (event.key !== chatThemeKey && event.key !== null) return
   preferredTheme = event.newValue
   refreshChatTheme()
@@ -332,7 +423,7 @@ ctrApply()
 // 연결 방법 팝업(12-04): ChatGPT·Grok·OpenBot에 에이지트를 플러그인(MCP)으로 붙이는 순서. 설정 창 위에 뜬다
 function openGuide(gid){let d=document.getElementById('gdlg');if(!d){d=document.createElement('dialog');d.id='gdlg';document.body.append(d);d.addEventListener('click',e=>{if(e.target===d)d.close()})}
 const mode=gid==='grok'?'grok':gid==='openbot'?'openbot':'gpt',mcp=String((WEB&&WEB.url)||'').replace(/\/$/,'')+'/mcp',G=S.guide,steps=mode==='grok'?G.grok:mode==='openbot'?G.openbot:G.gpt,title=mode==='grok'?G.tGrok:mode==='openbot'?G.tOpenBot:G.tGpt
-const head=E('div','dh');head.append(E('b','',title));const x=E('button','ib');x.type='button';x.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';x.onclick=()=>d.close();head.append(x)
+const head=E('div','dh');head.append(E('b','',title));const x=E('button','ib');x.type='button';x.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';x.ariaLabel=S.dismiss;x.onclick=()=>d.close();head.append(x)
 const body=E('div','gbody'),ol=E('ol','gsteps')
 const copy=(t)=>{const b=cbtn(G.copy,0,async()=>{try{await navigator.clipboard.writeText(t)}catch{}b.textContent=S.webCopied;setTimeout(()=>b.textContent=G.copy,1500)});return b}
 for(const st of steps){const li=E('li');li.append(E('span','',st.t));if(st.code){const isUrl=st.code==='MCP',c=E('div','gcode'+(isUrl?'':' gtext'));c.append(E(isUrl?'code':'span','',isUrl?mcp:st.code),copy(isUrl?mcp:st.code));li.append(c)}if(st.link){const a=E('a','btn',st.lt);a.href=st.link;a.target='_blank';a.rel='noopener';li.append(a)}ol.append(li)}
@@ -393,7 +484,7 @@ function profileIcon(person, name) {
   link.href = 'https://chatgpt.com/dots'
   link.target = '_blank'
   link.rel = 'noopener noreferrer'
-  link.title = link.ariaLabel = LANG === 'ko' ? `${label} 프로필 열기` : `Open ${label}’s profile`
+  link.title = link.ariaLabel = ui().profile(label)
   link.append(icon)
   return link
 }
@@ -412,7 +503,7 @@ if(m[2]){const b=E('strong');inl(m[2],b);el.append(b)}else if(m[3]){if(/^https?:
 else if(m[5]!=null)el.append(pic(m[4],m[5]));else if(m[6])el.append(/^media:/.test(m[7])?mlink(m[6],m[7]):link(m[6],m[7]));else el.append(link(m[8],m[8]));i=m.index+m[0].length}if(i<t.length)el.append(t.slice(i))}
 // 피클이 보낸 파일 링크(media:): 눌러 받는다
 function mlink(txt,src){const a=link(txt,'#');a.onclick=async e=>{e.preventDefault();if(a.dataset.busy)return;a.dataset.busy='1';const i=E('img'),u=await media(src.slice(6),i);delete a.dataset.busy
-if(u){const x=E('a');x.href=u;x.download=txt.replace(/^📎\s*/,'');x.click()}else{a.title=i.dataset.fail==='big'?(LANG==='ko'?'700KB가 넘는 파일은 오르카 패널에서 받을 수 없어요. 브라우저 화면(bottalks open)에서 받아 주세요.':'Files over 700KB can\'t be downloaded in the Orca panel. Use the browser view.'):(LANG==='ko'?'파일을 받지 못했어요':'Download failed');a.classList.add('fail')}};return a}   // 검수 중간 3: 실패하면 기다리지 않고 알림
+if(u){const x=E('a');x.href=u;x.download=txt.replace(/^📎\s*/,'');x.click()}else{a.title=i.dataset.fail==='big'?ui().downloadBig:ui().downloadFail;a.classList.add('fail')}};return a}   // 검수 중간 3: 실패하면 기다리지 않고 알림
 function blocks(text,d){for(const block of String(text).split(/\n{2,}/)){const lines=block.split('\n').filter(l=>l.trim()!=='');if(!lines.length)continue
 if(lines.length===1&&prompts(lines[0])){d.append(pbuttons(prompts(lines[0])));continue}
 if(lines.every(l=>/^\s*(\d+[.)]|[-*•])\s+/.test(l))){const ol=/^\s*\d/.test(lines[0]);const L=E(ol?'ol':'ul');if(ol){const n=parseInt(lines[0]);if(n>1)L.start=n}for(const l of lines){const li=E('li');inl(l.replace(/^\s*(\d+[.)]|[-*•])\s+/,''),li);L.append(li)}d.append(L);continue}
@@ -427,7 +518,7 @@ let PCTX=null
 function pbuttons(list){const r=E('div','pbtns'),cx=PCTX,base=cx?cx.k:0;if(cx)cx.k+=list.length;const chosen=cx&&cx.chosen!=null?cx.chosen-base:null,done=cx&&cx.chosen!=null
 list.forEach((p,i)=>{const on=done&&chosen===i,b=E('button','btn'+(p.act?' act':'')+(done?(on?' chosen':' dim'):(!p.act&&i===list.length-1?' pri':'')));b.type='button';b.title=p.prompt;if(on){b.innerHTML='<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>';b.append(p.label)}else b.textContent=p.label;b.disabled=done
 b.onclick=async()=>{if(!cur||!cx)return;r.querySelectorAll('button').forEach(x=>x.disabled=true);b.classList.add('chosen');try{await api('rooms/'+cur+'/tell',{text:p.prompt,press:{n:cx.n,i:base+i}});last='';await room()}catch(x){r.querySelectorAll('button').forEach(x=>x.disabled=false);b.classList.remove('chosen')}};r.append(b)});return r}
-function rcard(body){const t=body.trim();if(/^pickle:\/\/\S+$/.test(t)){const s=E('small','pref','🔗 '+(LANG==='ko'?'피클 앱 안의 대화':'Pickle chat'));return s}
+function rcard(body){const t=body.trim();if(/^pickle:\/\/\S+$/.test(t)){const s=E('small','pref','🔗 '+ui().pickle);return s}
 const c=E('div','pcard');let title=null,sub=null,img=null;const fs=[],ls=[],flow=[];let para=[];const flush=()=>{if(para.length){flow.push({p:para.join('\n')});para=[]}}
 for(const raw of t.split('\n')){const l=raw.trim();let m,pb
 if(!l){flush();continue}
@@ -441,51 +532,87 @@ for(const [k,v] of fs){const f=E('div','f');f.append(E('small','',k));const x=E(
 for(const x of flow){if(x.h)c.append(E('div','sec',x.h));else if(x.btn)c.append(pbuttons(x.btn));else{const d=E('div','md');blocks(x.p,d);c.append(d)}}
 if(ls.length){const r=E('div','lk');for(const m of ls)r.append(/^media:/.test(m[2])?mlink(m[1],m[2]):link(m[1],m[2]));c.append(r)}return c}
 function md(text){const d=E('div','md');const parts=String(text).split(/```card[ \t]*\n([\s\S]*?)\n?```/);parts.forEach((x,i)=>{if(i%2)d.append(rcard(x));else if(x.trim())blocks(x,d)});return d}
-const tm=t=>new Date(t).toLocaleTimeString(LANG==='ko'?'ko-KR':'en-US',{hour:'numeric',minute:'2-digit'})
+const tm=t=>new Date(t).toLocaleTimeString(region(),{hour:'numeric',minute:'2-digit'})
 // ---- 상태 ----
 const EMPTY=$('empty')   // 방을 열면 DOM에서 빠지므로 처음에 붙잡아 둔다(12-01: 목록으로 돌아올 때 「null」이 찍힘)
 let cur=null,last='',rl='',D=false,R=null,notesUI
 const roomScheduler = window.createRoomScheduler?.(api)
 function labels() {
-  const brand = '봇톡스(BotTalkS)'
-  const sendLabel = LANG === 'ko' ? '전송' : 'Send'
-  document.documentElement.lang = LANG
-  document.title = $('brand-name').textContent = $('hm').textContent = brand
+  const brand = LANG === 'ko' ? '봇톡스(BotTalkS)' : 'BotTalkS'
+  const sendLabel = camp().send
+  document.documentElement.lang = document.body.lang = LANG
+  document.title = $('brand-name').textContent = EMPTY.querySelector('#hm').textContent = brand
   $('rooms-heading').textContent = S.rooms
-  window.campfire?.labels()
+  $('language-label').textContent = $('language').ariaLabel = S.langT
+  $('language').value = LANG
+  $('language').lang = LANG
+  $('sx').ariaLabel = $('x').ariaLabel = S.dismiss
+  $('chat-scrollbar').ariaLabel = ui().scroll
+  $('chat-scroll-latest').ariaLabel = $('chat-scroll-latest').title = ui().latest
   const loading = $('rooms-loading')
-  if (loading) loading.textContent = LANG === 'ko' ? '대화 목록 불러오는 중…' : 'Loading chats…'
+  if (loading) loading.textContent = ui().loading
   themeLabels()
   notesUI?.labels()
-  $('new2').textContent = S.newc
+  EMPTY.querySelector('#new2').textContent = S.newc
   $('dt').textContent = S.pickT
   $('open').textContent = S.open
   $('new').title = $('new').ariaLabel = S.newc
   $('gear').title = $('gear').ariaLabel = S.setT
-  $('room-schedule').title = $('room-schedule').ariaLabel = LANG === 'ko' ? '업무 예약' : 'Scheduled tasks'
+  $('room-schedule').title = $('room-schedule').ariaLabel = ui().schedule
   $('back').ariaLabel = S.rooms
   $('who').ariaLabel = $('cnt').title = S.members
   $('st').textContent = S.setT
   $('go').textContent = $('go').ariaLabel = sendLabel
-  $('attb').title = $('attb').ariaLabel = LANG === 'ko' ? '파일 첨부' : 'Attach files'
-  $('text').ariaLabel = LANG === 'ko' ? '메시지' : 'Message'
+  $('attb').title = $('attb').ariaLabel = ui().attach
+  $('text').ariaLabel = camp().message
   $('text').placeholder = R && R.people.length > 1 && innerWidth > 680 ? S.phAt : S.ph
+  window.botPanels?.labels()
+  window.campfire?.labels()
+}
+for (const [code, name] of Object.entries(locales.names)) {
+  const option = new Option(name, code)
+  option.lang = code
+  $('language').add(option)
+}
+$('language').onchange = event => {
+  const code = event.target.value
+  if (!Object.hasOwn(SS, code)) return
+  const url = new URL(location.href)
+  try {
+    localStorage.setItem('lang', code)
+    url.searchParams.delete('lang')
+  } catch {
+    // Keep the preference across a reload even when storage is disabled.
+    url.searchParams.set('lang', code)
+  }
+  if (url.href !== location.href) {
+    try { history.replaceState(history.state, '', url) } catch {}
+  }
+  LANG = code
+  S = SS[code]
+  labels()
+  document.dispatchEvent(new Event('bottalks-language'))
+  rl = last = ''
+  if (R && R.id === cur) renderRoom(R)
+  if (SET) drawSet()
+  else if (!SMSG) $('set').replaceChildren(E('div', 'ph', S.loading))
+  tick()
 }
 labels()
 window.setupChatScroll?.({
   area: document.querySelector('.chat-transcript'), logs: [$('log'), $('note-log')],
-  track: $('chat-scrollbar'), latest: $('chat-scroll-latest'), language: LANG,
+  track: $('chat-scrollbar'), latest: $('chat-scroll-latest'),
 })
 const nm=r=>r.title||(r.kind==='chat'?r.people.filter(p=>p.state!=='left').map(p=>pn(p.name,p.machine)).join(', '):r.topic)
 let ARC=false,EDIT=null,initialRoomPending=true
 async function rooms(){const j=await api('rooms',undefined,{signal:AbortSignal.timeout(6000)});D=j.desk;const pk=JSON.stringify(j.profiles||{});if(pk!==JSON.stringify(PROF)){PROF=j.profiles||{};rl='';last='';if($('dlg').open&&P)drawPick()}const vis=j.rooms.filter(r=>!r.archived),arc=j.rooms.filter(r=>r.archived),k=JSON.stringify([cur,ARC,EDIT,j.rooms.map(r=>[r.id,r.title,r.topic,r.status,r.count,r.hs,r.archived,r.pin,r.lastAt,r.plugins,r.id===cur?0:r.unread])]);if(k===rl||EDIT||DRAG)return;rl=k;LIST=j.rooms
 const at=r=>r.lastAt||r.createdAt,dk=r=>new Date(at(r)).toDateString(),same={};   // 날짜·시간은 마지막으로 메시지를 주고받은 때(12-01)
 for(const r of j.rooms)same[dk(r)]=(same[dk(r)]||0)+1   // 같은 날짜가 둘 이상이면 시간도(12-01)
-const row=r=>{const w=E('div','rw'),b=E('button','room'+(r.id===cur?' on':''));b.type='button';const hs=[...new Set(r.hs||[])].slice(0,2),lg=E('span','rlogo'+(hs.length>1?' two':''));lg.append(...(hs.length ? hs : ['aigit']).map(h=>hicon(h,'')));const tx=E('span','tx');b.append(lg,tx);const sm=E('small','',new Date(at(r)).toLocaleDateString(LANG==='ko'?'ko-KR':'en-US',{month:'numeric',day:'numeric'})+(same[dk(r)]>1?' '+tm(at(r)):'')+' · '+r.count+(LANG==='ko'?'명':''));if(r.pin){const pi=E('span','pin');pi.title=S.pin;pi.innerHTML=PIN;sm.prepend(pi)}tx.append(E('b','',r.title||r.topic),sm)
+const row=r=>{const w=E('div','rw'),b=E('button','room'+(r.id===cur?' on':''));b.type='button';const hs=[...new Set(r.hs||[])].slice(0,2),lg=E('span','rlogo'+(hs.length>1?' two':''));lg.append(...(hs.length ? hs : ['aigit']).map(h=>hicon(h,'')));const tx=E('span','tx');b.append(lg,tx);const sm=E('small','',new Date(at(r)).toLocaleDateString(region(),{month:'numeric',day:'numeric'})+(same[dk(r)]>1?' '+tm(at(r)):'')+' · '+r.count+(LANG==='ko'?'명':''));if(r.pin){const pi=E('span','pin');pi.title=S.pin;pi.innerHTML=PIN;sm.prepend(pi)}tx.append(E('b','',r.title||r.topic),sm)
 const un=r.id===cur?0:r.unread||0;if(un){const bd=E('span','badge',un>99?'99+':String(un));bd.ariaLabel=S.unread(un);w.append(bd);w.classList.add('has-unread')}
 if (r.id === cur) b.setAttribute('aria-current','true')
 b.onclick=()=>pick(r.id);b.ondblclick=e=>{e.preventDefault();rename(w,r)};b.oncontextmenu=e=>{e.preventDefault();menu(e,r,w)}
-const m=E('button','more');m.type='button';m.innerHTML='<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>';m.onclick=e=>{e.stopPropagation();menu(m,r,w)};w.append(b,m);w._r=r
+const m=E('button','more');m.type='button';m.ariaLabel=ui().more;m.innerHTML='<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>';m.onclick=e=>{e.stopPropagation();menu(m,r,w)};w.append(b,m);w._r=r
 // 끌어서 옮기기(12-01): 놓은 방의 위·아래로 들어가고, 고정한 방 사이에 놓으면 고정, 아니면 고정 해제. 보관한 방은 보관한 방끼리만
 w.draggable=true;w.ondragstart=e=>{if(EDIT){e.preventDefault();return}DRAG=r;w.classList.add('drag');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',r.id)}
 w.ondragend=()=>{DRAG=null;w.classList.remove('drag');marks()}
@@ -531,7 +658,8 @@ function menu(at,r,w){const it=(t,cls,fn)=>{const b=E('button','row'+(cls?' '+cl
 const del=()=>{const y=E('button','btn',S.cancel),n=E('button','btn danger',S.del),f=E('div','mf');y.type=n.type='button';y.onclick=()=>popClose();n.onclick=()=>{n.disabled=true;api('rooms/'+r.id+'/delete',{}).then(()=>{popClose();if(cur===r.id)$('back').onclick();rl='';tick()}).catch(x=>{n.disabled=false;alert(x.message)})};f.append(y,n);popAt(at,[E('div','ph',S.delQ),f])}
 popAt(at,[it(r.pin?S.unpin:S.pin,'',()=>{popClose();api('rooms/'+r.id+'/pin',{on:!r.pin}).then(()=>{rl='';rooms()})}),it(r.plugins?S.plugOff:S.plugOn,'',()=>{popClose();api('rooms/'+r.id+'/plugins',{on:!r.plugins}).then(()=>{rl='';rooms()})}),it(S.rename,'',()=>rename(w,r)),it(r.archived?S.unarchive:S.archive,'',()=>{popClose();api('rooms/'+r.id+'/archive',{on:!r.archived}).then(()=>{if(cur===r.id&&!r.archived)$('back').onclick();rl='';tick()})}),it(S.del,'danger',del)])}
 // ---- 방 그리기 ----
-async function room(){if(!cur)return;const id=cur,r=await api('rooms/'+id,undefined,{signal:AbortSignal.timeout(6000)});if(id!==cur)return;R=r
+async function room(){if(!cur)return;const id=cur,r=await api('rooms/'+id,undefined,{signal:AbortSignal.timeout(6000)});if(id!==cur)return;renderRoom(r)}
+function renderRoom(r){R=r
 $('room-schedule').hidden = !roomScheduler
 const k=JSON.stringify([r.status,r.turn,r.typing,r.messages.length,r.messages.map(m=>m.chosen??'').join(','),r.people.map(p=>[p.state,p.error]),r.messages.filter(m=>m.kind==='card').map(m=>[m.card.state,m.card.note,m.card.screenshot,!!m.card.live])]);if(k===last)return;last=k
 const L=$('log'),stick=L.scrollHeight-L.scrollTop-L.clientHeight<80||!L.querySelector('.wrap')
@@ -555,7 +683,7 @@ for (const m of r.messages) {
   if (validTime && sentAt.toDateString() !== lastDay) {
     lastDay = sentAt.toDateString()
     const day = E('div', 'day')
-    const label = sentAt.toLocaleDateString(LANG === 'ko' ? 'ko-KR' : 'en-US',
+    const label = sentAt.toLocaleDateString(region(),
       { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
     const date = E('time', '', label)
     date.dateTime = sentAt.toISOString()
@@ -580,7 +708,7 @@ for (const m of r.messages) {
   const line = E('div', m.kind === 'card' ? 'chat-line card-line' : 'chat-line')
   const name = E('div', 'msg-name', pn(p.name || m.from, p.machine))
   if (m.kind === 'card') {
-    line.append(card(id, m.card))
+    line.append(card(r.id, m.card))
   } else {
     const bubble = E('div', 'bubble')
     PCTX = { n: m.n, chosen: m.chosen, k: 0 }
@@ -626,7 +754,7 @@ function mnItems(q,rest){if(!R)return[];q=q.toLowerCase();const ppl=R.people.fil
 const used=h=>new RegExp('(^|[\\s(])@'+h.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?=$|[\\s.,!?:;)]|님|에게|한테)','i').test(rest||'')   // 이미 부른 사람은 목록에서 뺀다(12-02)
 if(used('all')||used('모두')||used('전체'))return[]
 for(const p of ppl){const h=handle(p);if(seen.has(h))continue;seen.add(h);if(used(h))continue;const shown=pn(p.name,p.machine);const words=(h+' '+shown).toLowerCase().split(/[\s\-_.]+/);if(!q||h.toLowerCase().startsWith(q)||shown.toLowerCase().startsWith(q)||words.some(w=>w.startsWith(q)))out.push({h,shown,p})}
-const allW=LANG==='ko'?['all','모두','전체']:['all'];if(ppl.length>1&&out.length>1&&(!q||allW.some(w=>w.startsWith(q))))out.push({h:'all',shown:LANG==='ko'?'모두':'Everyone',all:1})
+const allW=LANG==='ko'?['all','모두','전체']:['all'];if(ppl.length>1&&out.length>1&&(!q||allW.some(w=>w.startsWith(q))))out.push({h:'all',shown:ui().everyone,all:1})
 return out}
 function mnDraw(){const m=$('mn');if(!MN||!MN.items.length){m.hidden=true;return}m.replaceChildren(...MN.items.map((x,k)=>{const b=E('button','mi'+(k===MN.i?' on':''));b.type='button';b.setAttribute('role','option');b.onmousedown=e=>{e.preventDefault();MN.i=k;mnPick()};if(x.all){b.append(E('span','all','@'),E('span','n',x.shown),E('small','','@all'))}else b.append(participantIcon(x.p),E('span','n',x.shown),E('small','','@'+x.h));return b}));m.hidden=false;m.children[MN.i]?.scrollIntoView({block:'nearest'})}
 function mnCheck(){const t=$('text'),v=t.value.slice(0,t.selectionStart),m=/(^|[\s(])@([^\s@]*)$/.exec(v);if(!m||!R||R.kind!=='chat'){MN=null;return mnDraw()}const items=mnItems(m[2],t.value.slice(0,MNs=v.length-m[2].length-1)+' '+t.value.slice(t.selectionStart));MN={start:v.length-m[2].length-1,end:t.selectionStart,items,i:Math.min(MN?.i||0,Math.max(0,items.length-1))};mnDraw()}
@@ -638,7 +766,7 @@ if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('say').req
 let ATT=[]
 const upId=()=>[...crypto.getRandomValues(new Uint8Array(8))].map(b=>b.toString(16).padStart(2,'0')).join('')
 async function shrinkImg(f){if(!/^image\/(png|jpeg|webp)$/.test(f.type))return f;try{const bmp=await createImageBitmap(f),k=Math.min(1,1600/Math.max(bmp.width,bmp.height));if(k===1&&f.size<600e3)return f;const c=document.createElement('canvas');c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));return new File([b],f.name.replace(/\.\w+$/,'')+'.jpg',{type:'image/jpeg'})}catch{return f}}
-async function attach(f){const a={name:f.name||'붙여넣은 그림.png',busy:true};ATT.push(a);drawAtt();try{f=await shrinkImg(f);a.name=f.name||a.name;const buf=new Uint8Array(await f.arrayBuffer()),CH=120*1024,n=Math.max(1,Math.ceil(buf.length/CH)),id=upId();let r
+async function attach(f){const a={name:f.name||(LANG==='ko'?'붙여넣은 그림.png':'image.png'),busy:true};ATT.push(a);drawAtt();try{f=await shrinkImg(f);a.name=f.name||a.name;const buf=new Uint8Array(await f.arrayBuffer()),CH=120*1024,n=Math.max(1,Math.ceil(buf.length/CH)),id=upId();let r
 for(let i=0;i<n;i++){const part=buf.subarray(i*CH,(i+1)*CH);let bin='';for(let j=0;j<part.length;j+=8192)bin+=String.fromCharCode(...part.subarray(j,j+8192));r=await api('upload',{id,i,n,name:a.name,b64:btoa(bin)})}
 Object.assign(a,{media:r.media,img:/^image\//.test(r.type),busy:false})}catch(x){a.err=x.message;a.busy=false}drawAtt()}
 function drawAtt(){const b=$('att');b.hidden=!ATT.length;b.replaceChildren(...ATT.map((a,i)=>{const c=E('span','chip'+(a.err?' err':'')+(a.busy?' busy':''));c.title=a.err||a.name;c.append(E('span','cn',a.name));const x=E('button','cx');x.type='button';x.ariaLabel=S.del;x.innerHTML='<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';x.onclick=()=>{ATT.splice(i,1);drawAtt()};c.append(x);return c}))}
@@ -660,7 +788,7 @@ async function openNew(){pickMode(null);popClose();$('dlg').showModal();if(P)dra
 function drawPick(){const was=new Set([...$('pick').querySelectorAll('.cb:checked')].map(c=>c.dataset.m+'|'+c.dataset.k))
 const makeRow=s=>{const r=E('label','row'),c=E('input','cb'),needDesk=s.machine==='local'&&s.mux!=='Orca'&&!D,needWeb=!!s.needWeb;c.type='checkbox';c.dataset.m=s.machine;c.dataset.k=s.key;c.onchange=chk;if(needDesk||needWeb){c.disabled=true;r.classList.add('dis')}
 const here=inRoom(s);if(here){c.checked=true;c.disabled=true;r.classList.add('dis')}
-if(was.has(s.machine+'|'+s.key)&&!c.disabled)c.checked=true;r.append(c,dot(s.status),hicon(s.harness,s.name,s.machine,profileKeyOf(s)),E('span','n',PROF[s.machine]&&PROF[s.machine].name?`${PROF[s.machine].name} (${s.mux})`:s.name),E('small','',here?S.inRoom:needDesk?S.needDesk:needWeb?(LANG==='ko'?'설정에서 연결 필요':'Connect in Settings'):STL(ST(s.status))));return r}
+if(was.has(s.machine+'|'+s.key)&&!c.disabled)c.checked=true;r.append(c,dot(s.status),hicon(s.harness,s.name,s.machine,profileKeyOf(s)),E('span','n',PROF[s.machine]&&PROF[s.machine].name?`${PROF[s.machine].name} (${s.mux})`:s.name),E('small','',here?S.inRoom:needDesk?S.needDesk:needWeb?ui().connect:STL(ST(s.status))));return r}
 const out=[];for(const m of P){const pc=E('div','pc'),h=E('h2');h.append(dot(m.error?'error':'idle'),m.label);pc.append(h);if(m.error){pc.append(E('div','ph',m.error||S.noconn));out.push(pc);continue}
 const g={};for(const s of m.sessions)(g[s.mux]=g[s.mux]||[]).push(s)
 for(const [mux,l] of Object.entries(g)){
@@ -677,13 +805,13 @@ for(const [mux,l] of Object.entries(g)){
 if(!m.sessions.length)pc.append(E('div','ph',S.none));out.push(pc)}
 $('pick').replaceChildren(...out);chk()}
 function chk(){const n=$('pick').querySelectorAll('.cb:checked:not(:disabled)').length;$('sel').textContent=S.sel(n);$('open').disabled=!n
-for(const dd of $('pick').querySelectorAll('.mux-dd')){const k=dd.querySelectorAll('.cb:checked:not(:disabled)').length,b=dd.querySelector('.mux-sel');if(b){b.hidden=!k;if(k)b.textContent=LANG==='ko'?`${k} 선택`:`${k} selected`}}}
+for(const dd of $('pick').querySelectorAll('.mux-dd')){const k=dd.querySelectorAll('.cb:checked:not(:disabled)').length,b=dd.querySelector('.mux-sel');if(b){b.hidden=!k;if(k)b.textContent=S.sel(k)}}}
 // 설정: 피클·뮤즈·Aside와 다른 도구를 눌러서 연결. 서버 /api/setup(방 주인만)
 let SET=null,SBUSY=null,SMSG=null,PK=null,PKT=null,PKK='',PKSEQ=0,DSTEP=0,DMS=null,OBSTEP=0,OBDRAFT=null,WEB=null,WEBNEW=null,UPD=null
 const TICON={claude:'claude',dots:'dots',grok:'grok',openbot:'openbot',pickle:'pickle',muse:'muse',aside:'aside',codex:'codex',antigravity:'antigravity',gemini:'gemini',cursor:'cursor',kimi:'kimi'}
 const setOpen=()=>Boolean($('app')?.classList.contains('set-open'))
-function closeSet(){if(!setOpen())return;$('app').classList.remove('set-open');$('sdlg').setAttribute('aria-hidden','true');$('sdlg').inert=true;$('gear').setAttribute('aria-expanded','false');$('gear').classList.remove('on');OBSTEP=0;OBDRAFT=null;if(PK&&PK.active)pkCancel();else{PKSEQ++;pkStop();PK=null;PKK=''}}
-async function openSet(){window.campfire?.closeThread();popClose();$('st').textContent=S.setT;$('sdlg').inert=false;$('app').classList.add('set-open');$('sdlg').setAttribute('aria-hidden','false');$('gear').setAttribute('aria-expanded','true');$('gear').classList.add('on');if(!SET)$('set').replaceChildren(E('div','ph',S.loading));loadTs();loadWeb();loadUpd();await loadSet()}
+function closeSet(){if(!setOpen())return;$('app').classList.remove('set-open');$('sdlg').setAttribute('aria-hidden','true');$('sdlg').inert=true;$('gear').setAttribute('aria-expanded','false');$('gear').classList.remove('on');window.botPanels?.sync();OBSTEP=0;OBDRAFT=null;if(PK&&PK.active)pkCancel();else{PKSEQ++;pkStop();PK=null;PKK=''}}
+async function openSet(){window.campfire?.closeThread();popClose();$('st').textContent=S.setT;$('sdlg').inert=false;$('app').classList.add('set-open');$('sdlg').setAttribute('aria-hidden','false');$('gear').setAttribute('aria-expanded','true');$('gear').classList.add('on');window.botPanels?.sync();if(!SET)$('set').replaceChildren(E('div','ph',S.loading));loadTs();loadWeb();loadUpd();await loadSet()}
 function toggleSet(){if(setOpen())closeSet();else openSet()}
 // Tailscale(12-02): 휴대폰에서 열기(serve, 내 tailnet 안에서만)·QR, 같은 tailnet PC를 SSH로 붙이기
 let TS=null,TSQR=null
@@ -692,13 +820,21 @@ async function tsAct(path,body,key){SBUSY=key;SMSG=null;drawSet();try{await api(
 async function loadUpd(){UPD=null;drawSet();try{UPD=await api('setup/update')}catch(x){UPD={error:x.message}}drawSet()}
 async function doUpd(){SBUSY='upd';SMSG={t:S.updDoing,k:'upd'};drawSet();try{const r=await api('setup/update',{});SMSG={t:S.updDone(r.from&&r.from.version,r.to&&r.to.version),k:'upd'};drawSet();for(let i=0;i<40;i++){await new Promise(k=>setTimeout(k,1500));try{const h=await api('hello');if(h.version===(r.to&&r.to.version)){location.reload();return}}catch{}}location.reload()}catch(x){SMSG={bad:1,t:x.message,k:'upd'};SBUSY=null;drawSet()}}
 function updRow(busy){const d=x=>{try{const t=new Date(x);return `${t.getMonth()+1}/${t.getDate()}`}catch{return ''}};let sub,right=null
-if(!UPD)sub=S.updCheck;else if(UPD.error){sub=S.updFail;right=cbtn(S.recheck,0,loadUpd)}else if(UPD.manual)sub=LANG==='ko'?'새 봇톡스 배포본으로 직접 업데이트할 수 있어요.':'Update manually from a new BotTalks release.';else if(UPD.pinned)sub=S.updPinned;else if(UPD.available){sub=S.updNew(UPD.latest.version,d(UPD.latest.date));right=cbtn(S.updBtn,1,doUpd)}else{sub=S.updLatest;right=cbtn(S.recheck,0,loadUpd)}
+if(!UPD)sub=S.updCheck;else if(UPD.error){sub=S.updFail;right=cbtn(S.recheck,0,loadUpd)}else if(UPD.manual)sub=ui().manual;else if(UPD.pinned)sub=S.updPinned;else if(UPD.available){sub=S.updNew(UPD.latest.version,d(UPD.latest.date));right=cbtn(S.updBtn,1,doUpd)}else{sub=S.updLatest;right=cbtn(S.recheck,0,loadUpd)}
 return srow('aigit',S.updT,sub,busy('upd')||right)}
 async function loadWeb(){try{WEB=await api('setup/web')}catch(x){WEB={error:x.message}}drawSet()}
 async function webAct(path,body){SBUSY='web';SMSG=null;drawSet();try{const r=await api('setup/web/'+path,body);if(r.pass)WEBNEW={id:r.id,user:r.user,pass:r.pass};if(path==='on'&&!body.on)WEBNEW=null}catch(x){SMSG={bad:1,t:x.message,k:'web'}}SBUSY=null;await loadWeb()}
 function smsgEl(cls,text){const d=E('div',cls);for(const p of String(text||'').split(/(https:\/\/[^\s<>'"]+)/g)){if(/^https:\/\//.test(p)){const a=E('a','',p);a.href=p;a.target='_blank';a.rel='noopener noreferrer';d.append(a)}else if(p)d.append(document.createTextNode(p))}return d}
+function webUnavailable(funnel) {
+  if (LANG === 'ko') return funnel.why || S.webNo
+  if (TS && !TS.error) {
+    if (!TS.installed) return 'Tailscale · ' + S.tsNone
+    if (!TS.running) return S.tsOff
+  }
+  return funnel.why?.includes('Funnel') ? ui().funnel : S.webNo
+}
 function webSec(busy){const sec=E('div','sec');sec.id='websec';sec.append(E('h3','',S.webT));if(!WEB){sec.append(E('div','ph',S.loading));return sec}if(WEB.error){sec.append(smsgEl('smsg bad',WEB.error));return sec}
-const f=WEB.funnel||{},can=f.available;sec.append(srow('pickle',S.webRow,can||WEB.on?(WEB.on&&WEB.url?WEB.url:S.webSub):(f.why||S.webNo),busy('web')||cbtn(WEB.on?S.webOffB||S.tsOffB:S.webOn,!WEB.on,()=>webAct('on',{on:!WEB.on}),!WEB.on&&!can)))
+const f=WEB.funnel||{},can=f.available;sec.append(srow('pickle',S.webRow,can||WEB.on?(WEB.on&&WEB.url?WEB.url:S.webSub):webUnavailable(f),busy('web')||cbtn(WEB.on?S.webOffB||S.tsOffB:S.webOn,!WEB.on,()=>webAct('on',{on:!WEB.on}),!WEB.on&&!can)))
 if(WEB.on){const gs=WEB.guests||[];if(!gs.length)sec.append(E('div','smsg',S.webNone))
 for(const g of gs){const w=E('span','on');if(['dots','grok','openbot'].includes(g.id))w.append(cbtn(S.webHow,0,()=>openGuide(g.id)));w.append(cbtn(S.webPass,0,()=>webAct('pass',{id:g.id})),cbtn(S.disconnect,0,()=>webAct('remove',{id:g.id})));sec.append(srow(g.id,g.name,S.webUser+': '+g.user,busy('web')?null:w))
 if(WEBNEW&&WEBNEW.id===g.id){const q=E('div','tsqr'),tx=E('div','tsq'),pw=WEBNEW.pass;const isMcp=['dots','grok','openbot'].includes(g.id),mcp=isMcp?String(WEB.url||'').replace(/\/$/,'')+'/mcp':'';tx.append(E('small','',g.id==='openbot'?S.webInfoOpenBot:isMcp?S.webInfoMcp:S.webInfo),E('code','',S.webUrl+': '+(WEB.url||'')));if(mcp)tx.append(E('code','',S.webMcp+': '+mcp));tx.append(E('code','',S.webUser+': '+WEBNEW.user),E('code','',S.webPw+': '+pw));const c=cbtn(S.webCopy,1,async()=>{try{await navigator.clipboard.writeText(`${S.webUrl}: ${WEB.url}\n${mcp?S.webMcp+': '+mcp+'\n':''}${S.webUser}: ${WEBNEW.user}\n${S.webPw}: ${pw}`)}catch{}c.textContent=S.webCopied;setTimeout(()=>c.textContent=S.webCopy,1500)});tx.append(c);if(mcp)tx.append(cbtn(S.webHow,0,()=>openGuide(g.id)));q.append(tx);sec.append(q)}}
@@ -741,7 +877,14 @@ else if(k==='dots'&&DSTEP){right=cbtn(S.cancel,0,()=>{DSTEP=0;DMS=null;SMSG=null
 else if(k==='dots'&&ego&&ego.ready){sub=LANG==='ko'?(ego.why||S.dotsNeed):S.dotsNeed;const w=E('span','on');w.append(cbtn(S.viaSlack,0,()=>{DSTEP=1;drawSet()}),cbtn(S.connect,1,()=>act('connect',{name:'dots-ego'},'dots')));right=w}
 else if(k==='dots'){sub=LANG==='ko'?(ego?.why||S.dotsEgoNeed):S.dotsEgoNeed;const w=E('span','on');w.append(cbtn(S.viaSlack,0,()=>{DSTEP=1;drawSet()}),cbtn(S.recheck,0,()=>{SET=null;loadSet()}));right=w}
 else if(k==='pickle'&&a.need==='login'){sub=PK?null:S.pkSub;right=PK?cbtn(S.cancel,0,pkCancel):cbtn(S.connect,1,pkStart)}
-else if(a.need)right=cbtn(S.recheck,0,()=>{SET=null;loadSet()})
+else if(a.need){
+  if(LANG!=='ko'){
+    if(a.need==='node')sub=ui().node
+    else if(k==='aside')sub=a.need==='login'?ui().asideLogin:ui().aside
+    else if(k==='muse'&&a.need==='install')sub=S.dotsEgoNeed
+  }
+  right=cbtn(S.recheck,0,()=>{SET=null;loadSet()})
+}
 else right=cbtn(S.connect,1,()=>act('connect',{name:k},k))
 ag.append(srow(k,nm,sub,right))
 if(k==='pickle'&&PK&&!a.connected)ag.append(pkBox())
@@ -756,7 +899,7 @@ else if(ob.localReady){const w=E('span','on');w.append(cbtn(S.obWebConnect,0,ope
 else if(wg&&ob.configured){const w=E('span','on');w.append(E('span','dot '+(webOn?'ok':'busy')),S.obConnected,cbtn(S.webHow,0,()=>openGuide('openbot')),cbtn(S.obEditHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.obTest,0,()=>openbotAct('test',{})));right=w}
 else if(wg){const w=E('span','on');w.append(E('span','dot busy'),S.obWebOnly,cbtn(S.obHook,1,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.webHow,0,()=>openGuide('openbot')));right=w}
 else if(ob.configured){const w=E('span','on');w.append(E('span','dot busy'),S.obHookOnly,cbtn(S.obEditHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.connect,1,openbotWeb));right=w}
-else{const w=E('span','on');w.append(cbtn(S.obHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.connect,1,openbotWeb));right=w;sub=ob.localWhy||S.obSub}
+else{const w=E('span','on');w.append(cbtn(S.obHook,0,()=>{OBSTEP=1;OBDRAFT=null;SMSG=null;drawSet()}),cbtn(S.connect,1,openbotWeb));right=w;sub=ob.localWhy ? (LANG==='ko'?ob.localWhy:ui().obLocal) : S.obSub}
 ag.append(srow('openbot','OpenBot',sub,right))
 if(OBSTEP===1){const f=E('form','obform'),u=E('input','txt'),sc=E('input','txt'),et=E('input','txt'),acts=E('div','obacts')
 u.type='url';u.required=true;u.autocomplete='off';u.placeholder=S.obUrl;u.value=OBDRAFT?OBDRAFT.url:(ob.url||'')
@@ -778,18 +921,18 @@ const nm=gr.primary&&gr.primary.name?`${gr.primary.name} (${gLabel})`:gLabel
 let sub=null
 if(gr.installed){
   const parts=[gr.appVersion?`Grok Bot v${gr.appVersion}`:'Grok Bot']
-  if(gr.running)parts.push(LANG==='ko'?'실행 중':'Running')
-  else parts.push(LANG==='ko'?'앱 꺼짐':'App off')
-  if(gr.installed&&!gr.signedIn)parts.push(LANG==='ko'?'로그인 필요':'Sign-in needed')
-  if(gr.agentCount)parts.push(LANG==='ko'?`에이전트 ${gr.agentCount}개`:`${gr.agentCount} agents`)
+  if(gr.running)parts.push(S.srvOn)
+  else parts.push(ui().appOff)
+  if(gr.installed&&!gr.signedIn)parts.push(ui().needLogin)
+  if(gr.agentCount)parts.push(ui().agentCount(gr.agentCount))
   sub=parts.join(' · ')
 }else{
-  sub=LANG==='ko'?'웹 연결(MCP)로 연결해 새 글이 올 때만 답합니다':'Connect via Web MCP to wake on new messages'
+  sub=ui().webMcp
 }
 let right
 if(SBUSY==='grok'||SBUSY==='web')right=busy('grok')
 else if(wg&&webOn){const w=E('span','on');w.append(E('span','dot ok'),S.connected,cbtn(S.webHow,0,()=>openGuide('grok')),cbtn(S.disconnect,0,()=>webAct('remove',{id:'grok'})));right=w}
-else if(wg){const w=E('span','on');w.append(E('span','dot busy'),LANG==='ko'?'웹 연결 필요':'Web access needed',cbtn(S.webHow,0,()=>openGuide('grok')),cbtn(S.connect,1,grokWeb));right=w}
+else if(wg){const w=E('span','on');w.append(E('span','dot busy'),ui().webNeeded,cbtn(S.webHow,0,()=>openGuide('grok')),cbtn(S.connect,1,grokWeb));right=w}
 else{const w=E('span','on');if(webOn)w.append(cbtn(S.webHow,0,()=>openGuide('grok')));w.append(cbtn(S.connect,1,grokWeb));right=w}
 ag.append(srow('grok',nm,sub,right))
 if(SMSG&&SMSG.k==='grok')ag.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))}
@@ -806,7 +949,6 @@ if (INSTALL_PROMPT) {
 if (notesUI?.pushSection) out.push(notesUI.pushSection)
 out.push(tsSec(busy));
 out.push(webSec(busy));
-{const lg=E('div','sec');lg.append(E('h3','',S.langT));const r=E('div','srow'),seg=E('div','lseg');for(const [k,t] of [['ko','한국어'],['en','English']]){const b=E('button','btn'+(LANG===k?' pri':''),t);b.type='button';b.onclick=()=>{if(LANG===k)return;try{localStorage.lang=k}catch{}const u=new URL(location.href);if(u.searchParams.has('lang')){u.searchParams.delete('lang');history.replaceState(0,'',u.pathname+u.search+u.hash)}LANG=k;S=SS[k];labels();rl='';last='';drawSet();tick()};seg.append(b)}r.append(seg);lg.append(r);out.push(lg)}
 {const cs=E('div','sec');cs.append(E('h3','',S.ctrT));const r=E('div','srow ctr'),lo=E('span','ctrl',S.ctrLo),hi=E('span','ctrl',S.ctrHi),i=E('input');i.type='range';i.min='0';i.max='100';i.step='1';i.value=String(ctrGet());i.setAttribute('aria-label',S.ctrT);i.oninput=()=>{ctrSet(+i.value)};i.ondblclick=()=>{i.value='50';ctrSet(50)};r.append(lo,i,hi);cs.append(r);if(!ctrDark())cs.append(E('div','smsg',S.ctrOnlyDark));out.push(cs)}
 const sv=E('div','sec');sv.append(E('h3','',S.server));const on=SET.server.autostart;sv.append(srow('aigit',(LANG==='ko'?'봇톡스':'BotTalks')+(SET.server.version?' '+SET.server.version:''),on?S.autoOn:S.autoOff,SBUSY==='server'?busy('server'):on?(()=>{const w=E('span','on');w.append(E('span','dot ok'),S.srvOn);return w})():cbtn(S.turnOn,1,()=>act('autostart',{},'server'))));if(SMSG&&SMSG.k==='server')sv.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t));sv.append(updRow(busy));if(SMSG&&SMSG.k==='upd')sv.append(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t));out.push(sv)
 if(SMSG&&!SMSG.k&&SMSG.t)out.push(E('div','smsg'+(SMSG.bad?' bad':''),SMSG.t))
@@ -818,7 +960,7 @@ $('open').onclick=async()=>{const who=[...$('pick').querySelectorAll('.cb:checke
 function pairScreen(on){let p=$('pair');if(!on){if(p)p.remove();return}if(p)return;p=E('div','pair');const lg=$('lt').querySelector('svg');if(lg)p.append(lg.cloneNode(true));p.append(E('p','',S.pairT),E('small','',S.pairS));document.body.append(p)}
 // GitHub 별(12-02): 처음 한 번만 묻는다. 「별 누르기」를 눌렀을 때만 누른다
 let STARCK=0
-function starAsk(url){const d=$('stardlg'),b=E('div','star'),lg=$('lt').querySelector('svg');if(lg)b.append(lg.cloneNode(true));b.append(E('b','',S.starT),E('p','',S.starS));let done=0;const no=async()=>{if(done)return;done=1;try{await api('setup/star',{yes:false})}catch{}};const x=E('button','ib sx');x.type='button';x.ariaLabel='close';x.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';x.onclick=()=>d.close();d.onclose=()=>no();const f=E('div','sbtns'),yes=cbtn(S.starYes,1,async()=>{if(done)return;done=1;yes.disabled=true;let r={};try{r=await api('setup/star',{yes:true})}catch{}if(r.starred){b.replaceChildren(E('b','',S.starOk));setTimeout(()=>d.close(),1600)}else{const a=E('a','btn pri',S.starOpen);a.href=r.url||url;a.target='_blank';a.rel='noopener';a.onclick=()=>setTimeout(()=>d.close(),300);b.replaceChildren(E('p','',S.starManual),a)}});f.append(yes);b.append(f);d.replaceChildren(x,b);d.showModal();yes.focus()}
+function starAsk(url){const d=$('stardlg'),b=E('div','star'),lg=$('lt').querySelector('svg');if(lg)b.append(lg.cloneNode(true));b.append(E('b','',S.starT),E('p','',S.starS));let done=0;const no=async()=>{if(done)return;done=1;try{await api('setup/star',{yes:false})}catch{}};const x=E('button','ib sx');x.type='button';x.ariaLabel=S.dismiss;x.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';x.onclick=()=>d.close();d.onclose=()=>no();const f=E('div','sbtns'),yes=cbtn(S.starYes,1,async()=>{if(done)return;done=1;yes.disabled=true;let r={};try{r=await api('setup/star',{yes:true})}catch{}if(r.starred){b.replaceChildren(E('b','',S.starOk));setTimeout(()=>d.close(),1600)}else{const a=E('a','btn pri',S.starOpen);a.href=r.url||url;a.target='_blank';a.rel='noopener';a.onclick=()=>setTimeout(()=>d.close(),300);b.replaceChildren(E('p','',S.starManual),a)}});f.append(yes);b.append(f);d.replaceChildren(x,b);d.showModal();yes.focus()}
 if ((T || PANEL) && typeof createSelfChat === 'function') {
   notesUI = createSelfChat({ api, media, owner: PANEL ? null : T, $, E, language: () => LANG, enter: name => {
     popClose()
@@ -833,9 +975,257 @@ if ((T || PANEL) && typeof createSelfChat === 'function') {
     tick()
   } })
 }
+window.botPanels = (() => {
+  const appEl = $('app')
+  const sideEl = $('side-panel')
+  const toggleBtn = $('side-toggle')
+  const mobileMQ = matchMedia('(max-width: 680px)')
+  const SIDE_KEY = 'bottalks.sideOpen'
+  const SPEC = {
+    side: { key: 'bottalks.panel.side', css: '--side-custom', min: 180, max: 480, labelKey: 'resizeSide', el: () => sideEl },
+    thread: { key: 'bottalks.panel.thread', css: '--thread-custom', min: 280, max: 640, labelKey: 'resizeThread', el: () => document.querySelector('.cf-thread') },
+    settings: { key: 'bottalks.panel.settings', css: '--set-custom', min: 300, max: 660, labelKey: 'resizeSettings', el: () => $('sdlg') },
+  }
+  const handles = new Map()
+  const saved = { side: null, thread: null, settings: null }
+  let sideOpen = true
+  try {
+    if (localStorage.getItem(SIDE_KEY) === '0') sideOpen = false
+    for (const [name, cfg] of Object.entries(SPEC)) {
+      const v = Number(localStorage.getItem(cfg.key))
+      if (Number.isFinite(v) && v >= cfg.min && v <= cfg.max) saved[name] = Math.round(v)
+    }
+  } catch {}
+
+  function minMain() { return innerWidth >= 1000 ? 320 : 260 }
+  function rightDockedKind() {
+    if (appEl.classList.contains('cf-open') && innerWidth >= 1000) return 'thread'
+    if (appEl.classList.contains('set-open') && innerWidth >= 961) return 'settings'
+    return null
+  }
+  function defaultWidth(name) {
+    if (name === 'side') {
+      if (chatRoot.classList.contains('campfire')) return innerWidth <= 1150 ? 196 : 224
+      return Math.round(Math.max(238, Math.min(312, innerWidth * 0.26)))
+    }
+    if (name === 'thread') {
+      if (innerWidth <= 999) return Math.min(410, innerWidth - 44)
+      if (innerWidth <= 1150) return 290
+      return Math.round(Math.max(340, Math.min(390, innerWidth * 0.24)))
+    }
+    if (innerWidth <= 960) return Math.min(420, innerWidth - 44)
+    return Math.round(Math.max(360, Math.min(460, innerWidth * 0.32)))
+  }
+  function dynamicMax(name) {
+    const cfg = SPEC[name]
+    const vw = innerWidth
+    if (name === 'side') {
+      const rk = rightDockedKind()
+      const rightW = rk ? (saved[rk] ?? defaultWidth(rk)) : 0
+      return Math.max(cfg.min, Math.min(cfg.max, Math.floor(vw * 0.48), vw - minMain() - rightW))
+    }
+    const docked = (name === 'thread' && vw >= 1000) || (name === 'settings' && vw >= 961)
+    if (!docked) return Math.max(cfg.min, Math.min(cfg.max, vw - 56))
+    const leftW = sideOpen ? (saved.side ?? defaultWidth('side')) : 0
+    return Math.max(cfg.min, Math.min(cfg.max, Math.floor(vw * 0.58), vw - minMain() - leftW))
+  }
+  function clampWidth(name, value) {
+    const cfg = SPEC[name]
+    return Math.round(Math.max(cfg.min, Math.min(dynamicMax(name), value)))
+  }
+  function applyWidths() {
+    if (mobileMQ.matches) {
+      for (const cfg of Object.values(SPEC)) chatRoot.style.removeProperty(cfg.css)
+      updateHandleAria()
+      return
+    }
+    const vw = innerWidth
+    const rk = rightDockedKind()
+    let effSide = saved.side
+    let effRight = rk ? saved[rk] : null
+    if (sideOpen && rk) {
+      const sW = effSide ?? defaultWidth('side')
+      const rW = effRight ?? defaultWidth(rk)
+      const budget = Math.max(SPEC.side.min + SPEC[rk].min, vw - minMain())
+      if (sW + rW > budget) {
+        const overflow = sW + rW - budget
+        const rShrink = Math.min(overflow, Math.max(0, rW - SPEC[rk].min))
+        const rem = overflow - rShrink
+        const sShrink = Math.min(rem, Math.max(0, sW - SPEC.side.min))
+        if (rShrink > 0) effRight = Math.round(rW - rShrink)
+        if (sShrink > 0) effSide = Math.round(sW - sShrink)
+      }
+    }
+    for (const [name, cfg] of Object.entries(SPEC)) {
+      const val = name === 'side' ? effSide : (name === rk ? effRight : saved[name])
+      if (val != null) chatRoot.style.setProperty(cfg.css, clampWidth(name, val) + 'px')
+      else chatRoot.style.removeProperty(cfg.css)
+    }
+    updateHandleAria()
+  }
+  function updateHandleAria() {
+    for (const [name, el] of handles) {
+      const cfg = SPEC[name]
+      const target = cfg.el()
+      const current = target ? Math.round(target.getBoundingClientRect().width) : (saved[name] ?? defaultWidth(name))
+      el.setAttribute('aria-valuemin', String(cfg.min))
+      el.setAttribute('aria-valuemax', String(dynamicMax(name)))
+      el.setAttribute('aria-valuenow', String(Math.max(cfg.min, current)))
+    }
+  }
+  function updateToggleUI() {
+    const collapsed = !sideOpen && !mobileMQ.matches
+    appEl.classList.toggle('side-closed', !sideOpen)
+    chatRoot.dataset.side = sideOpen ? 'open' : 'closed'
+    if (sideEl) {
+      sideEl.setAttribute('aria-hidden', String(collapsed))
+      if (!mobileMQ.matches) {
+        const threadOverlay = matchMedia('(max-width: 999px)').matches && appEl.classList.contains('cf-open')
+        sideEl.inert = collapsed || threadOverlay
+      } else {
+        sideEl.inert = false
+      }
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', String(sideOpen))
+      toggleBtn.classList.toggle('on', sideOpen)
+      const tip = sideOpen ? ui().sideClose : ui().sideOpen
+      toggleBtn.title = toggleBtn.ariaLabel = tip
+    }
+  }
+  function setSideOpen(open, { persist = true, focus = false } = {}) {
+    sideOpen = !!open
+    if (persist) {
+      try { localStorage.setItem(SIDE_KEY, sideOpen ? '1' : '0') } catch {}
+    }
+    updateToggleUI()
+    applyWidths()
+    if (focus && !sideOpen) toggleBtn?.focus()
+  }
+  function toggleSide() { setSideOpen(!sideOpen) }
+  function setWidth(name, width, { persist = true } = {}) {
+    const cfg = SPEC[name]
+    if (!cfg) return
+    const clamped = clampWidth(name, width)
+    saved[name] = clamped
+    chatRoot.style.setProperty(cfg.css, clamped + 'px')
+    if (persist) {
+      try { localStorage.setItem(cfg.key, String(clamped)) } catch {}
+    }
+    updateHandleAria()
+  }
+  function resetWidth(name) {
+    const cfg = SPEC[name]
+    if (!cfg) return
+    saved[name] = null
+    try { localStorage.removeItem(cfg.key) } catch {}
+    applyWidths()
+  }
+  function bindResizer(el, name) {
+    if (!el || !SPEC[name]) return
+    handles.set(name, el)
+    el.title = el.ariaLabel = ui()[SPEC[name].labelKey]
+    let dragging = false, pointerId = null, startX = 0, startW = 0
+    el.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || mobileMQ.matches) return
+      const target = SPEC[name].el()
+      if (!target) return
+      e.preventDefault()
+      dragging = true
+      pointerId = e.pointerId
+      startX = e.clientX
+      startW = target.getBoundingClientRect().width || saved[name] || defaultWidth(name)
+      chatRoot.classList.add('panel-resizing')
+      el.classList.add('dragging')
+      try { el.setPointerCapture(pointerId) } catch {}
+    })
+    el.addEventListener('pointermove', e => {
+      if (!dragging || e.pointerId !== pointerId) return
+      const dx = e.clientX - startX
+      const next = name === 'side' ? startW + dx : startW - dx
+      setWidth(name, next, { persist: false })
+    })
+    function finishDrag(e) {
+      if (!dragging || (e && pointerId != null && e.pointerId !== pointerId)) return
+      dragging = false
+      chatRoot.classList.remove('panel-resizing')
+      el.classList.remove('dragging')
+      if (pointerId != null) {
+        try { if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId) } catch {}
+      }
+      pointerId = null
+      if (saved[name] != null) {
+        try { localStorage.setItem(SPEC[name].key, String(saved[name])) } catch {}
+      }
+      applyWidths()
+    }
+    el.addEventListener('pointerup', finishDrag)
+    el.addEventListener('pointercancel', finishDrag)
+    el.addEventListener('dblclick', e => {
+      e.preventDefault()
+      resetWidth(name)
+    })
+    el.addEventListener('keydown', e => {
+      if (mobileMQ.matches) return
+      const cfg = SPEC[name]
+      const target = cfg.el()
+      const current = target ? target.getBoundingClientRect().width : (saved[name] ?? defaultWidth(name))
+      const step = e.shiftKey ? 48 : 16
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setWidth(name, name === 'side' ? current - step : current + step)
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setWidth(name, name === 'side' ? current + step : current - step)
+      } else if (e.key === 'Home') {
+        e.preventDefault()
+        setWidth(name, cfg.min)
+      } else if (e.key === 'End') {
+        e.preventDefault()
+        setWidth(name, dynamicMax(name))
+      } else if (e.key === 'Enter' || e.key === '0') {
+        e.preventDefault()
+        resetWidth(name)
+      }
+    })
+    updateHandleAria()
+  }
+  function updateLabels() {
+    updateToggleUI()
+    for (const [name, el] of handles) {
+      el.title = el.ariaLabel = ui()[SPEC[name].labelKey]
+    }
+  }
+  function sync() {
+    updateToggleUI()
+    applyWidths()
+  }
+  if (toggleBtn) toggleBtn.onclick = toggleSide
+  bindResizer($('resize-side'), 'side')
+  bindResizer($('resize-settings'), 'settings')
+  addEventListener('resize', sync)
+  mobileMQ.addEventListener('change', sync)
+  document.addEventListener('keydown', e => {
+    if (mobileMQ.matches || e.isComposing || document.querySelector('dialog[open]')) return
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === '\\') {
+      e.preventDefault()
+      toggleSide()
+    }
+  })
+  sync()
+  return {
+    isSideOpen: () => sideOpen,
+    setSideOpen,
+    toggleSide,
+    bindResizer,
+    resetWidth,
+    labels: updateLabels,
+    sync,
+  }
+})()
 window.campfire = window.setupCampfire?.({
   $, E, api, pn, tm, short,
-  ko: () => LANG === 'ko', current: () => cur,
+  camp, region, current: () => cur,
   toggleSet, closeSet, icon: participantIcon,
   refresh: () => { last = rl = ''; tick() },
 })

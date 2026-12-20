@@ -1,9 +1,8 @@
 // Default channel layout. The ordinary message stream stays authoritative.
 // A reply starts with a visible ↳ #N reference, also readable by older clients.
-window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, current, toggleSet, closeSet, icon, refresh }) {
+window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, region, current, toggleSet, closeSet, icon, refresh }) {
   const root = document.documentElement
   const active = () => root.classList.contains('campfire')
-  const tr = (kr, en) => ko() ? kr : en
   const side = document.querySelector('.side')
   const main = document.querySelector('main')
   const toggle = $('campfire-toggle')
@@ -56,7 +55,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     faces.hidden = !faces.hidden
     emoji.setAttribute('aria-expanded', String(!faces.hidden))
   })
-  for (const item of ['👍','✅','👀','👏','💡','🎉','🙂','❤️']) {
+  for (const item of ['👍','✅','👀','👏','💡','🎉','🙂','❤️','🎄','❄️','🎁','🎅']) {
     faces.append(button('ib', item, () => { hideEmoji(); insert(item) }))
   }
   function insert(text) {
@@ -81,8 +80,8 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
   function activity() {
     threadButton.classList.toggle('cf-unseen', pendingThreads.size > 0)
     label(threadButton, pendingThreads.size
-      ? tr('새 답글이 있는 스레드 열기', 'Open thread with new replies')
-      : tr('스레드 열기 또는 닫기','Toggle thread'))
+      ? camp().openNew
+      : camp().toggle)
   }
   threadButton.hidden = true
   $('head').append(threadButton)
@@ -124,9 +123,15 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
   draft.maxLength = 10000
   form.append(notice, draft, send)
   body.append(history, form, picker)
-  panel.append(panelHead, body)
+  const threadResizer = E('div', 'panel-resizer panel-resizer-right')
+  threadResizer.id = 'resize-thread'
+  threadResizer.setAttribute('role', 'separator')
+  threadResizer.setAttribute('aria-orientation', 'vertical')
+  threadResizer.tabIndex = 0
+  panel.append(threadResizer, panelHead, body)
   panel.hidden = true
   main.after(panel)
+  window.botPanels?.bindResizer(threadResizer, 'thread')
   const drafts = new Map()
   const sending = new Set()
   let selected = 0, latest = 0, lastViewed = 0, roomId = '', origin = null
@@ -174,14 +179,14 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       if (query && !('#' + n).includes(query) && !matches(row) && !replies.some(matches)) continue
       choices.push({ n, row, count:replies.length, last:replies.at(-1)?.m || row.m })
     }
-    all.textContent = tr('전체 ', 'All ') + rows.size
-    answered.textContent = tr('답글 있음 ', 'With replies ') + withReplies
+    all.textContent = camp().all + ' ' + rows.size
+    answered.textContent = camp().answered + ' ' + withReplies
     all.setAttribute('aria-pressed', String(!repliesOnly))
     answered.setAttribute('aria-pressed', String(repliesOnly))
     choices.sort((a, b) => b.last.n - a.last.n)
     const items = document.createDocumentFragment()
     const today = new Date().toDateString()
-    const shortDate = new Intl.DateTimeFormat(ko() ? 'ko-KR' : 'en-US', { month:'short', day:'numeric' })
+    const shortDate = new Intl.DateTimeFormat(region(), { month:'short', day:'numeric' })
     let restore
     for (const { n, row, count, last } of choices) {
       const item = button('cf-choice', avatar(row.person, row.author), () => pickThread(n))
@@ -194,23 +199,23 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       if (last.at && Number.isFinite(date.getTime())) {
         const time = E('time','',date.toDateString() === today ? tm(last.at) : shortDate.format(date))
         time.dateTime = date.toISOString()
-        time.title = date.toLocaleString(ko() ? 'ko-KR' : 'en-US')
+        time.title = date.toLocaleString(region())
         meta.append(time)
       }
       const preview = row.m.text.slice(0, 240).replace(/\*\*/g,'').replace(/\s+/g,' ').trim()
       const info = E('span','cf-choice-info')
       info.append(E('span','', '#' + n))
-      if (count) info.append(E('span','cf-count', tr('답글 ' + count + '개', 'Replies · ' + count)))
-      if (pendingThreads.has(n)) info.append(E('span','cf-count',tr('새 답글','New')))
+      if (count) info.append(E('span','cf-count', camp().replies(count)))
+      if (pendingThreads.has(n)) info.append(E('span','cf-count',camp().fresh))
       if ((n === selected ? draft.value : drafts.get(roomId + ':' + n))?.trim()) {
-        info.append(E('span','cf-drafting',tr('작성 중','Draft')))
+        info.append(E('span','cf-drafting',camp().draft))
       }
-      if (n === selected) info.append(E('span','cf-viewing',tr('보는 중','Current')))
+      if (n === selected) info.append(E('span','cf-viewing',camp().current))
       item.append(meta, E('span','cf-preview',preview), info)
       items.append(item)
     }
     if (!choices.length) {
-      const empty = query ? tr('검색 결과가 없습니다.', 'No matching threads.') : tr('아직 답글이 있는 글이 없습니다.', 'No replies yet.')
+      const empty = query ? camp().noResults : camp().noReplies
       items.append(E('p','cf-no-results',empty))
     }
     list.replaceChildren(items)
@@ -232,7 +237,9 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
   }
   function setOverlay() {
     const covered = mobile.matches && !!selected
-    main.inert = side.inert = covered
+    main.inert = covered
+    const sideCollapsed = window.botPanels ? !window.botPanels.isSideOpen() && !matchMedia('(max-width: 680px)').matches : false
+    side.inert = covered || sideCollapsed
     if (covered) {
       panel.setAttribute('role', 'dialog')
       panel.setAttribute('aria-modal', 'true')
@@ -253,6 +260,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     threadButton.setAttribute('aria-expanded', 'false')
     $('app').classList.remove('cf-open')
     setOverlay()
+    window.botPanels?.sync()
     if (restore) (origin?.isConnected ? origin : threadButton).focus()
     origin = null
     history.replaceChildren()
@@ -273,6 +281,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     draft.value = drafts.get(key()) || ''
     renderThread(true)
     setOverlay()
+    window.botPanels?.sync()
     if (focus) choose.focus()
   }
   function leave() {
@@ -293,8 +302,8 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     if (!entry) { closeThread(); return }
     entry.node.classList.add('cf-selected')
     channel.textContent = '# ' + $('title').textContent
-    history.ariaLabel = tr(entry.author+'님의 스레드', 'Thread by '+entry.author)
-    form.ariaLabel = tr('원글 #'+selected+'에 답글 쓰기', 'Reply to message #'+selected)
+    history.ariaLabel = camp().threadBy(entry.author)
+    form.ariaLabel = camp().replyTo(selected)
     const replies = responses.get(selected) || []
     const showEnd = history.scrollHeight - history.scrollTop - history.clientHeight < 50
     const pos = history.scrollTop
@@ -310,9 +319,9 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       item.append(avatar(row.person, row.author), h, body)
       return item
     }
-    history.replaceChildren(line(entry), E('small','cf-divider', tr('답글 ' + replies.length + '개', 'Replies · ' + replies.length)), ...replies.map(line))
+    history.replaceChildren(line(entry), E('small','cf-divider', camp().replies(replies.length)), ...replies.map(line))
     history.scrollTop = first ? 0 : showEnd ? history.scrollHeight : pos
-    notice.textContent = '↳ #' + selected + tr(' · 방 전체에 전송됩니다. @로 지목하세요.', ' · Sent to the channel. Use @ to mention.')
+    notice.textContent = '↳ #' + selected + ' · ' + camp().notice
     send.disabled = sending.has(key()) || !draft.value.trim()
     renderChoices()
   }
@@ -353,27 +362,27 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
   }
   filter.oninput = filterRooms
   function labels() {
-    $('campfire-label').textContent = tr('Campfire · 채널형 화면', 'Campfire · Channel layout')
-    filter.placeholder = filter.ariaLabel = tr('채널 검색','Search channels')
-    accountTitle.textContent = tr('방 주인', 'Room owner')
-    label(settings,tr('설정','Settings'))
-    label(emoji,tr('이모지 입력','Insert emoji'))
-    label(mention,tr('멘션','Mention'))
-    panel.ariaLabel = tr('스레드','Thread')
-    threadTitle.textContent = picker.ariaLabel = tr('스레드 선택','Select thread')
-    findThread.placeholder = findThread.ariaLabel = tr('작성자, 원글, 답글 검색','Search authors, messages, replies')
+    $('campfire-label').textContent = camp().layout
+    filter.placeholder = filter.ariaLabel = camp().search
+    accountTitle.textContent = camp().account
+    label(settings,camp().settings)
+    label(emoji,camp().emoji)
+    label(mention,camp().mention)
+    panel.ariaLabel = camp().thread
+    threadTitle.textContent = picker.ariaLabel = camp().select
+    findThread.placeholder = findThread.ariaLabel = camp().find
     activity()
-    label(close,tr('스레드 닫기','Close thread'))
-    label(send,tr('답글 전송','Send reply'))
-    draft.placeholder = draft.ariaLabel = tr('스레드에 답글 달기','Reply in thread')
-    shortcut.replaceChildren(E('kbd','','↵'),tr('전송','Send'))
+    label(close,camp().close)
+    label(send,camp().post)
+    draft.placeholder = draft.ariaLabel = camp().reply
+    shortcut.replaceChildren(E('kbd','','↵'),camp().send)
     if (active()) {
       $('go').replaceChildren(svg('send'))
-      $('go').title = tr('전송 (Enter) · 줄바꿈 (Shift+Enter)', 'Send (Enter) · New line (Shift+Enter)')
-      $('rooms-heading').textContent = tr('채널','Channels')
+      $('go').title = camp().sendHint
+      $('rooms-heading').textContent = camp().channels
       $('brand-name').textContent = 'BotTalkS'
     } else {
-      $('go').textContent = tr('전송','Send')
+      $('go').textContent = camp().send
       $('go').removeAttribute('title')
     }
   }
@@ -394,7 +403,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       const pic = icon(p, author)
       if (pic.classList.contains('av')) return pic
     }
-    const a = E('span','cf-mark',p ? [...author][0] || '?' : tr('주','M'))
+    const a = E('span','cf-mark',p ? [...author][0] || '?' : camp().initial)
     if (p) {
       const palette = ['#555dcf','#bf467f','#20825f','#b06313','#2c6dc0','#7953ba','#1a798b','#a45147']
       const known = ['grok','muse','pickle','dots','codex','claude'].indexOf(p.harness)
@@ -410,9 +419,9 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     const faces = E('span','cf-participants')
     faces.setAttribute('aria-hidden','true')
     for (const reply of [...authors.values()].slice(0,3)) faces.append(avatar(reply.person, reply.author))
-    const count = tr('답글 '+replies.length+'개', 'Replies · '+replies.length)
+    const count = camp().replies(replies.length)
     const names = [...authors.values()].map(item=>item.author)
-    const participants = names.slice(0,2).join(', ') + (names.length > 2 ? tr(' 외',' and others') : '')
+    const participants = names.slice(0,2).join(', ') + (names.length > 2 ? camp().others : '')
     const when = E('time','',last.at ? tm(last.at) : '')
     launch.classList.add('has-replies')
     launch.replaceChildren(faces, E('b','',count), E('span','cf-by',participants), when, svg('chevron'))
@@ -429,11 +438,11 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     mention.hidden = r.kind !== 'chat'
     function decorate(node, m, p) {
       const mine = m.kind === 'owner'
-      const author = mine ? tr('나','Me') : pn(p.name || m.from, p.machine)
+      const author = mine ? camp().me : pn(p.name || m.from, p.machine)
       const av = !mine && node.firstElementChild?.classList.contains('av') ? node.firstElementChild : avatar(p,author)
       const time = node.querySelector('.message-time')
       const name = mine ? E('div','msg-name',author) : node.querySelector('.msg-name')
-      name.append(E('small',mine?'cf-owner':'cf-role',mine?tr('방 주인','Owner'):tr('에이전트','Agent')))
+      name.append(E('small',mine?'cf-owner':'cf-role',mine?camp().owner:camp().agent))
       if (time) name.append(time)
       const bubble = node.querySelector('.bubble')
       if (mine) {
@@ -469,7 +478,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
         day.hidden = !next || next.matches('.day,.typing')
       }
       const roomName = $('title').textContent
-      const destination = tr('# '+roomName+'에 메시지 보내기', 'Message # '+roomName)
+      const destination = camp().destination(roomName)
       $('say').ariaLabel = input.ariaLabel = destination
       input.placeholder = destination
       const ppl = r.people.filter(p=>p.state!=='left')
@@ -481,7 +490,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
         typing.replaceChildren(...activePeople.slice(0,3).map(p=>avatar(p,pn(p.name,p.machine))))
       }
       roster.replaceChildren()
-      const title=E('div','cf-roster-title',tr('에이전트','Agents'))
+      const title=E('div','cf-roster-title',camp().agents)
       title.append(E('span','',ppl.filter(p=>p.state==='joined').length+' / '+ppl.length))
       if (ppl.length) roster.append(title)
       for (const p of ppl) {
@@ -491,7 +500,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
           insert((input.selectionStart && !/\s$/.test(input.value.slice(0,input.selectionStart)) ? ' ' : '') + '@'+short(p.name)+' ')
         })
         b.disabled = r.kind !== 'chat' || !['joined','invited'].includes(p.state)
-        const status = p.error ? tr('오류','Error') : p.state === 'joined' ? tr('참여 중','Joined') : tr('대기','Waiting')
+        const status = p.error ? camp().error : p.state === 'joined' ? camp().joined : camp().waiting
         b.append(E('span','cf-agent-name',name),E('small','',status))
         b.classList.toggle('joined',p.state==='joined'&&!p.error)
         label(b,name+' · '+status)
@@ -507,7 +516,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
             lastReply = replies.at(-1).m.n
             latest = n
           }
-        } else label(launch,tr('스레드에 답글 달기','Reply in thread'))
+        } else label(launch,camp().reply)
         row.node.querySelector('.msg-content').append(launch)
       }
       threadButton.hidden = !rows.size
@@ -528,12 +537,13 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     filter.value = ''
     filterRooms()
     if (!toggle.checked) {
-      input.ariaLabel = tr('메시지','Message')
+      input.ariaLabel = camp().message
       $('say').removeAttribute('aria-label')
-      $('brand-name').textContent = '봇톡스(BotTalkS)'
-      $('rooms-heading').textContent = tr('대화','Chats')
+      $('brand-name').textContent = $('language').value === 'ko' ? '봇톡스(BotTalkS)' : 'BotTalkS'
+      $('rooms-heading').textContent = camp().chats
     }
     labels()
+    window.botPanels?.sync()
     refresh()
   }
   document.addEventListener('keydown',e=>{
@@ -544,10 +554,15 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       else if (selected) closeThread(true)
       else if (e.target===filter) {filter.value='';filterRooms()}
     }
-    if ((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==='k' && !e.altKey && !side.inert && filter.getClientRects().length) {
-      e.preventDefault()
-      filter.focus()
-      filter.select()
+    if ((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==='k' && !e.altKey) {
+      if (window.botPanels && !window.botPanels.isSideOpen() && !matchMedia('(max-width: 680px)').matches) {
+        window.botPanels.setSideOpen(true)
+      }
+      if (!side.inert && filter.getClientRects().length) {
+        e.preventDefault()
+        filter.focus()
+        filter.select()
+      }
     }
   })
   document.addEventListener('click',e=>{if(!faces.hidden && !emoji.contains(e.target) && !faces.contains(e.target))hideEmoji()})

@@ -40,7 +40,9 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
       promptDraft: 'Working draft',
     },
   }
-  const L = () => copy[language()]
+  const L = () => copy[language()] || window.botLocales?.messages[language()]?.notes || copy.en
+  const localizedFormat = format => formats[format][language()]
+    || window.botLocales?.messages[language()]?.formats[format] || formats[format].en
   const noteText = $('note-text')
   const log = $('note-log')
   const wrap = $('note-history')
@@ -294,7 +296,7 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
     $('note-form').requestSubmit()
   }
 
-  const template = format => formats[format][language()][1]
+  const template = format => localizedFormat(format)[1]
   const selectDraft = format => {
     editor.format = format
     if (!editor.working[format]) {
@@ -354,7 +356,7 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
   }
   $('draft-copy').onclick = () => copyText(draftText.value)
   $('draft-prompt').onclick = () => copyText([
-    L().prompt(formats[editor.format][language()][0]),
+    L().prompt(localizedFormat(editor.format)[0]),
     L().source + '\n' + editor.note.text,
     L().promptDraft + '\n' + draftText.value,
   ].join('\n\n'))
@@ -373,8 +375,11 @@ function createSelfChat({ api, media, owner, $, E, language, enter }) {
     $('draft-close').title = $('draft-close').ariaLabel = l.close
     $('draft-copy').textContent = l.copyDraft
     $('draft-prompt').textContent = l.copyPrompt
-    for (const button of formatButtons) button.textContent = formats[button.dataset.format][language()][0]
-    if (active) $('title').textContent = $('title').title = l.room
+    for (const button of formatButtons) button.textContent = localizedFormat(button.dataset.format)[0]
+    if (active) {
+      $('title').textContent = $('title').title = l.room
+      render()
+    }
     showStatus()
   }
 

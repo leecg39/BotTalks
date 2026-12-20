@@ -3,7 +3,7 @@ function createNoteComposer({ $, E, language, report, media, links }) {
     ko: { attach: '사진·영상 첨부', remove: name => name + ' 제거', format: '지원되는 사진과 영상은 파일당 25MB까지 첨부할 수 있어요.', count: '한 메모에 사진과 영상을 최대 10개 첨부할 수 있어요.' },
     en: { attach: 'Attach photos or videos', remove: name => 'Remove ' + name, format: 'Supported photos and videos can be up to 25 MB each.', count: 'You can attach up to 10 photos and videos per note.' },
   }
-  const L = () => copy[language()]
+  const L = () => copy[language()] || window.botLocales?.messages[language()]?.composer || copy.en
   const textarea = $('note-text')
   const fileInput = $('note-file')
   const fileList = $('note-files')

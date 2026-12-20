@@ -65,7 +65,7 @@ window.createRoomScheduler = function createRoomScheduler(api) {
   }
   function render() {
     list.hidden = !config.schedules.length
-    const date = new Intl.DateTimeFormat(session.lang === 'ko' ? 'ko-KR' : 'en-US', {
+    const date = new Intl.DateTimeFormat(window.botLocales?.regions[session.lang] || session.lang, {
       timeZone: config.timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     })
     list.replaceChildren(...config.schedules.map(schedule => {
@@ -130,7 +130,7 @@ window.createRoomScheduler = function createRoomScheduler(api) {
       if (dialog.open) return
       const current = { route: `rooms/${encodeURIComponent(roomId)}/schedules`, lang }
       session = current
-      copy = text[lang] ?? text.ko
+      copy = text[lang] ?? window.botLocales?.messages[lang]?.schedule ?? text.en
       config = undefined
       pending = false
       byId('title').textContent = copy.title

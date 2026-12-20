@@ -118,8 +118,9 @@ async fn static_ui_headers_and_host_guard() {
     assert!(html.contains(r#"class="bottalks campfire""#));
     let worker = sw.text().await.unwrap();
     for (prefix, marker) in [
-        ("assets/campfire.js?", "cf-picker"),
-        ("assets/bottalks.css?", ".cf-picker"),
+        ("assets/campfire.js?", "resize-thread"),
+        ("assets/locales.js?", "Tiếng Việt"),
+        ("assets/bottalks.css?", "[data-edition=\"christmas\"]"),
     ] {
         let asset = html.split('"').find(|s| s.starts_with(prefix)).unwrap();
         assert!(worker.contains(&format!("'/{asset}'")));
