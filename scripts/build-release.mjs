@@ -39,7 +39,7 @@ const files = [
   'assets/appleicon.png', 'assets/aside.png', 'assets/claude.svg', 'assets/codex.png',
   'assets/github.svg', 'assets/google.svg', 'assets/keyring.png', 'assets/kimi.png',
   'assets/muse.png', 'assets/openai.svg', 'assets/openbot.png', 'assets/orca.png', 'assets/pickle.png',
-  'assets/bottalks.css', 'assets/bottalksapple.png', 'assets/bottalksicon.png', 'assets/bottalksiconsmall.png', 'assets/roomscheduler.js', 'assets/chatscroll.js', 'assets/agentation.js',
+  'assets/bottalks.css', 'assets/bottalksapple.png', 'assets/bottalksicon.png', 'assets/bottalksiconsmall.png', 'assets/roomscheduler.js', 'assets/chatscroll.js', 'assets/agentation.js', 'assets/campfire.js',
   'assets/selfchat.js', 'assets/selfchatcomposer.js', 'assets/selfchatmedia.js', 'assets/selfchatoutbox.js',
   'assets/selfchatpreview.js', 'assets/selfchatpush.js',
   'integrations/browser-agent-bridge.mjs', 'integrations/browser-agents.mjs', 'integrations/ego-browser.mjs',

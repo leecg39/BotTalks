@@ -519,3 +519,185 @@ html.bottalks[data-theme="night"] {
   overflow: auto;
 }
 .bottalks .mux-dd.open .mux-list { display: block; }
+
+/* Campfire · default channel view, shared with the existing owner UI. */
+html:not(.campfire) .cf-only { display:none!important }
+.layout-choice { display:flex; align-items:center; gap:8px; min-height:44px; padding:6px 18px; font-weight:600; border-bottom:1px solid var(--line); cursor:pointer }
+.layout-choice input { width:17px; height:17px; accent-color:var(--pri) }
+html.bottalks.campfire {
+  --fg:#20232c; --mutfg:#5d6270; --acc:#e9e9ef; --accfg:#14161c; --sec:#f1f1f5;
+  --line:#e4e6ec; --input:#d8dae3; --pri:#192033; --ring:#4f5de6; --unread:#2c64f0;
+  --rail:#f6f6f8; --selected:#f3f4fe; --link:#244ec6; --tag:#eef3ff;
+  --cf-side:212px; --cf-thread:340px; --cf-pad:24px; --r:8px;
+}
+html.bottalks.campfire[data-theme="night"] {
+  --fg:#eef0f7; --mutfg:#b0b6c7; --acc:#313749; --accfg:#fff; --sec:#292f3f;
+  --line:#333b4f; --input:#485169; --pri:#505ece; --ring:#97a7ff; --unread:#4959ce;
+  --rail:#131825; --selected:#252c49; --link:#b5c8ff; --tag:#303960;
+}
+.campfire .app { grid-template-columns:var(--cf-side) minmax(0,1fr) 0; grid-template-rows:minmax(0,1fr) }
+.campfire .app.cf-open { grid-template-columns:var(--cf-side) minmax(0,1fr) var(--cf-thread) }
+.campfire .app.set-open { grid-template-columns:var(--cf-side) minmax(0,1fr) clamp(360px,32vw,460px) }
+.campfire .app.cf-open .set-panel { display:none }
+.campfire .app:not(.set-open) .set-panel { box-shadow:none }
+.campfire .side { background:var(--rail); min-width:0; overflow:auto }
+.campfire .sideh { min-height:48px; padding:6px 10px 6px 14px; gap:4px }
+.campfire .sideh .brand { font-size:15px; gap:7px }
+.campfire .brand-emblem { width:30px; height:30px }
+.campfire .ib { width:31px; height:31px; border-radius:7px }
+.campfire #new,.campfire #gear { background:none; color:var(--mutfg) }
+.campfire :is(#gear,#new,.cf-agent,.cf-account):hover,.campfire #gear.on { background:var(--acc); color:var(--fg) }
+.campfire .cf-search { display:flex; align-items:center; gap:6px; margin:4px 10px 10px; border-radius:7px; border:1px solid var(--line); background:var(--bg); padding:5px 8px; color:var(--mutfg) }
+.campfire .cf-search:focus-within { border-color:var(--ring) }
+.campfire .cf-search input { border:0; outline:none; background:none; font:inherit; font-size:13px; flex:1; color:var(--fg); min-width:0 }
+.campfire .cf-search kbd { font:11px var(--sans); padding:0 4px; border:1px solid var(--line); border-radius:4px; background:var(--rail) }
+.campfire .room-heading,.cf-roster-title { display:flex; justify-content:space-between; font-size:12px; font-weight:650; color:var(--mutfg); margin:7px 17px 4px }
+.campfire #rooms { padding:0 9px 8px; flex:1 0 105px; min-height:105px }
+.campfire .self-entry { margin:0 9px 2px }
+.campfire .room { padding:6px 34px 6px 9px; gap:8px; min-height:32px; border-radius:6px }
+.campfire .room b,.cf-agent { font-size:13px; font-weight:500 }
+.campfire .room.on b { font-weight:700 }
+.campfire .room .rlogo { width:14px; height:20px; color:var(--mutfg); font:17px/20px var(--sans) }
+.campfire .room .rlogo::before { content:'#' }
+.campfire .room .rlogo .hi,.campfire .room .tx small { display:none }
+.campfire .room .tx small:has(.pin) { display:inline; font-size:0 }
+.campfire .room .tx:has(.pin) { display:flex; align-items:center; gap:4px }
+.campfire .room .pin { font-size:10px; margin:0 }
+.campfire .self-avatar { background:none; width:14px; height:20px; color:var(--mutfg) }
+.campfire .self-avatar svg.i { width:15px;height:15px }
+.campfire .rw .badge { color:white }
+.cf-roster { max-height:37%; overflow:auto; flex:none; padding:0 9px 12px }
+.cf-roster:empty { display:none }
+.cf-roster-title { margin-inline:8px }
+.cf-agent,.cf-account { width:100%; display:flex; align-items:center; gap:9px; padding:6px 8px; border-radius:6px; text-align:left; position:relative }
+.cf-agent-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.cf-agent small { color:var(--mutfg); font-size:11px }
+.cf-agent::before { content:''; position:absolute; width:7px; height:7px; border:1px solid var(--rail); border-radius:100%; left:21px; top:19px; background:var(--off) }
+.cf-agent.joined::before { background:#17ac78 }
+.cf-account { border-top:1px solid var(--line); margin-top:auto; border-radius:0; padding:14px 16px; font-size:13px }
+.cf-account svg { margin-left:auto; color:var(--mutfg) }
+.cf-mark { display:grid; place-items:center; flex:none; font-size:13px; font-weight:700; color:#fff; background:#192033; border-radius:8px; width:34px; height:34px; overflow:hidden }
+.campfire :is(.cf-account,.cf-agent) :is(.cf-mark,.hi) { width:20px; height:20px; font-size:11px; border-radius:6px }
+.campfire main { background:var(--bg) }
+.campfire header,.cf-panel-head { min-height:48px; padding:7px 15px 7px var(--cf-pad); gap:9px; display:flex; align-items:center; border-bottom:1px solid var(--line); background:var(--bg) }
+.campfire header h1 { font-size:15px; letter-spacing:-.02em }
+.campfire main:has(#say:not([hidden])) h1::before { content:'#'; font-size:16px; margin-right:9px; font-weight:500; color:var(--mutfg) }
+.campfire .who { height:30px; border-radius:7px }
+.campfire .stack .hi { width:20px; height:20px; border-radius:6px }
+.campfire #gear { order:2 }
+.cf-thread-button[aria-expanded="true"] { background:var(--tag); color:var(--link) }
+.campfire .chat-transcript #log { padding:6px 0 15px; scrollbar-gutter:stable }
+.campfire #log .wrap { max-width:none }
+.campfire #log .day { gap:12px; align-items:center; margin:10px var(--cf-pad) }
+.campfire #log .day::before,.campfire #log .day::after { content:''; height:1px; background:var(--line); flex:1 }
+.campfire #log .day time { border:none; font-weight:500; font-size:12px }
+.campfire #log .msg { margin:0; padding:12px var(--cf-pad); position:relative; grid-template-columns:34px minmax(0,1fr); column-gap:12px }
+.campfire #log .msg:hover { background:var(--rail) }
+.campfire #log .msg.cf-selected { background:var(--selected); box-shadow:inset 2px 0 var(--ring) }
+.campfire #log .msg > :is(.hi,.profile-link) { width:34px; height:34px; border-radius:8px }
+.campfire .msg-name { font-size:14px; line-height:1.5; margin-bottom:3px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding-right:26px }
+.campfire .msg-name :is(.cf-role,.cf-owner) { font-size:10px; background:var(--sec); color:var(--mutfg); font-weight:600; padding:1px 5px; border-radius:4px }
+.campfire .msg-name .cf-owner { color:#895004; background:#fdf1d7 }
+.campfire .msg-name time { margin:0; font-size:12px; color:var(--mutfg); font-weight:400 }
+.campfire #log .bubble { padding:0; max-width:100%; background:transparent; box-shadow:none; border-radius:0; font-size:14.5px; line-height:1.62; min-width:0 }
+.campfire #log .bubble::before { display:none }
+.campfire .cf-mine .bubble,.cf-copy { white-space:pre-wrap }
+.campfire #log .bubble img { max-width:min(100%,420px); max-height:340px; object-fit:contain }
+.cf-mention { padding:0 3px; border-radius:4px; background:var(--tag); color:var(--link); font-weight:600 }
+.cf-link { display:flex; align-items:center; justify-content:center; color:var(--mutfg); padding:6px; border-radius:6px; gap:6px; font-size:12px }
+.cf-link:not(.has-replies) { position:absolute; right:15px; top:6px; opacity:0 }
+.msg:hover .cf-link,.cf-link:focus-visible { opacity:1 }
+.campfire .cf-link:hover,.cf-link.has-replies { background:var(--tag); color:var(--link) }
+.cf-link.has-replies { margin-top:8px; padding:4px 9px; font-weight:600 }
+.campfire .typing { margin-left:calc(var(--cf-pad) + 46px); font-size:12px }
+.campfire #say { padding:8px 20px max(18px,env(safe-area-inset-bottom)); border:0 }
+.campfire #say :is(.box,.att) { max-width:none }
+.campfire #say .box { display:flex; flex-wrap:wrap; gap:4px; border-radius:10px; padding:5px 8px 6px; background:var(--bg); align-items:center }
+.campfire #say textarea { order:-1; flex:0 0 100%; width:100%; padding:6px; font-size:14px; min-height:39px; border-bottom:1px solid var(--line) }
+.campfire #say .mn { left:20px }
+.campfire #say .ib { color:var(--mutfg) }
+.campfire #say .cf-at { font:500 18px/1 var(--sans) }
+.campfire #say .send,.cf-post { font-size:13px; border-radius:7px; background:var(--pri); color:white; height:30px; margin-left:auto; min-width:30px }
+.cf-emojis { background:var(--pop); padding:6px; display:flex; flex-wrap:wrap; position:absolute; bottom:calc(100% - 5px); z-index:8; box-shadow:0 5px 20px #0002; border:1px solid var(--line); border-radius:10px; max-width:calc(100% - 40px) }
+.cf-thread { display:flex; flex-direction:column; background:var(--bg); min-width:0; border-left:1px solid var(--line); overflow:hidden }
+.cf-panel-head { padding:7px 16px; font-size:14px; flex:none }
+.cf-panel-head small { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--mutfg) }
+.cf-choose { display:inline-flex; align-items:center; gap:6px; min-height:32px; border:1px solid var(--line); padding:4px 8px; border-radius:7px; font-size:13px; white-space:nowrap }
+.cf-choose:hover,.cf-choose[aria-expanded="true"] { background:var(--tag); color:var(--link); border-color:transparent }
+.cf-choose[aria-expanded="true"] svg { transform:rotate(180deg) }
+.cf-thread-body { flex:1; min-height:0; display:flex; flex-direction:column; position:relative }
+.cf-picker { position:absolute; inset:0; display:flex; flex-direction:column; background:var(--bg); padding:14px 0 0 }
+.cf-find { display:flex; align-items:center; gap:7px; margin:0 14px; padding:7px 10px; border:1px solid var(--input); border-radius:8px; color:var(--mutfg) }
+.cf-find:focus-within { border-color:var(--ring); box-shadow:0 0 0 2px var(--tag) }
+.cf-find input { flex:1; min-width:0; background:none; color:var(--fg); padding:0; border:none; outline:none; font:inherit }
+.cf-filters { display:flex; gap:18px; padding:9px 15px 0; border-bottom:1px solid var(--line) }
+.cf-filters button { padding:5px 2px 9px; font-weight:600; color:var(--mutfg); border-bottom:2px solid transparent }
+.cf-filters [aria-pressed="true"] { color:var(--link); border-color:currentColor }
+.cf-choices { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding-bottom:max(16px,env(safe-area-inset-bottom)) }
+body:has(#bt-agentation-host) .cf-choices { padding-bottom:76px }
+.cf-choice { width:100%; display:grid; grid-template-columns:28px minmax(0,1fr); gap:4px 10px; text-align:left; padding:13px 15px; border-bottom:1px solid var(--line); outline-offset:-2px }
+.cf-choice:hover { background:var(--rail) }
+.cf-choice[aria-current] { background:var(--selected); box-shadow:inset 3px 0 var(--ring) }
+.cf-choice > :is(.cf-mark,.hi) { grid-row:1/4; width:28px; height:28px; border-radius:7px; font-size:12px }
+.cf-choice-meta,.cf-choice-info { display:flex; align-items:center; gap:8px; min-width:0 }
+.cf-choice-meta b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.cf-choice time,.cf-choice-info { font-size:11.5px; color:var(--mutfg) }
+.cf-choice time { margin-left:auto; white-space:nowrap }
+.cf-preview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; font-size:13px; line-height:1.55 }
+.cf-choice-info { flex-wrap:wrap; margin-top:1px; font-variant-numeric:tabular-nums }
+.cf-count,.cf-viewing { color:var(--link); font-weight:600 }
+.cf-viewing { margin-left:auto }
+.cf-drafting { padding:0 5px; background:var(--acc); color:var(--accfg); border-radius:4px }
+.cf-no-results { text-align:center; color:var(--mutfg); margin:28px 16px }
+.cf-history { min-height:0; flex:1; overflow:auto; padding:0 17px }
+.cf-item { display:grid; grid-template-columns:24px minmax(0,1fr); gap:2px 9px; padding:14px 0 }
+.cf-item:first-child { grid-template-columns:29px minmax(0,1fr); padding:20px 0 }
+.cf-item > :is(.cf-mark,.hi) { width:100%; height:auto; aspect-ratio:1; border-radius:6px; grid-row:1/3; font-size:12px }
+.cf-copy { font-size:14px; line-height:1.62; grid-column:2; min-width:0; overflow-wrap:anywhere }
+.cf-divider { display:block; border-block:1px solid var(--line); color:var(--mutfg); padding:9px 0 }
+.cf-reply { margin:10px 14px max(16px,env(safe-area-inset-bottom)); border:1px solid var(--input); border-radius:10px; display:grid; grid-template-columns:minmax(0,1fr) 32px; padding:9px; align-items:end; gap:6px }
+.cf-reply small { grid-column:1/-1; color:var(--mutfg); font-size:11px }
+.cf-reply textarea { font:inherit; padding:3px; border:0; color:inherit; background:none; resize:vertical; max-height:25dvh }
+.cf-post { display:grid; place-items:center }
+@media (max-width:1150px) {
+  html.bottalks.campfire { --cf-side:190px; --cf-thread:290px; --cf-pad:18px }
+  .campfire .brand-emblem { width:25px; height:25px }
+}
+@media (max-width:999px) {
+  .campfire .app,.campfire .app.cf-open { grid-template-columns:var(--cf-side) minmax(0,1fr) 0px }
+  .cf-thread { position:fixed; z-index:24; inset:0 0 0 auto; width:min(410px,100vw); box-shadow:0 0 30px #15172b25 }
+}
+@media (max-width:960px) {
+  .campfire .app,.campfire .app.set-open,.campfire .app.cf-open { grid-template-columns:var(--cf-side) minmax(0,1fr) }
+}
+@media (max-width:680px) {
+  .campfire .app,.campfire .app.set-open,.campfire .app.cf-open { grid-template-columns:minmax(0,1fr) }
+  .campfire .app:not(.inroom) main { display:none }
+  .campfire .app.inroom .side { display:none }
+  .campfire .ib,.campfire #say .send,.cf-post { height:42px; min-width:42px }
+  .campfire .room,.cf-agent { min-height:44px }
+  .campfire header,.cf-panel-head { padding:max(6px,env(safe-area-inset-top)) 7px 6px; gap:3px }
+  .campfire header .stack,.campfire header h1::before,.cf-search kbd { display:none }
+  .campfire #log .msg { grid-template-columns:30px minmax(0,1fr); gap:8px; padding:12px 22px 12px 14px }
+  .campfire #log .msg > :is(.hi,.profile-link,.cf-mark) { width:30px; height:30px }
+  .campfire #say { padding:6px 10px max(10px,env(safe-area-inset-bottom)) }
+  .campfire #say textarea,.cf-reply textarea,.cf-search input { font-size:16px }
+  .cf-thread { width:100%; border:none }
+  .cf-choose,.cf-filters button { min-height:42px }
+  .cf-find input { font-size:16px }
+  .cf-reply { grid-template-columns:minmax(0,1fr) 42px }
+  .campfire .cf-agent::before { top:24px }
+}
+@media (hover:none),(max-width:680px) {
+  .cf-link:not(.has-replies) { opacity:1; right:13px; top:3px; padding:12px }
+}
+/* Keep the local UI feedback control clear of both send buttons. */
+.campfire body:has(#bt-agentation-host) .app:not(.cf-open,.set-open) main form.say { padding-right:76px }
+.campfire body:has(#bt-agentation-host) .cf-reply { margin-right:76px }
+@media (max-width:680px) {
+  .campfire #say .box { gap:2px; padding-inline:4px }
+  .campfire #say .ib { width:38px; min-width:38px }
+  .campfire body:has(#bt-agentation-host) .app:not(.cf-open,.set-open) #say { padding-right:70px }
+  .campfire #say .send { padding-inline:7px }
+  .campfire .cf-search input { font-size:16px }
+}

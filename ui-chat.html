@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko" class="bottalks" data-app-name-ko="%BOTTALKS_NAME_KO%" data-app-name-en="%BOTTALKS_NAME_EN%">
+<html lang="ko" class="bottalks campfire" data-app-name-ko="%BOTTALKS_NAME_KO%" data-app-name-en="%BOTTALKS_NAME_EN%">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -18,6 +18,7 @@ function applyChatTheme() {
   document.querySelector('meta[name="theme-color"]').content = chatRoot.dataset.theme === 'night' ? '#171b25' : '#ffffff'
 }
 applyChatTheme()
+try { if (localStorage.getItem('bottalks.layout') === 'classic') chatRoot.classList.remove('campfire') } catch {}
 </script>
 <style>
 :root {
@@ -109,7 +110,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 .lseg{display:flex;gap:6px}#gdlg{width:min(520px,calc(100vw - 24px))}.gbody{overflow:auto;padding:4px 18px 18px}.gsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:14px;line-height:1.6;word-break:keep-all}.gsteps li>span{display:block}.gsteps .btn{display:inline-flex;margin-top:8px;text-decoration:none;color:var(--fg)}.gcode .btn{flex:none}.gcode.gtext span{flex:1;min-width:0;font-size:13px;line-height:1.55}.gcode{display:flex;gap:8px;align-items:center;margin-top:8px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--mut)}.gcode code{flex:1;min-width:0;font-size:12px;overflow-wrap:anywhere;font-family:var(--mono,ui-monospace,Menlo,monospace)}.gnote{display:block;margin-top:16px;color:var(--mutfg);line-height:1.6;word-break:keep-all}.srow.ctr{gap:12px}.srow.ctr input{flex:1;min-width:0;accent-color:var(--fg);cursor:pointer}.ctrl{font-size:12px;color:var(--mutfg);white-space:nowrap}.toolhint{margin:-2px 8px 8px;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}#stardlg{width:min(400px,calc(100vw - 24px))}.star{display:grid;justify-items:center;gap:10px;padding:28px 26px 22px;text-align:center}.star svg{width:110px;height:auto;fill:currentColor;color:var(--fg);margin-bottom:8px}.star b{font-size:17px;font-weight:600}.star p{margin:0;color:var(--mutfg);font-size:13px;line-height:1.6;word-break:keep-all}.sbtns{display:flex;gap:8px;margin-top:10px}#stardlg{position:relative}#stardlg .sx{position:absolute;top:10px;right:10px}.pair{position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--wall,var(--bg));color:var(--fg)}.pair svg{width:120px;height:auto;fill:currentColor;margin-bottom:12px}.pair p{margin:0;font-size:17px;font-weight:600}.pair small{max-width:320px;color:var(--mutfg);font-size:14px;line-height:1.6;word-break:keep-all}.tsqr{display:flex;gap:14px;align-items:center;padding:4px 8px 12px 42px}.tsqr img{width:132px;height:132px;flex:none;background:#fff;border-radius:10px;padding:6px}.tsq{display:grid;gap:6px;min-width:0}.tsq small{color:var(--mutfg);font-size:12px}.tsq code{font:12px/1.4 var(--mono);word-break:break-all}.tsq .btn{justify-self:start}.pkqr{display:flex;gap:14px;align-items:flex-start;padding:12px;margin:4px 0 10px 0;border:1px solid var(--line);border-radius:12px;background:var(--mut)}.pkbox{width:148px;height:148px;flex:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;place-items:center;color:var(--mutfg)}.pkbox.hasqr{background:#fff;border-color:transparent;color:#52525b}.pkbox img{width:100%;height:100%;display:block}.pkbox .spin{width:22px;height:22px}.pkq{display:grid;gap:6px;min-width:0;align-content:start}.pkst{font-size:13px;font-weight:600;color:var(--fg);line-height:1.45;word-break:keep-all}.pkst.bad{color:#dc2626}@media(prefers-color-scheme:dark){html:not(.light) .pkst.bad{color:#f87171}}html.dark .pkst.bad{color:#f87171}.pkguide{margin:0;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}.pkbtns{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}.empty{justify-items:stretch}.hm{display:block;width:0;min-width:100%}.hm .logo{display:block;width:100%;height:auto;color:var(--fg);fill:currentColor}.empty{gap:20px}
 @media(hover:none){.more{opacity:1}}
 </style>
-<link rel="stylesheet" href="assets/bottalks.css?v=9">
+<link rel="stylesheet" href="assets/bottalks.css?v=12">
 </head>
 <body>
 <div class="app" id="app">
@@ -165,6 +166,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
           <button class="ib" id="sx" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
       </div>
+      <label class="layout-choice" hidden><input type="checkbox" id="campfire-toggle"> <span id="campfire-label">Campfire · 채널형 화면</span></label>
       <div class="pick set">
         <div id="set"></div>
       </div>
@@ -239,6 +241,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 <script src="assets/roomscheduler.js"></script>
 <script src="assets/chatscroll.js"></script>
 <script src="assets/agentation.js"></script>
+<script src="assets/campfire.js?v=3"></script>
 <script>
 // ---- 언어: 오르카 설정(패널) 또는 브라우저 언어를 따른다 ----
 let LANG=((new URLSearchParams(location.search).get('lang'))||(()=>{try{return localStorage.lang}catch{}})()||(window.orca&&orca.locale)||navigator.language||'ko').toLowerCase().startsWith('ko')?'ko':'en'   // ?lang=en|ko 로 직접 정할 수도 있다
@@ -449,6 +452,7 @@ function labels() {
   document.documentElement.lang = LANG
   document.title = $('brand-name').textContent = $('hm').textContent = brand
   $('rooms-heading').textContent = S.rooms
+  window.campfire?.labels()
   const loading = $('rooms-loading')
   if (loading) loading.textContent = LANG === 'ko' ? '대화 목록 불러오는 중…' : 'Loading chats…'
   themeLabels()
@@ -489,9 +493,13 @@ return w}
 const out=vis.map(row);if(!j.rooms.length){const e=E('div','first'),b=E('button','btn',S.newc);b.type='button';b.onclick=()=>$('new').click();e.append(E('span','',S.first),b);out.push(e)}   // 처음 쓰는 사람(12-01 배포판)
 if(arc.length){const f=E('button','fold');f.type='button';f.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>';f.append(S.archived(arc.length));f.setAttribute('aria-expanded',ARC);f.onclick=()=>{ARC=!ARC;rl='';rooms()};out.push(f);if(ARC)out.push(...arc.map(row))}
 $('rooms').replaceChildren(...out)
+window.campfire?.filterRooms()
 if (initialRoomPending && vis.length) {
   initialRoomPending = false
-  const initial = vis.find(r => r.title === '봇톡스')
+  // Opening a room marks its messages as read. Only auto-open a read channel in Campfire.
+  const initial = window.campfire?.active
+    ? vis.find(r => !r.unread && r.title === '봇톡스') || vis.find(r => !r.unread && r.status === 'talking') || vis.find(r => !r.unread)
+    : vis.find(r => r.title === '봇톡스')
   if (!cur && !notesUI?.active && initial && matchMedia('(min-width: 681px)').matches) pick(initial.id)
 }}
 
@@ -505,7 +513,7 @@ function rename(w,r){popClose();const btn=w.querySelector('.room');const b=w.que
 const box=E('div',btn.className+' editing');box.append(...btn.childNodes);btn.replaceWith(box);const i=E('input','ren');i.value=r.title||r.topic||'';i.setAttribute('aria-label',S.rename);b.replaceWith(i);i.focus();i.select();let done=false
 const fin=save=>{if(done)return;done=true;EDIT=null;const t=i.value.trim();if(save&&t&&t!==(r.title||r.topic))api('rooms/'+r.id+'/rename',{title:t}).then(()=>{rl='';last='';tick()}).catch(x=>{rl='';tick()});else{rl='';rooms()}}
 i.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'&&!e.isComposing){e.preventDefault();fin(true)}else if(e.key==='Escape'){e.preventDefault();fin(false)}};i.onblur=()=>fin(true);i.onclick=e=>e.stopPropagation();i.ondblclick=e=>e.stopPropagation()}
-function pick(id){notesUI?.hide();$('log').hidden=false;$('head').classList.remove('idle');$('who').hidden=false;cur=id;last='';rl='';$('app').classList.add('inroom');tick()}
+function pick(id){window.campfire?.leave();notesUI?.hide();$('log').hidden=false;$('head').classList.remove('idle');$('who').hidden=false;cur=id;last='';rl='';$('app').classList.add('inroom');tick()}
 $('room-schedule').onclick = () => {
   if (!roomScheduler) return
   if (R?.id === cur && R.kind === 'chat') { roomScheduler.open(cur, nm(R), LANG); return }
@@ -513,7 +521,7 @@ $('room-schedule').onclick = () => {
   if (first) { pick(first.id); roomScheduler.open(first.id, first.title || first.topic || '', LANG); return }
   openNew()
 }
-$('back').onclick=()=>{notesUI?.hide();$('log').hidden=false;cur=null;last='';rl='';$('app').classList.remove('inroom');$('head').classList.add('idle');$('title').textContent=$('title').title='';$('who').hidden=true;$('say').hidden=true;$('log').replaceChildren(EMPTY);tick()}
+$('back').onclick=()=>{window.campfire?.leave();notesUI?.hide();$('log').hidden=false;cur=null;last='';rl='';$('app').classList.remove('inroom');$('head').classList.add('idle');$('title').textContent=$('title').title='';$('who').hidden=true;$('say').hidden=true;$('log').replaceChildren(EMPTY);tick()}
 function popAt(el,nodes){const p=$('pop');p.replaceChildren(...nodes);p.hidden=false;const ev=el instanceof Event,r=ev?{bottom:el.clientY,right:el.clientX+p.offsetWidth,left:el.clientX}:el.getBoundingClientRect();p.style.top=Math.max(8,Math.min(r.bottom+4,innerHeight-p.offsetHeight-8))+'px';p.style.left=Math.max(8,Math.min(r.right-p.offsetWidth,innerWidth-p.offsetWidth-8))+'px';if(!ev){el.setAttribute('aria-expanded','true');p._el=el}else p._el=null}
 function popClose(){const p=$('pop');if(!p.hidden){p.hidden=true;p._el&&p._el.setAttribute('aria-expanded','false')}}
 addEventListener('click',e=>{if(!$('pop').contains(e.target))popClose()});addEventListener('contextmenu',e=>{if(!$('pop').contains(e.target)&&!e.target.closest('.room'))popClose()});addEventListener('keydown',e=>{if(e.key==='Escape'){popClose();if(setOpen()&&!document.querySelector('dialog[open]'))closeSet()}})
@@ -531,6 +539,7 @@ $('stack').replaceChildren(...ppl.slice(0, 4).map(p => participantIcon(p)))
 $('cnt').textContent = ppl.length
 $('text').placeholder=r.people.length>1&&innerWidth>680?S.phAt:S.ph
 const w=E('div','wrap'),by=Object.fromEntries(r.people.map(p=>[p.id,p]))
+const layout = window.campfire?.active ? window.campfire.timeline(r) : null
 let lastDay
 for (const m of r.messages) {
   if (m.kind === 'note') {
@@ -559,6 +568,7 @@ for (const m of r.messages) {
     if (/\]\(media:/.test(m.text)) bubble.append(md(m.text))
     else bubble.textContent = m.text
     message.append(...(time ? [time, bubble] : [bubble]))
+    layout?.decorate(message, m)
     w.append(message)
     continue
   }
@@ -579,10 +589,11 @@ for (const m of r.messages) {
   if (time) line.append(time)
   contents.append(name, line)
   message.append(profileIcon(p, m.from), contents)
+  layout?.decorate(message, m, p)
   w.append(message)
 }
 const ty=(r.typing||(r.turn?[r.turn]:[])).map(id=>by[id]).filter(Boolean);if(ty.length){const t=E('div','typing'),ds=E('span','dots'),st=E('span','tstack');ds.append(E('i'),E('i'),E('i'));st.append(...ty.slice(0,3).map(p=>participantIcon(p)));const nm=ty.slice(0,2).map(p=>pn(p.name,p.machine)).join(', ')+(ty.length>2?(LANG==='ko'?` 외 ${ty.length-2}명`:` +${ty.length-2}`):'');t.append(st,E('span','',S.typing(nm)),ds);w.append(t)}   // 여럿이 동시에 답하는 중(12-02)
-L.replaceChildren(w);if(stick)L.scrollTop=L.scrollHeight}
+L.replaceChildren(w);layout?.update();if(stick)L.scrollTop=L.scrollHeight}
 function whoPop(){if(!R)return;const chat=R.kind==='chat'&&R.status!=='done';popAt($('who'),[E('div','ph',S.members),...R.people.map(p=>{const d=E('div','row'),st=p.state==='joined'?(R.turn===p.id?'working':'idle'):p.state;d.append(dot(st),profileIcon(p),E('span','n',p.name));const stText=p.error||({invited:S.invited,left:S.left,absent:S.absent})[p.state]||STL(ST(st));const s=E('small','',p.remote&&p.machine?`${p.machine} · ${stText}`:stText);d.append(s)
  if(chat&&p.state!=='left'){const x=E('button','kick');x.type='button';x.title=x.ariaLabel=S.kick;x.innerHTML='<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
   x.onclick=ev=>{ev.stopPropagation();if(!x.classList.contains('sure')){x.classList.add('sure');x.textContent=S.kick;popAt($('who'),[...$('pop').childNodes]);setTimeout(()=>{if(x.isConnected&&x.classList.contains('sure')){x.classList.remove('sure');whoPop()}},3000);return}
@@ -670,7 +681,7 @@ let SET=null,SBUSY=null,SMSG=null,PK=null,PKT=null,PKK='',PKSEQ=0,DSTEP=0,DMS=nu
 const TICON={claude:'claude',dots:'dots',grok:'grok',openbot:'openbot',pickle:'pickle',muse:'muse',aside:'aside',codex:'codex',antigravity:'antigravity',gemini:'gemini',cursor:'cursor',kimi:'kimi'}
 const setOpen=()=>Boolean($('app')?.classList.contains('set-open'))
 function closeSet(){if(!setOpen())return;$('app').classList.remove('set-open');$('sdlg').setAttribute('aria-hidden','true');$('sdlg').inert=true;$('gear').setAttribute('aria-expanded','false');$('gear').classList.remove('on');OBSTEP=0;OBDRAFT=null;if(PK&&PK.active)pkCancel();else{PKSEQ++;pkStop();PK=null;PKK=''}}
-async function openSet(){popClose();$('st').textContent=S.setT;$('sdlg').inert=false;$('app').classList.add('set-open');$('sdlg').setAttribute('aria-hidden','false');$('gear').setAttribute('aria-expanded','true');$('gear').classList.add('on');if(!SET)$('set').replaceChildren(E('div','ph',S.loading));loadTs();loadWeb();loadUpd();await loadSet()}
+async function openSet(){window.campfire?.closeThread();popClose();$('st').textContent=S.setT;$('sdlg').inert=false;$('app').classList.add('set-open');$('sdlg').setAttribute('aria-hidden','false');$('gear').setAttribute('aria-expanded','true');$('gear').classList.add('on');if(!SET)$('set').replaceChildren(E('div','ph',S.loading));loadTs();loadWeb();loadUpd();await loadSet()}
 function toggleSet(){if(setOpen())closeSet();else openSet()}
 // Tailscale(12-02): 휴대폰에서 열기(serve, 내 tailnet 안에서만)·QR, 같은 tailnet PC를 SSH로 붙이기
 let TS=null,TSQR=null
@@ -809,6 +820,7 @@ function starAsk(url){const d=$('stardlg'),b=E('div','star'),lg=$('lt').querySel
 if ((T || PANEL) && typeof createSelfChat === 'function') {
   notesUI = createSelfChat({ api, media, owner: PANEL ? null : T, $, E, language: () => LANG, enter: name => {
     popClose()
+    window.campfire?.leave()
     cur = R = null
     last = rl = ''
     $('app').classList.add('inroom')
@@ -819,6 +831,13 @@ if ((T || PANEL) && typeof createSelfChat === 'function') {
     tick()
   } })
 }
+window.campfire = window.setupCampfire?.({
+  $, E, api, pn, tm, short,
+  ko: () => LANG === 'ko', current: () => cur,
+  toggleSet, closeSet, icon: participantIcon,
+  refresh: () => { last = rl = ''; tick() },
+})
+if (!window.campfire) chatRoot.classList.remove('campfire')
 let chatTickRunning = false
 async function tick() {
   notesUI?.refresh()

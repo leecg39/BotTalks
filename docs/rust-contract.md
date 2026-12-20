@@ -25,7 +25,7 @@
 - `GET /manifest.webmanifest?k=<owner>` → PWA 매니페스트 JSON (`k`가 `owner.token`과 일치할 때만 `start_url: "/?k=..."`)
 - `GET /sw.js` → 서비스 워커 (`service-worker-allowed: /`)
 - `GET /assets/bottalks.css` → CSS (`cache-control: no-cache`)
-- `GET /assets/<script>.js` → 허용된 스크립트(`selfchat*.js`, `roomscheduler.js`, `chatscroll.js`, `agentation.js`)
+- `GET /assets/<script>.js` → 허용된 스크립트(`selfchat*.js`, `roomscheduler.js`, `chatscroll.js`, `agentation.js`, `campfire.js`)
 - `GET /assets/<name>.(png|svg)` → `^[a-z]+\.(png|svg)$` 정적 이미지
 
 ### 2.2 상태 및 헬스

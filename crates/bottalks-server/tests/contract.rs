@@ -115,15 +115,23 @@ async fn static_ui_headers_and_host_guard() {
     );
 
     // Embedded CSS, JS, and PNG icon
-    assert_eq!(
-        h.client
-            .get(format!("{base}/assets/bottalks.css"))
+    assert!(html.contains(r#"class="bottalks campfire""#));
+    let worker = sw.text().await.unwrap();
+    for (prefix, marker) in [
+        ("assets/campfire.js?", "cf-picker"),
+        ("assets/bottalks.css?", ".cf-picker"),
+    ] {
+        let asset = html.split('"').find(|s| s.starts_with(prefix)).unwrap();
+        assert!(worker.contains(&format!("'/{asset}'")));
+        let response = h
+            .client
+            .get(format!("{base}/{asset}"))
             .send()
             .await
-            .unwrap()
-            .status(),
-        200
-    );
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(response.text().await.unwrap().contains(marker));
+    }
     assert_eq!(
         h.client
             .get(format!("{base}/assets/bottalksicon.png"))
