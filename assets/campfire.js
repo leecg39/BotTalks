@@ -71,10 +71,19 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
   shortcut.setAttribute('aria-hidden','true')
   $('go').before(shortcut)
   $('say').append(faces)
+  const pendingThreads = new Set()
+  let previousLast = 0
   const threadButton = button('cf-only ib cf-thread-button', svg('thread'), () => {
-    if (selected) closeThread()
+    if (pendingThreads.size) pickThread([...pendingThreads].at(-1))
+    else if (selected) closeThread()
     else if (latest) showThread(rows.has(lastViewed) ? lastViewed : latest, threadButton)
   })
+  function activity() {
+    threadButton.classList.toggle('cf-unseen', pendingThreads.size > 0)
+    label(threadButton, pendingThreads.size
+      ? tr('새 답글이 있는 스레드 열기', 'Open thread with new replies')
+      : tr('스레드 열기 또는 닫기','Toggle thread'))
+  }
   threadButton.hidden = true
   $('head').append(threadButton)
   const panel = E('aside', 'cf-only cf-thread')
@@ -192,6 +201,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       const info = E('span','cf-choice-info')
       info.append(E('span','', '#' + n))
       if (count) info.append(E('span','cf-count', tr('답글 ' + count + '개', 'Replies · ' + count)))
+      if (pendingThreads.has(n)) info.append(E('span','cf-count',tr('새 답글','New')))
       if ((n === selected ? draft.value : drafts.get(roomId + ':' + n))?.trim()) {
         info.append(E('span','cf-drafting',tr('작성 중','Draft')))
       }
@@ -253,6 +263,8 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     closeSet()
     closeThread()
     selected = lastViewed = n
+    pendingThreads.delete(n)
+    activity()
     origin = opener
     panel.hidden = false
     $('app').classList.add('cf-open')
@@ -270,6 +282,9 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     roster.replaceChildren()
     roomId = ''
     latest = lastViewed = 0
+    previousLast = 0
+    pendingThreads.clear()
+    activity()
     threadButton.hidden = true
   }
   function renderThread(first = false) {
@@ -346,7 +361,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     panel.ariaLabel = tr('스레드','Thread')
     threadTitle.textContent = picker.ariaLabel = tr('스레드 선택','Select thread')
     findThread.placeholder = findThread.ariaLabel = tr('작성자, 원글, 답글 검색','Search authors, messages, replies')
-    label(threadButton,tr('스레드 열기 또는 닫기','Toggle thread'))
+    activity()
     label(close,tr('스레드 닫기','Close thread'))
     label(send,tr('답글 전송','Send reply'))
     draft.placeholder = draft.ariaLabel = tr('스레드에 답글 달기','Reply in thread')
@@ -387,6 +402,22 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     }
     return a
   }
+  function replySummary(launch, row, replies) {
+    const last = replies.at(-1).m
+    const authors = new Map()
+    for (const reply of replies) authors.set(reply.m.by || reply.author, reply)
+    const faces = E('span','cf-participants')
+    faces.setAttribute('aria-hidden','true')
+    for (const reply of [...authors.values()].slice(0,3)) faces.append(avatar(reply.person, reply.author))
+    const count = tr('답글 '+replies.length+'개', 'Replies · '+replies.length)
+    const names = [...authors.values()].map(item=>item.author)
+    const participants = names.slice(0,2).join(', ') + (names.length > 2 ? tr(' 외',' and others') : '')
+    const when = E('time','',last.at ? tm(last.at) : '')
+    launch.classList.add('has-replies')
+    launch.replaceChildren(faces, E('b','',count), E('span','cf-by',participants), when, svg('chevron'))
+    if (pendingThreads.has(row.m.n)) launch.classList.add('cf-unseen')
+    label(launch, [row.author, '#'+row.m.n, count, names.join(', '), when.textContent].join(' · '))
+  }
   function timeline(r) {
     const entering = roomId !== r.id
     if (entering) leave()
@@ -417,6 +448,9 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       const n = Number(/^↳ #(\d+)\s/u.exec(m.text)?.[1])
       if (rows.has(n)) {
         responses.get(n).push(entry)
+        // Keep rich replies in the timeline so embeds, links and actions still work.
+        node.hidden = !bubble.querySelector('a,button,img,video,audio,pre,code,input')
+        if (!entering && m.n > previousLast && selected !== n && !mine) pendingThreads.add(n)
         return
       }
       rows.set(m.n, entry)
@@ -424,6 +458,15 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       latest = m.n
     }
     function update() {
+      previousLast = r.messages.at(-1)?.n || 0
+      for (const n of pendingThreads) if (!rows.has(n)) pendingThreads.delete(n)
+      activity()
+      // A day containing only folded replies must not leave an empty date separator.
+      for (const day of $('log').querySelectorAll('.day')) {
+        let next = day.nextElementSibling
+        while (next?.hidden) next = next.nextElementSibling
+        day.hidden = !next || next.matches('.day,.typing')
+      }
       const roomName = $('title').textContent
       const destination = tr('# '+roomName+'에 메시지 보내기', 'Message # '+roomName)
       $('say').ariaLabel = input.ariaLabel = destination
@@ -458,8 +501,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
         const replies = responses.get(n)
         const launch = button('cf-link', svg('thread'),()=>showThread(n,launch))
         if (replies.length) {
-          launch.classList.add('has-replies')
-          launch.append(tr('답글 '+replies.length+'개', 'Replies · '+replies.length))
+          replySummary(launch, row, replies)
           if (replies.at(-1).m.n > lastReply) {
             lastReply = replies.at(-1).m.n
             latest = n

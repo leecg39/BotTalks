@@ -613,7 +613,16 @@ html.bottalks.campfire[data-theme="night"] {
 .cf-link:not(.has-replies) { position:absolute; right:15px; top:6px; opacity:0 }
 .msg:hover .cf-link,.cf-link:focus-visible { opacity:1 }
 .campfire .cf-link:hover,.cf-link.has-replies { background:var(--tag); color:var(--link) }
-.cf-link.has-replies { margin-top:8px; padding:4px 9px; min-height:34px; font-weight:600 }
+.cf-link.has-replies { position:relative; max-width:100%; margin-top:10px; padding:5px 8px; min-height:34px; gap:9px; font-size:13px; white-space:nowrap; border:1px solid color-mix(in srgb,var(--link) 16%,transparent); border-radius:8px; background:color-mix(in srgb,var(--bg) 72%,var(--tag)) }
+.cf-link.has-replies:hover { border-color:var(--ring); background:var(--tag) }
+.cf-participants { display:flex; flex:none }
+.cf-participants :is(.cf-mark,.hi) { width:21px; height:21px; font-size:10px; border-radius:6px; box-shadow:0 0 0 1.5px var(--bg) }
+.cf-participants > :not(:first-child) { margin-left:-4px }
+.cf-link .cf-by { min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--mutfg) }
+.cf-link time { font-size:12px; color:var(--mutfg); font-variant-numeric:tabular-nums }
+.cf-link.has-replies svg { transform:rotate(-90deg); width:14px; color:var(--mutfg) }
+.cf-thread-button { position:relative }
+.cf-unseen::after { content:''; position:absolute; top:1px; right:1px; width:8px; height:8px; background:var(--unread); border-radius:50%; box-shadow:0 0 0 2px var(--bg) }
 .campfire .typing { margin-left:calc(var(--cf-pad) + 46px); font-size:12px }
 .campfire #say { padding:8px 20px max(18px,env(safe-area-inset-bottom)); border:0 }
 .campfire #say :is(.box,.att) { max-width:none }
@@ -692,6 +701,9 @@ html.bottalks.campfire[data-theme="night"] {
   .campfire .app.inroom .side { display:none }
   .campfire .ib,.campfire #say .send,.cf-post { height:44px; min-width:44px }
   .campfire .who,.cf-link.has-replies { min-height:44px }
+  .campfire .who { min-width:44px; justify-content:center; padding:0 7px }
+  .cf-link.has-replies { gap:6px }
+  .cf-link .cf-by { display:none }
   .cf-enter { display:none }
   .campfire #say .send { margin-left:auto }
   .campfire .room,.cf-agent { min-height:44px }
