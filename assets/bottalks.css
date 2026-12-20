@@ -604,7 +604,8 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire .msg-name .cf-owner { color:#895004; background:#fdf1d7 }
 .campfire[data-theme="night"] .msg-name .cf-owner { color:#ffdc8e; background:#493921 }
 .campfire .msg-name time { margin:0; font-size:12px; color:var(--mutfg); font-weight:400 }
-.campfire #log .bubble { padding:0; max-width:100%; background:transparent; box-shadow:none; border-radius:0; font-size:15px; line-height:1.67; min-width:0 }
+.campfire #log .bubble { padding:0; max-width:100%; background:transparent; box-shadow:none; border-radius:0; font-size:15px; line-height:1.67; min-width:0; word-break:keep-all }
+.campfire #log .bubble p,.cf-copy { text-wrap:pretty }
 .campfire #log .bubble::before { display:none }
 .campfire .cf-mine .bubble,.cf-copy { white-space:pre-wrap }
 .campfire #log .bubble img { max-width:min(100%,420px); max-height:340px; object-fit:contain }
@@ -636,7 +637,7 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire #say .cf-at { font:500 18px/1 var(--sans) }
 .cf-enter { display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--mutfg); margin:0 7px 0 auto }
 .cf-enter kbd { border:1px solid var(--line); padding:0 5px; line-height:1.5; border-radius:4px; background:var(--rail) }
-.campfire #say .send,.cf-post { display:grid; place-items:center; border-radius:9px; background:var(--pri); color:white; width:34px; height:34px; padding:0; flex:none }
+.campfire #say .send,.cf-post { display:grid; place-items:center; border-radius:9px; background:var(--pri); color:white; min-width:34px; width:34px; height:34px; padding:0; flex:none }
 .campfire #say .send svg,.cf-post svg { width:19px; height:19px; stroke-width:2.25 }
 .cf-post:disabled { opacity:1; background:var(--sec); color:var(--mutfg) }
 .cf-post:not(:disabled):hover,.campfire #say .send:not(:disabled):hover { background:var(--link); color:var(--bg) }
