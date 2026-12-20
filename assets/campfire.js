@@ -67,6 +67,9 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
   function hideEmoji() { faces.hidden = true; emoji.setAttribute('aria-expanded', 'false') }
   $('attb').before(mention)
   $('attb').after(emoji)
+  const shortcut = E('span','cf-only cf-enter')
+  shortcut.setAttribute('aria-hidden','true')
+  $('go').before(shortcut)
   $('say').append(faces)
   const threadButton = button('cf-only ib cf-thread-button', svg('thread'), () => {
     if (selected) closeThread()
@@ -347,9 +350,15 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     label(close,tr('스레드 닫기','Close thread'))
     label(send,tr('답글 전송','Send reply'))
     draft.placeholder = draft.ariaLabel = tr('스레드에 답글 달기','Reply in thread')
+    shortcut.replaceChildren(E('kbd','','↵'),tr('전송','Send'))
     if (active()) {
+      $('go').replaceChildren(svg('send'))
+      $('go').title = tr('전송 (Enter) · 줄바꿈 (Shift+Enter)', 'Send (Enter) · New line (Shift+Enter)')
       $('rooms-heading').textContent = tr('채널','Channels')
       $('brand-name').textContent = 'BotTalkS'
+    } else {
+      $('go').textContent = tr('전송','Send')
+      $('go').removeAttribute('title')
     }
   }
   function highlight(node) {

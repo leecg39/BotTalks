@@ -544,7 +544,7 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire .sideh { min-height:56px; padding:6px 10px 6px 14px; gap:4px }
 .campfire .sideh .brand { font-size:16px; gap:9px }
 .campfire .brand-emblem { width:30px; height:30px }
-.campfire .ib { width:31px; height:31px; border-radius:7px }
+.campfire .ib { width:34px; height:34px; border-radius:8px }
 .campfire #new,.campfire #gear { background:none; color:var(--mutfg) }
 .campfire :is(#gear,#new,.cf-agent,.cf-account):hover,.campfire #gear.on { background:var(--acc); color:var(--fg) }
 .campfire .cf-search { display:flex; align-items:center; gap:6px; margin:4px 12px 12px; border-radius:7px; border:1px solid var(--line); background:var(--bg); padding:7px 10px; color:var(--mutfg) }
@@ -611,7 +611,7 @@ html.bottalks.campfire[data-theme="night"] {
 .cf-link:not(.has-replies) { position:absolute; right:15px; top:6px; opacity:0 }
 .msg:hover .cf-link,.cf-link:focus-visible { opacity:1 }
 .campfire .cf-link:hover,.cf-link.has-replies { background:var(--tag); color:var(--link) }
-.cf-link.has-replies { margin-top:8px; padding:4px 9px; font-weight:600 }
+.cf-link.has-replies { margin-top:8px; padding:4px 9px; min-height:34px; font-weight:600 }
 .campfire .typing { margin-left:calc(var(--cf-pad) + 46px); font-size:12px }
 .campfire #say { padding:8px 20px max(18px,env(safe-area-inset-bottom)); border:0 }
 .campfire #say :is(.box,.att) { max-width:none }
@@ -623,7 +623,12 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire #say .mn { left:20px }
 .campfire #say .ib { color:var(--mutfg) }
 .campfire #say .cf-at { font:500 18px/1 var(--sans) }
-.campfire #say .send,.cf-post { font-size:13px; border-radius:7px; background:var(--pri); color:white; height:30px; margin-left:auto; min-width:30px }
+.cf-enter { display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--mutfg); margin:0 7px 0 auto }
+.cf-enter kbd { border:1px solid var(--line); padding:0 5px; line-height:1.5; border-radius:4px; background:var(--rail) }
+.campfire #say .send,.cf-post { display:grid; place-items:center; border-radius:9px; background:var(--pri); color:white; width:34px; height:34px; padding:0; flex:none }
+.campfire #say .send svg,.cf-post svg { width:19px; height:19px; stroke-width:2.25 }
+.cf-post:disabled { opacity:1; background:var(--sec); color:var(--mutfg) }
+.cf-post:not(:disabled):hover,.campfire #say .send:not(:disabled):hover { background:var(--link); color:var(--bg) }
 .cf-emojis { background:var(--pop); padding:6px; display:flex; flex-wrap:wrap; position:absolute; bottom:calc(100% - 5px); z-index:8; box-shadow:0 5px 20px #0002; border:1px solid var(--line); border-radius:10px; max-width:calc(100% - 40px) }
 .cf-thread { display:flex; flex-direction:column; background:var(--bg); min-width:0; border-left:1px solid var(--line); overflow:hidden }
 .cf-panel-head { padding:7px 16px; font-size:14px; flex:none }
@@ -663,10 +668,9 @@ html.bottalks.campfire[data-theme="night"] {
 .cf-divider::after { content:""; flex:1; height:1px; background:var(--line) }
 .cf-item:first-child { background:var(--rail); margin-inline:-17px; padding-inline:17px; border-bottom:1px solid var(--line) }
 .cf-item .msg-name { font-size:14px; padding-right:0 }
-.cf-reply { margin:10px 14px max(16px,env(safe-area-inset-bottom)); border:1px solid var(--input); border-radius:10px; display:grid; grid-template-columns:minmax(0,1fr) 32px; padding:9px; align-items:end; gap:6px }
+.cf-reply { margin:10px 14px max(18px,env(safe-area-inset-bottom)); border:1px solid var(--input); border-radius:10px; display:grid; grid-template-columns:minmax(0,1fr) 34px; padding:9px; align-items:end; gap:6px }
 .cf-reply small { grid-column:1/-1; color:var(--mutfg); font-size:12px }
 .cf-reply textarea { font:inherit; padding:3px; border:0; color:inherit; background:none; resize:vertical; max-height:25dvh }
-.cf-post { display:grid; place-items:center }
 @media (max-width:1150px) {
   html.bottalks.campfire { --cf-side:196px; --cf-thread:290px; --cf-pad:18px }
   .campfire .brand-emblem { width:25px; height:25px }
@@ -684,7 +688,10 @@ html.bottalks.campfire[data-theme="night"] {
   .campfire .app:not(.inroom) main { display:none }
   .campfire #rooms { flex:1 0 105px }
   .campfire .app.inroom .side { display:none }
-  .campfire .ib,.campfire #say .send,.cf-post { height:42px; min-width:42px }
+  .campfire .ib,.campfire #say .send,.cf-post { height:44px; min-width:44px }
+  .campfire .who,.cf-link.has-replies { min-height:44px }
+  .cf-enter { display:none }
+  .campfire #say .send { margin-left:auto }
   .campfire .room,.cf-agent { min-height:44px }
   .campfire header,.cf-panel-head { padding:max(6px,env(safe-area-inset-top)) 7px 6px; gap:3px }
   .campfire header .stack,.campfire header h1::before,.cf-search kbd { display:none }
@@ -693,9 +700,9 @@ html.bottalks.campfire[data-theme="night"] {
   .campfire #say { padding:6px 10px max(10px,env(safe-area-inset-bottom)) }
   .campfire #say textarea,.cf-reply textarea,.cf-search input { font-size:16px }
   .cf-thread { width:100%; border:none }
-  .cf-choose,.cf-filters button { min-height:42px }
+  .cf-choose,.cf-filters button { min-height:44px }
   .cf-find input { font-size:16px }
-  .cf-reply { grid-template-columns:minmax(0,1fr) 42px }
+  .cf-reply { grid-template-columns:minmax(0,1fr) 44px }
   .campfire .cf-agent::before { top:24px }
 }
 @media (hover:none),(max-width:680px) {
@@ -705,7 +712,5 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire body:has(#cf-feedback) #bt-agentation-host::part(launcher) { display:none }
 @media (max-width:680px) {
   .campfire #say .box { gap:2px; padding-inline:4px }
-  .campfire #say .ib { width:38px; min-width:38px }
-  .campfire #say .send { padding-inline:7px }
   .campfire .cf-search input { font-size:16px }
 }
