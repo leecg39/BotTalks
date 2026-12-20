@@ -584,8 +584,10 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire header,.cf-panel-head { min-height:56px; padding:7px 15px 7px var(--cf-pad); gap:9px; display:flex; align-items:center; border-bottom:1px solid var(--line); background:var(--bg) }
 .campfire header h1 { font-size:16px; letter-spacing:-.02em }
 .campfire main:has(#say:not([hidden])) h1::before { content:'#'; font-size:16px; margin-right:9px; font-weight:500; color:var(--mutfg) }
-.campfire .who { height:30px; border-radius:7px }
-.campfire .stack .hi { width:20px; height:20px; border-radius:6px }
+.campfire .who { height:34px; border-radius:8px }
+.campfire :is(.stack,.tstack) :is(.hi,.cf-mark) { width:21px; height:21px; border-radius:6px; font-size:11px; box-shadow:0 0 0 1.5px var(--bg) }
+.campfire :is(.stack,.tstack) > :not(:first-child) { margin-left:-4px }
+.campfire[data-theme="night"] .cf-mark:not([style]) { background:#414a67 }
 .campfire #gear { order:2 }
 .cf-thread-button[aria-expanded="true"] { background:var(--tag); color:var(--link) }
 .campfire .chat-transcript #log { padding:6px 0 15px; scrollbar-gutter:stable }

@@ -175,7 +175,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     const shortDate = new Intl.DateTimeFormat(ko() ? 'ko-KR' : 'en-US', { month:'short', day:'numeric' })
     let restore
     for (const { n, row, count, last } of choices) {
-      const item = button('cf-choice', row.avatar.cloneNode(true), () => pickThread(n))
+      const item = button('cf-choice', avatar(row.person, row.author), () => pickThread(n))
       item.dataset.n = String(n)
       if (item.dataset.n === focused) restore = item
       if (n === selected) item.setAttribute('aria-current', 'true')
@@ -291,7 +291,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       const parts = content.split(/\*\*([^*]+)\*\*/g)
       body.append(...parts.map((v,i) => i%2 ? E('strong','',v) : v))
       highlight(body)
-      item.append(row.avatar.cloneNode(true), h, body)
+      item.append(avatar(row.person, row.author), h, body)
       return item
     }
     history.replaceChildren(line(entry), E('small','cf-divider', tr('답글 ' + replies.length + '개', 'Replies · ' + replies.length)), ...replies.map(line))
@@ -380,8 +380,10 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     }
     const a = E('span','cf-mark',p ? [...author][0] || '?' : tr('주','M'))
     if (p) {
-      const v = Array.from(author).reduce((s,c)=>s+c.codePointAt(0),0)
-      a.style.backgroundColor = ['#5865ce','#2565bb','#357f66','#a64c86','#91601a','#7253b7'][v%6]
+      const palette = ['#555dcf','#bf467f','#20825f','#b06313','#2c6dc0','#7953ba','#1a798b','#a45147']
+      const known = ['grok','muse','pickle','dots','codex','claude'].indexOf(p.harness)
+      const hash = Array.from(author).reduce((n,c)=>(n * 31 + c.codePointAt(0)) >>> 0,0)
+      a.style.backgroundColor = palette[known < 0 ? hash % palette.length : known]
     }
     return a
   }
@@ -411,7 +413,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       if (!bubble || !m.text) return
       highlight(bubble)
       if (r.kind !== 'chat' || !Number.isSafeInteger(m.n) || m.n <= 0) return
-      const entry = {node, author, avatar:av, m}
+      const entry = {node, author, person:p, m}
       const n = Number(/^↳ #(\d+)\s/u.exec(m.text)?.[1])
       if (rows.has(n)) {
         responses.get(n).push(entry)
@@ -427,6 +429,13 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       $('say').ariaLabel = input.ariaLabel = destination
       input.placeholder = destination
       const ppl = r.people.filter(p=>p.state!=='left')
+      $('stack').replaceChildren(...ppl.slice(0,5).map(p=>avatar(p,pn(p.name,p.machine))))
+      const typing = $('log').querySelector('.tstack')
+      if (typing) {
+        const ids = r.typing || (r.turn ? [r.turn] : [])
+        const activePeople = ids.map(id=>ppl.find(p=>p.id===id)).filter(Boolean)
+        typing.replaceChildren(...activePeople.slice(0,3).map(p=>avatar(p,pn(p.name,p.machine))))
+      }
       roster.replaceChildren()
       const title=E('div','cf-roster-title',tr('에이전트','Agents'))
       title.append(E('span','',ppl.filter(p=>p.state==='joined').length+' / '+ppl.length))
