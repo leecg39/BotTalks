@@ -467,6 +467,7 @@ function labels() {
   $('who').ariaLabel = $('cnt').title = S.members
   $('st').textContent = S.setT
   $('go').textContent = $('go').ariaLabel = sendLabel
+  $('attb').title = $('attb').ariaLabel = LANG === 'ko' ? '파일 첨부' : 'Attach files'
   $('text').ariaLabel = LANG === 'ko' ? '메시지' : 'Message'
   $('text').placeholder = R && R.people.length > 1 && innerWidth > 680 ? S.phAt : S.ph
 }
@@ -482,6 +483,7 @@ const at=r=>r.lastAt||r.createdAt,dk=r=>new Date(at(r)).toDateString(),same={}; 
 for(const r of j.rooms)same[dk(r)]=(same[dk(r)]||0)+1   // 같은 날짜가 둘 이상이면 시간도(12-01)
 const row=r=>{const w=E('div','rw'),b=E('button','room'+(r.id===cur?' on':''));b.type='button';const hs=[...new Set(r.hs||[])].slice(0,2),lg=E('span','rlogo'+(hs.length>1?' two':''));lg.append(...(hs.length ? hs : ['aigit']).map(h=>hicon(h,'')));const tx=E('span','tx');b.append(lg,tx);const sm=E('small','',new Date(at(r)).toLocaleDateString(LANG==='ko'?'ko-KR':'en-US',{month:'numeric',day:'numeric'})+(same[dk(r)]>1?' '+tm(at(r)):'')+' · '+r.count+(LANG==='ko'?'명':''));if(r.pin){const pi=E('span','pin');pi.title=S.pin;pi.innerHTML=PIN;sm.prepend(pi)}tx.append(E('b','',r.title||r.topic),sm)
 const un=r.id===cur?0:r.unread||0;if(un){const bd=E('span','badge',un>99?'99+':String(un));bd.ariaLabel=S.unread(un);w.append(bd);w.classList.add('has-unread')}
+if (r.id === cur) b.setAttribute('aria-current','true')
 b.onclick=()=>pick(r.id);b.ondblclick=e=>{e.preventDefault();rename(w,r)};b.oncontextmenu=e=>{e.preventDefault();menu(e,r,w)}
 const m=E('button','more');m.type='button';m.innerHTML='<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>';m.onclick=e=>{e.stopPropagation();menu(m,r,w)};w.append(b,m);w._r=r
 // 끌어서 옮기기(12-01): 놓은 방의 위·아래로 들어가고, 고정한 방 사이에 놓으면 고정, 아니면 고정 해제. 보관한 방은 보관한 방끼리만

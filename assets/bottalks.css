@@ -556,7 +556,9 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire .self-entry { margin:0 9px 2px }
 .campfire .room { padding:6px 34px 6px 9px; gap:8px; min-height:32px; border-radius:6px }
 .campfire .room b,.cf-agent { font-size:13px; font-weight:500 }
+.campfire .room.on { background:var(--tag); color:var(--link) }
 .campfire .room.on b { font-weight:700 }
+.campfire .room.on .rlogo { color:var(--link) }
 .campfire .room .rlogo { width:14px; height:20px; color:var(--mutfg); font:17px/20px var(--sans) }
 .campfire .room .rlogo::before { content:'#' }
 .campfire .room .rlogo .hi,.campfire .room .tx small { display:none }
@@ -614,6 +616,9 @@ html.bottalks.campfire[data-theme="night"] {
 .campfire #say :is(.box,.att) { max-width:none }
 .campfire #say .box { display:flex; flex-wrap:wrap; gap:4px; border-radius:10px; padding:5px 8px 6px; background:var(--bg); align-items:center }
 .campfire #say textarea { order:-1; flex:0 0 100%; width:100%; padding:6px; font-size:14px; min-height:39px; border-bottom:1px solid var(--line) }
+.campfire #say textarea:placeholder-shown { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.campfire #say .box:focus-within,.cf-reply:focus-within { border-color:var(--ring); box-shadow:0 0 0 3px var(--tag) }
+.cf-reply textarea:focus { outline:none }
 .campfire #say .mn { left:20px }
 .campfire #say .ib { color:var(--mutfg) }
 .campfire #say .cf-at { font:500 18px/1 var(--sans) }

@@ -274,6 +274,8 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     if (!entry) { closeThread(); return }
     entry.node.classList.add('cf-selected')
     channel.textContent = '# ' + $('title').textContent
+    history.ariaLabel = tr(entry.author+'님의 스레드', 'Thread by '+entry.author)
+    form.ariaLabel = tr('원글 #'+selected+'에 답글 쓰기', 'Reply to message #'+selected)
     const replies = responses.get(selected) || []
     const showEnd = history.scrollHeight - history.scrollTop - history.clientHeight < 50
     const pos = history.scrollTop
@@ -411,6 +413,10 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       latest = m.n
     }
     function update() {
+      const roomName = $('title').textContent
+      const destination = tr('# '+roomName+'에 메시지 보내기', 'Message # '+roomName)
+      $('say').ariaLabel = input.ariaLabel = destination
+      input.placeholder = destination
       const ppl = r.people.filter(p=>p.state!=='left')
       roster.replaceChildren()
       const title=E('div','cf-roster-title',tr('에이전트','Agents'))
@@ -461,6 +467,8 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     filter.value = ''
     filterRooms()
     if (!toggle.checked) {
+      input.ariaLabel = tr('메시지','Message')
+      $('say').removeAttribute('aria-label')
       $('brand-name').textContent = '봇톡스(BotTalkS)'
       $('rooms-heading').textContent = tr('대화','Chats')
     }
