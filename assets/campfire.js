@@ -264,6 +264,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
     closeThread()
     selected = lastViewed = n
     pendingThreads.delete(n)
+    rows.get(n).node.querySelector('.cf-link')?.classList.remove('cf-unseen')
     activity()
     origin = opener
     panel.hidden = false
@@ -458,7 +459,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, ko, cu
       latest = m.n
     }
     function update() {
-      previousLast = r.messages.at(-1)?.n || 0
+      previousLast = r.messages.findLast(m => Number.isSafeInteger(m.n))?.n || 0
       for (const n of pendingThreads) if (!rows.has(n)) pendingThreads.delete(n)
       activity()
       // A day containing only folded replies must not leave an empty date separator.
