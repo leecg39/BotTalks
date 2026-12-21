@@ -9,10 +9,9 @@ use bottalks_connectors::openbot::{
 };
 use bottalks_core::config::AppPaths;
 use bottalks_core::migrate::migrate_home;
-use bottalks_core::models::now_ms;
 use bottalks_server::guest_server::build_guest_router;
 use bottalks_server::owner_routes::build_owner_router;
-use bottalks_server::state::{AppState, ToolItem};
+use bottalks_server::state::AppState;
 use serde_json::{Value, json};
 use std::fs;
 use std::net::SocketAddr;
@@ -459,6 +458,8 @@ async fn self_chat_notes_drafts_upload_media_and_push() {
 #[cfg(unix)]
 #[tokio::test]
 async fn multi_agent_fake_cli_collaboration_and_kst_scheduler() {
+    use bottalks_core::models::now_ms;
+    use bottalks_server::state::ToolItem;
     use std::os::unix::fs::PermissionsExt;
     let h = spawn_test_servers().await;
     let base = format!("http://127.0.0.1:{}", h.owner_port);

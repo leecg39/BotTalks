@@ -230,10 +230,10 @@ pub fn install_autostart_opts(
     let exe = std::env::current_exe().map_err(|e| {
         CoreError::internal(format!("bottalks 바이너리 경로를 찾지 못했습니다: {e}"))
     })?;
-    let path_env = build_service_path();
 
     #[cfg(target_os = "macos")]
     {
+        let path_env = build_service_path();
         let p = plist_path(prefix);
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)
@@ -267,6 +267,7 @@ pub fn install_autostart_opts(
 
     #[cfg(target_os = "linux")]
     {
+        let path_env = build_service_path();
         let p = systemd_unit_path(prefix);
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)
@@ -319,7 +320,7 @@ pub fn install_autostart_opts(
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (exe, port, prefix, path_env, in_server);
+        let _ = (exe, port, prefix, in_server);
         Ok("이 운영체제에서는 `bottalks serve`를 직접 실행해 주세요.".to_string())
     }
 }
@@ -458,17 +459,14 @@ fn is_exec(p: &Path) -> bool {
     let Ok(meta) = fs::metadata(p) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
+        meta.is_file() && (meta.permissions().mode() & 0o111) != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 

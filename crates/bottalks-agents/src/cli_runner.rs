@@ -71,6 +71,7 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[cfg(unix)]
 fn npm_prefix_bins(home: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(prefix) = std::env::var("npm_config_prefix")
@@ -163,17 +164,14 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
+        meta.is_file() && (meta.permissions().mode() & 0o111) != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
@@ -603,11 +601,10 @@ pub fn clip_reply(text: &str) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn fake_cli_script_runs_and_handles_timeout() {
         use std::os::unix::fs::PermissionsExt;

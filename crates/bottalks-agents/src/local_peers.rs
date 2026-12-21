@@ -41,9 +41,26 @@ pub fn pid_alive(pid: i64) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 pub fn pid_alive(pid: i64) -> bool {
-    pid > 0
+    if pid <= 0 || pid > u32::MAX as i64 {
+        return false;
+    }
+    let pid_field = format!(",\"{pid}\",");
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| {
+            o.status.success() && String::from_utf8_lossy(&o.stdout).contains(&pid_field)
+        })
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn pid_alive(pid: i64) -> bool {
+    let _ = pid;
+    false
 }
 
 fn home_dir() -> PathBuf {

@@ -138,14 +138,15 @@ fn pid_alive(pid: i64) -> bool {
     }
     #[cfg(windows)]
     {
+        let pid_field = format!(",\"{pid}\",");
         std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
-            .unwrap_or(false)
+            .is_ok_and(|o| {
+                o.status.success() && String::from_utf8_lossy(&o.stdout).contains(&pid_field)
+            })
     }
     #[cfg(not(any(unix, windows)))]
     {

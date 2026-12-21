@@ -23,13 +23,13 @@ case "$1" in
           exit 1
         fi
         if [ -n "$HANG_ENABLE" ]; then
+          sleep 30 &
+          echo $! > "${pidFile}"
           echo "Serve is not enabled on your tailnet."
           echo "To enable, visit:"
           echo ""
           echo "         https://login.tailscale.com/f/serve?node=testnode"
           echo ""
-          sleep 30 &
-          echo $! > "${pidFile}"
           wait
           exit 0
         fi
@@ -142,13 +142,15 @@ test('Serve 활성화 대기 프롬프트는 즉시 종료하고 자식 프로�
       return true
     })
     assert.ok(Date.now() - t0 < 5000, '30초 대기 없이 즉시 종료되어야 함')
-    if (fs.existsSync(pidFile)) {
-      const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim())
-      await new Promise((r) => setTimeout(r, 150))
-      let alive = false
-      try { process.kill(childPid, 0); alive = true } catch {}
-      assert.equal(alive, false, '자식 sleep 프로세스가 남아 있지 않아야 함')
+    assert.ok(fs.existsSync(pidFile), '자식 sleep PID 파일이 기록되어야 함')
+    const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim())
+    assert.ok(Number.isInteger(childPid) && childPid > 0, '유효한 자식 PID여야 함')
+    let alive = true
+    for (let i = 0; i < 20; i++) {
+      try { process.kill(childPid, 0); alive = true } catch { alive = false; break }
+      await new Promise((r) => setTimeout(r, 75))
     }
+    assert.equal(alive, false, '자식 sleep 프로세스가 남아 있지 않아야 함')
   } finally { delete process.env.HANG_ENABLE; delete process.env.DENY_HTTP }
 })
 test('Funnel 활성화 대기 프롬프트도 즉시 종료하고 링크를 안내', async () => {
