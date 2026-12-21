@@ -23,6 +23,7 @@ const files = [
   'LICENSE', 'THIRD-PARTY-NOTICES.md', 'CHANGELOG.md', 'README.md',
   'README.en.md', 'release.json', 'package.json', 'config.example.json',
   'docs/agents.ko.md', 'docs/releasing.md', 'docs/rust-contract.md', 'docs/dots-slack-app.yaml',
+  'docs/releases/README.md', 'docs/releases/v1.0.0.md', 'docs/releases/v1.0.1.md', 'docs/releases/v1.0.2.md', 'docs/releases/v1.1.0.md',
   'macos/menu-bar/BotTalksMenuBar.swift', 'macos/menu-bar/install.sh',
   'scripts/build-release.mjs', 'scripts/publish.sh',
   'aigit', 'aigit.cmd', 'agenttalk', 'aigit.mjs', 'bottalks.mjs', 'bottalks.cmd', 'app.mjs',
