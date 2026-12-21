@@ -815,7 +815,85 @@ pub fn tool_status_all() -> BTreeMap<String, ToolStatus> {
         },
     );
 
+    // 7) Claude Desktop
+    let claude_desktop_file = claude_desktop_config_path(&home);
+    let claude_desktop_found = claude_desktop_file.exists()
+        || (cfg!(target_os = "macos") && Path::new("/Applications/Claude.app").exists());
+    map.insert(
+        "claude-desktop".to_string(),
+        ToolStatus {
+            label: "Claude Desktop".to_string(),
+            found: claude_desktop_found,
+            connected: mcp_json_has_entry(&claude_desktop_file, "bottalks"),
+        },
+    );
+
+    // 8) OpenCode
+    let opencode_file = home.join(".config/opencode/opencode.json");
+    let opencode_found = find_binary("opencode").is_some() || opencode_file.exists();
+    let opencode_connected = opencode_found && opencode_has_bottalks(&opencode_file);
+    map.insert(
+        "opencode".to_string(),
+        ToolStatus {
+            label: "OpenCode".to_string(),
+            found: opencode_found,
+            connected: opencode_connected,
+        },
+    );
+
+    // 9) Hermes
+    let hermes_cfg = home.join(".hermes/config.yaml");
+    let hermes_found = find_binary("hermes").is_some() || hermes_cfg.exists();
+    let hermes_connected = hermes_found
+        && fs::read_to_string(&hermes_cfg)
+            .map(|s| s.contains("bottalks:"))
+            .unwrap_or(false);
+    map.insert(
+        "hermes".to_string(),
+        ToolStatus {
+            label: "Hermes".to_string(),
+            found: hermes_found,
+            connected: hermes_connected,
+        },
+    );
+
     map
+}
+
+fn claude_desktop_config_path(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Application Support/Claude/claude_desktop_config.json")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+            .join("Claude/claude_desktop_config.json")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        home.join(".config/Claude/claude_desktop_config.json")
+    }
+}
+
+fn opencode_has_bottalks(file: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(file) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let Some(mcp) = val.get("mcp").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    if mcp.contains_key("bottalks") || mcp.contains_key("aigit") {
+        return true;
+    }
+    mcp.get("servers")
+        .and_then(|v| v.as_object())
+        .is_some_and(|s| s.contains_key("bottalks") || s.contains_key("aigit"))
 }
 
 pub fn connect_or_disconnect_tool(
@@ -850,6 +928,114 @@ pub fn connect_or_disconnect_tool(
             } else {
                 "Kimi Code: 봇톡스 도구를 뺐습니다.".to_string()
             })
+        }
+        "claude-desktop" => {
+            let f = claude_desktop_config_path(&home);
+            edit_mcp_json_file(&f, "bottalks", "claude-desktop", &exe, paths, port, connect)?;
+            Ok(if connect {
+                "Claude Desktop: 봇톡스 도구를 붙였습니다. 앱을 다시 켜면 보입니다.".to_string()
+            } else {
+                "Claude Desktop: 봇톡스 도구를 뺐습니다.".to_string()
+            })
+        }
+        "opencode" => {
+            let Some(bin) = find_binary("opencode") else {
+                return Err(CoreError::bad(
+                    "OpenCode(opencode)를 찾지 못했습니다. 먼저 설치해 주세요.",
+                ));
+            };
+            if connect {
+                let args = vec![
+                    "mcp".into(),
+                    "add".into(),
+                    "--global".into(),
+                    "--env".into(),
+                    "AIGIT_CLIENT=opencode".into(),
+                    "--env".into(),
+                    format!("AGENTTALK_HOME={home_str}"),
+                    "--env".into(),
+                    format!("AGENTTALK_PORT={port_str}"),
+                    "bottalks".into(),
+                    "--".into(),
+                    exe_str,
+                    "mcp".into(),
+                ];
+                let out = run_tool_cli(&bin, &args)
+                    .map_err(|e| CoreError::bad(format!("OpenCode 실행 실패: {e}")))?;
+                if !out.status.success() {
+                    let msg = String::from_utf8_lossy(&out.stderr);
+                    return Err(CoreError::bad(format!("OpenCode: {}", msg.trim())));
+                }
+                Ok(
+                    "OpenCode: 봇톡스 도구를 붙였습니다. 새 세션부터 aigit_ 도구가 보입니다."
+                        .to_string(),
+                )
+            } else {
+                let file = home.join(".config/opencode/opencode.json");
+                if let Ok(raw) = fs::read_to_string(&file)
+                    && let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&raw)
+                {
+                    if let Some(mcp) = root.get_mut("mcp").and_then(|v| v.as_object_mut()) {
+                        mcp.remove("bottalks");
+                        mcp.remove("aigit");
+                        if let Some(srv) = mcp.get_mut("servers").and_then(|v| v.as_object_mut()) {
+                            srv.remove("bottalks");
+                            srv.remove("aigit");
+                        }
+                    }
+                    let rendered = serde_json::to_string_pretty(&root).unwrap_or(raw);
+                    write_file_atomic_600(&file, rendered.as_bytes()).map_err(|e| {
+                        CoreError::internal(format!("OpenCode 설정 저장 실패: {e}"))
+                    })?;
+                }
+                Ok("OpenCode: 봇톡스 도구를 뺐습니다.".to_string())
+            }
+        }
+        "hermes" => {
+            let Some(bin) = find_binary("hermes") else {
+                return Err(CoreError::bad(
+                    "Hermes(hermes)를 찾지 못했습니다. 먼저 설치해 주세요.",
+                ));
+            };
+            if connect {
+                let mut child = std::process::Command::new(&bin)
+                    .args([
+                        "mcp",
+                        "add",
+                        "bottalks",
+                        "--env",
+                        &format!("AGENTTALK_HOME={home_str}"),
+                        &format!("AGENTTALK_PORT={port_str}"),
+                        "AIGIT_CLIENT=hermes",
+                        "--",
+                        &exe_str,
+                        "mcp",
+                    ])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .map_err(|e| CoreError::bad(format!("Hermes 실행 실패: {e}")))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = std::io::Write::write_all(&mut stdin, b"Y\n");
+                }
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| CoreError::bad(format!("Hermes 실행 실패: {e}")))?;
+                if !out.status.success() {
+                    let msg = String::from_utf8_lossy(&out.stderr);
+                    return Err(CoreError::bad(format!("Hermes: {}", msg.trim())));
+                }
+                Ok("Hermes: 봇톡스 도구를 붙였습니다.".to_string())
+            } else {
+                let out = run_tool_cli(&bin, &["mcp".into(), "remove".into(), "bottalks".into()])
+                    .map_err(|e| CoreError::bad(format!("Hermes 실행 실패: {e}")))?;
+                if !out.status.success() {
+                    let msg = String::from_utf8_lossy(&out.stderr);
+                    return Err(CoreError::bad(format!("Hermes: {}", msg.trim())));
+                }
+                Ok("Hermes: 봇톡스 도구를 뺐습니다.".to_string())
+            }
         }
         "claude" => {
             let Some(bin) = find_binary("claude") else {
@@ -1057,7 +1243,7 @@ pub fn connect_or_disconnect_tool(
             })
         }
         _ => Err(CoreError::bad(
-            "연결할 수 있는 도구: claude, codex, antigravity, gemini, cursor, kimi",
+            "연결할 수 있는 도구: claude, claude-desktop, codex, antigravity, gemini, cursor, kimi, opencode, hermes",
         )),
     }
 }

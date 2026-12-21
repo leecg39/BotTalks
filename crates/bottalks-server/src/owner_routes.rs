@@ -3778,7 +3778,15 @@ async fn post_setup_connect(
         .to_string();
     if matches!(
         name.as_str(),
-        "claude" | "codex" | "antigravity" | "gemini" | "cursor" | "kimi"
+        "claude"
+            | "claude-desktop"
+            | "codex"
+            | "antigravity"
+            | "gemini"
+            | "cursor"
+            | "kimi"
+            | "opencode"
+            | "hermes"
     ) {
         let paths = state.paths.clone();
         let port = state.port;
@@ -3844,7 +3852,15 @@ async fn post_setup_disconnect(
         .to_string();
     if matches!(
         name.as_str(),
-        "claude" | "codex" | "antigravity" | "gemini" | "cursor" | "kimi"
+        "claude"
+            | "claude-desktop"
+            | "codex"
+            | "antigravity"
+            | "gemini"
+            | "cursor"
+            | "kimi"
+            | "opencode"
+            | "hermes"
     ) {
         let paths = state.paths.clone();
         let port = state.port;
