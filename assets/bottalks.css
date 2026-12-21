@@ -900,7 +900,8 @@ html.panel-resizing .set-panel {
 /* ============================================================================
  * Christmas Edition Theme · Warm Snow, Frosted Pine, Holly Cranberry & Gold
  * ============================================================================ */
-html:not([data-edition="christmas"]) .xmas-backdrop {
+html:not([data-edition="christmas"]) .xmas-backdrop,
+html:not([data-edition="christmas"]) .xmas-sleigh {
   display: none !important;
 }
 
@@ -1276,4 +1277,152 @@ html.bottalks[data-edition="christmas"] .cf-search:focus-within {
 }
 html.bottalks[data-edition="christmas"] .edition-choice {
   background: linear-gradient(90deg, color-mix(in srgb, var(--xmas-red) 7%, transparent), color-mix(in srgb, var(--xmas-pine) 7%, transparent));
+}
+
+/* Top-right Santa & Rudolph sleigh illustration + PWA Window Controls Overlay titlebar */
+.xmas-titlebar {
+  display: none;
+}
+html.bottalks[data-edition="christmas"] #head {
+  position: relative;
+  container-type: inline-size;
+}
+.xmas-sleigh {
+  flex: none;
+  height: 46px;
+  margin: -6px 4px 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+  z-index: 8;
+}
+html.bottalks.campfire[data-edition="christmas"] .xmas-sleigh {
+  height: 44px;
+  margin-top: -5px;
+}
+.xmas-sleigh img,
+.xmas-titlebar-sleigh img {
+  display: block;
+  height: 100%;
+  width: auto;
+  max-width: min(156px, 28vw);
+  object-fit: contain;
+  filter: drop-shadow(0 2px 4px rgba(24, 48, 36, .16));
+  animation: xmas-sleigh-float 4.2s ease-in-out infinite;
+}
+html.bottalks[data-edition="christmas"][data-theme="night"] .xmas-sleigh img,
+html.bottalks[data-edition="christmas"][data-theme="night"] .xmas-titlebar-sleigh img {
+  filter: drop-shadow(0 2px 7px rgba(0, 0, 0, .55)) drop-shadow(0 0 10px rgba(234, 185, 91, .16));
+}
+@media (min-width: 1000px) {
+  html.bottalks.campfire[data-edition="christmas"] .app.cf-open .xmas-sleigh {
+    position: fixed;
+    top: 2px;
+    right: 54px;
+    height: 46px;
+    margin: 0;
+  }
+  html.bottalks.campfire[data-edition="christmas"] .app.cf-open .cf-panel-head small {
+    padding-right: 112px;
+  }
+}
+@media (min-width: 961px) {
+  html.bottalks[data-edition="christmas"] .app.set-open .xmas-sleigh {
+    position: fixed;
+    top: 8px;
+    right: 98px;
+    height: 46px;
+    margin: 0;
+  }
+}
+@keyframes xmas-sleigh-float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -2px, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .xmas-sleigh img,
+  .xmas-titlebar-sleigh img {
+    animation: none !important;
+  }
+}
+@container (max-width: 580px) {
+  html.bottalks[data-edition="christmas"] .app:not(.cf-open):not(.set-open) .xmas-sleigh {
+    height: 36px;
+  }
+}
+@container (max-width: 450px) {
+  html.bottalks[data-edition="christmas"] .app:not(.cf-open):not(.set-open) .xmas-sleigh {
+    display: none;
+  }
+}
+@media (max-width: 680px) {
+  .xmas-sleigh {
+    display: none;
+  }
+}
+
+/* Chrome PWA Window Controls Overlay: places Santa right in the top 봇톡스(BotTalkS) bar */
+@media (display-mode: window-controls-overlay) {
+  .xmas-titlebar {
+    position: fixed;
+    left: env(titlebar-area-x, 0px);
+    top: env(titlebar-area-y, 0px);
+    width: env(titlebar-area-width, 100%);
+    height: env(titlebar-area-height, 38px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 8px 0 10px;
+    color: var(--fg);
+    z-index: 28;
+    -webkit-app-region: drag;
+    app-region: drag;
+    user-select: none;
+    overflow: hidden;
+  }
+  .xmas-titlebar::before {
+    content: "";
+    position: fixed;
+    left: 0;
+    top: 0;
+    right: 0;
+    height: env(titlebar-area-height, 38px);
+    background: var(--bg);
+    z-index: -1;
+    pointer-events: none;
+  }
+  html.bottalks[data-edition="christmas"] .xmas-titlebar::before {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--xmas-pine) 12%, var(--bg)) 0%, var(--bg) 100%);
+  }
+  .xmas-titlebar-brand {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .xmas-titlebar-sleigh {
+    display: none;
+    height: calc(env(titlebar-area-height, 38px) - 3px);
+    flex: none;
+    margin-left: auto;
+    pointer-events: none;
+  }
+  html.bottalks[data-edition="christmas"] .xmas-titlebar-sleigh {
+    display: flex;
+    align-items: center;
+  }
+  html.bottalks .app {
+    padding-top: env(titlebar-area-height, 38px);
+  }
+  html.bottalks[data-edition="christmas"] .xmas-backdrop {
+    top: env(titlebar-area-height, 38px);
+  }
+  html.bottalks[data-edition="christmas"] .xmas-sleigh {
+    display: none !important;
+  }
 }

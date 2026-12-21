@@ -5,7 +5,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
   const active = () => root.classList.contains('campfire')
   const side = document.querySelector('.side')
   const main = document.querySelector('main')
-  const toggle = $('campfire-toggle')
+  root.classList.add('campfire')
   const paths = {
     search: 'M17 17l4 4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0',
     thread: 'M5 16a8 8 0 1 1 4 3L3 21Z',
@@ -362,7 +362,6 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
   }
   filter.oninput = filterRooms
   function labels() {
-    $('campfire-label').textContent = camp().layout
     filter.placeholder = filter.ariaLabel = camp().search
     accountTitle.textContent = camp().account
     label(settings,camp().settings)
@@ -527,24 +526,6 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
       }
     }
     return { decorate, update }
-  }
-  toggle.parentElement.hidden = false
-  toggle.checked = active()
-  toggle.onchange = () => {
-    leave()
-    root.classList.toggle('campfire', toggle.checked)
-    try { localStorage.setItem('bottalks.layout', toggle.checked?'campfire':'classic') } catch {}
-    filter.value = ''
-    filterRooms()
-    if (!toggle.checked) {
-      input.ariaLabel = camp().message
-      $('say').removeAttribute('aria-label')
-      $('brand-name').textContent = $('language').value === 'ko' ? '봇톡스(BotTalkS)' : 'BotTalkS'
-      $('rooms-heading').textContent = camp().chats
-    }
-    labels()
-    window.botPanels?.sync()
-    refresh()
   }
   document.addEventListener('keydown',e=>{
     if (!active() || e.isComposing || document.querySelector('dialog[open]')) return

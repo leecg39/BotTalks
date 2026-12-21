@@ -1,8 +1,8 @@
 // Cache the app shell. API requests always go to the server, including background note uploads.
 importScripts('/assets/selfchatoutbox.js', '/assets/selfchatmedia.js')
 
-const C = 'bottalks-v19'
-const shell = ['/', '/assets/locales.js?v=2', '/assets/bottalks.css?v=15', '/assets/bottalkslogo.svg', '/assets/selfchatoutbox.js', '/assets/selfchatpush.js?v=2', '/assets/selfchatmedia.js', '/assets/selfchatcomposer.js?v=2', '/assets/selfchatpreview.js', '/assets/selfchat.js?v=2', '/assets/bottalksiconsmall.png?v=4', '/assets/roomscheduler.js?v=2', '/assets/chatscroll.js?v=2', '/assets/agentation.js?v=3', '/assets/campfire.js?v=6']
+const C = 'bottalks-v22'
+const shell = ['/', '/assets/locales.js?v=2', '/assets/bottalks.css?v=17', '/assets/bottalkslogo.svg', '/assets/santareindeer.png?v=1', '/assets/selfchatoutbox.js', '/assets/selfchatpush.js?v=2', '/assets/selfchatmedia.js', '/assets/selfchatcomposer.js?v=2', '/assets/selfchatpreview.js', '/assets/selfchat.js?v=2', '/assets/bottalksiconsmall.png?v=4', '/assets/roomscheduler.js?v=2', '/assets/chatscroll.js?v=2', '/assets/agentation.js?v=3', '/assets/campfire.js?v=7']
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(C).then(cache => cache.addAll(shell)).then(() => self.skipWaiting()))
 })

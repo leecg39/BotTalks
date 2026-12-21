@@ -264,6 +264,7 @@ async fn get_manifest(
         "start_url": start_url,
         "scope": "/",
         "display": "standalone",
+        "display_override": ["window-controls-overlay", "standalone"],
         "background_color": "#171b25",
         "theme_color": "#171b25",
         "icons": [

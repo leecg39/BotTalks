@@ -75,7 +75,10 @@ test('번역과 화면 스크립트가 배포 파일과 PWA 캐시에 포함된�
   }
   const styleHref = html.match(/<link rel="stylesheet" href="(assets\/bottalks\.css\?v=\d+)"/)?.[1]
   assert.ok(styleHref && worker.includes("'/" + styleHref + "'"))
+  const sleighSrc = html.match(/src="(assets\/santareindeer\.png\?v=\d+)"/)?.[1]
+  assert.ok(sleighSrc && worker.includes("'/" + sleighSrc + "'") && release.includes("'assets/santareindeer.png'"))
   assert.ok(html.includes('id="christmas-toggle"') && html.includes('class="xmas-backdrop"'))
+  assert.ok(!html.includes('id="campfire-toggle"'))
   assert.ok(html.includes('id="side-toggle"') && html.includes('id="resize-side"') && html.includes('id="resize-settings"'))
   assert.ok(campfire.includes("resize-thread") && campfire.includes("bindResizer"))
   assert.ok(css.includes('[data-edition="christmas"]') && css.includes('.panel-resizer') && css.includes('.side-closed'))

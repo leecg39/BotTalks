@@ -144,6 +144,15 @@ async fn static_ui_headers_and_host_guard() {
     );
     assert_eq!(
         h.client
+            .get(format!("{base}/assets/santareindeer.png"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        h.client
             .get(format!("{base}/assets/selfchat.js"))
             .send()
             .await

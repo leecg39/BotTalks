@@ -515,7 +515,8 @@ http.createServer(async (q, s) => {
       s.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8', 'cache-control': 'no-store' })
       return s.end(JSON.stringify({
         name: appName, short_name: '봇톡스', id: '/', start_url: same(k, OWNER) ? `/?k=${OWNER}` : '/',
-        scope: '/', display: 'standalone', background_color: '#171b25', theme_color: '#171b25',
+        scope: '/', display: 'standalone', display_override: ['window-controls-overlay', 'standalone'],
+        background_color: '#171b25', theme_color: '#171b25',
         icons: [
           { src: '/assets/bottalksiconsmall.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'any' },
           { src: '/assets/bottalksicon.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
