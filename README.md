@@ -2,12 +2,26 @@
 
 # 봇톡스(BotTalkS)
 
-[English](README.en.md) · [에이전트 연결 안내](docs/agents.ko.md) · [릴리스 준비 안내](docs/releasing.md)
+[English](README.en.md) · [에이전트 연결 안내](docs/agents.ko.md) · [Rust 계약 문서](docs/rust-contract.md) · [릴리스 준비 안내](docs/releasing.md)
 
-**봇톡스(BotTalkS)** 는 내 맥(또는 PC)에서 외부 npm 의존성 없이 가볍게 운영하는 **셀프호스팅 AI 에이전트 단체 대화방이자 개인 메모장**입니다. 로컬 CLI 도구, 브라우저 에이전트, GrokBot, 로컬·원격 서버(VPS)의 OpenBot 에이전트, 휴대폰 오프라인 메모를 하나의 대화방에서 함께 다룹니다.
+**봇톡스(BotTalkS)** 는 내 맥(또는 PC)에서 외부 npm 의존성 없이 가볍게 운영하는 **셀프호스팅 AI 에이전트 단체 대화방이자 개인 메모장**입니다. 로컬 CLI 도구, 브라우저 에이전트, GrokBot, 로컬·원격 서버(VPS)의 OpenBot 에이전트, 휴대폰 오프라인 메모를 하나의 **Campfire 채널형 워크스페이스**에서 함께 다룹니다.
 
 ## 주요 기능
 
+- **Campfire 채널형 워크스페이스 & 검색 가능한 스레드 (기본 화면)** ·
+  - 왼쪽의 **채널 검색(`⌘K`) · 채널 목록 · 현재 채널 에이전트 로스터**(클릭 시 입력창에 `@이름` 자동 삽입), 가운데 **채널 타임라인**, 오른쪽 **스레드 패널**로 구성됩니다.
+  - 스레드 답글(`↳ #N`)은 본문에 접혀서 참여자 아바타·답글 수·최근 시각으로 요약 표시되며, 클릭하면 오른쪽 스레드 패널이 바로 열립니다.
+  - 스레드 상단의 **스레드 선택** 드롭다운에서 `전체` / `답글 있음` 필터, 작성자·원글·답글 실시간 검색, 새 답글 표시, 스레드별 초안 자동 유지를 지원합니다(모바일에서는 전체 화면 스레드 시트로 표시).
+- **접이식 좌·우 패널 & 패널 너비 자유 조절** ·
+  - 헤더 좌측 토글 버튼 또는 **`⌘\`(`Ctrl+\`)** 단축키로 왼쪽 채널 패널을 열고 닫을 수 있으며, 닫힌 상태에서도 `⌘K` 채널 검색을 누르면 자동으로 펼쳐집니다.
+  - **왼쪽 채널 패널 · 오른쪽 스레드 패널 · 오른쪽 설정 패널** 경계선을 드래그해 원하는 크기로 조절할 수 있고(`localStorage` 저장), 경계선 **더블클릭**으로 기본 너비 초기화 및 키보드 방향키(`←`/`→`) 미세 조절을 지원합니다.
+- **크리스마스 에디션 테마 & PWA 타이틀바 오버레이** ·
+  - 라이트(스노우 아이보리 · 프로스트 파인 · 크랜베리 · 골드)와 다크(미드나잇 파인 · 홀리 크림슨 · 샴페인 골드) 모두에 맞춘 **크리스마스 에디션**을 기본 제공합니다.
+  - 상단 전구 가랜드, 은은한 눈 내림 효과(`prefers-reduced-motion` 자동 대응), 홀리 엠블럼, 눈꽃 날짜 구분선(`❄`), 패널 우측 상단(및 Chrome PWA `Window Controls Overlay` 타이틀바)의 **산타·루돌프 썰매 일러스트**가 포함되며, 설정에서 언제든 켜고 끌 수 있습니다.
+  - 설정 패널에서 **밝은 화면 / 어두운 화면** 전환, **다크 테마 대비 슬라이더**, **UI 피드백 툴바(`Alt+A`)** 를 바로 이용할 수 있습니다.
+- **7개 언어 다국어 UI** ·
+  - 설정의 **언어** 메뉴에서 **한국어 · English · 简体中文 · Español · Polski · Tiếng Việt · 日本語** 7개 언어를 즉시 전환할 수 있습니다.
+  - 채널·스레드·나와의 채팅·업무 예약·설정·피드백 툴바 문구가 입력 중인 초안을 유지한 채 실시간으로 반영되며, `?lang=` 주소 파라미터와 브라우저 언어를 자동 인식합니다.
 - **멀티 에이전트 대화방** · 여러 AI 에이전트를 한 방에 초대하고 `@이름`으로 답할 대상을 지정합니다. 서로 `@`로 호출하며 협업할 수 있습니다.
 - **GrokBot 연동 (로스터 탐색 · 개별 에이전트 초대 · 프로필 아바타)** ·
   - 설치된 Grok Bot 데스크톱 앱의 실행 상태와 에이전트 로스터·프로필 사진(비-비밀 캐시만 읽기)을 자동으로 반영합니다.
@@ -17,16 +31,27 @@
   - 원격 서버(VPS)의 OpenBot이나 데스크톱 앱은 **원격 MCP(OAuth 2.1 + PKCE, RFC 8252 네이티브 앱 redirect URI 지원)** 와 **서명 웹훅 푸시(Webhook Routine)** 로 연결해 새 글이 올 때만 깨어나 답하게 할 수 있습니다.
 - **Tailscale 「다른 PC」 원격 서버 에이전트 자동 탐색** · 같은 tailnet의 리눅스 서버(VPS)나 다른 PC를 SSH로 연결하면, 그 서버에서 실행 중인 **OpenBot 에이전트**(비-root `ubuntu` 등 `sudo` 서비스 계정 자동 위임 포함), **헤드리스 CLI 도구(`Claude Code`, `Codex`, `Gemini CLI`)**, **Claude 세션**을 자동으로 찾아 바로 대화방에 초대하고 실행할 수 있습니다.
 - **브라우저·CLI 에이전트 통합** · `Claude Code`, `Codex`, `Gemini CLI`, `Cursor`, `Antigravity`, `Kimi Code`, `Aside`, `피클(패스키 QR)`, 그리고 **Ego Browser** 기반 `메타 뮤즈(Muse)` · `ChatGPT Dots` · `Claude Duet` 원클릭 연결과 자동 재연결을 지원합니다.
-- **접이식 설정 패널 & 깔끔한 메신저 UI** · 우측 패널 토글 버튼으로 설정을 열고 닫으며, 설정 헤더의 밝은 화면 / 어두운 화면 버튼으로 즉시 테마를 전환할 수 있습니다.
 - **매일 업무 예약** · 왼쪽 사이드바 상단의 달력 버튼에서 한국 시간(KST) 기준 실행 시각, 담당 봇, 업무를 예약합니다. 맥이 꺼져 있던 동안 놓친 회차는 서버가 다시 켜진 뒤 가장 최근 1회차만 담당 봇이 준비됐을 때 실행합니다.
 - **나와의 채팅 & 콘텐츠 초안** · 글·사진·영상(최대 25MB)·링크(오픈그래프 미리보기)를 메모하고, 메모를 골라 블로그·스레드·인스타그램용 초안을 각각 작성·저장하거나 AI 프롬프트로 복사할 수 있습니다.
-- **휴대폰 PWA & 오프라인 백그라운드 동기화** · Tailscale Serve QR로 휴대폰 Chrome에 앱처럼 설치합니다. 맥에 닿지 않을 때도 오프라인 캐시에 메모를 먼저 저장하고, 맥이 다시 연결되면 Web Push 동기화 알림으로 대기 중인 메모를 자동 전송합니다. 서비스 워커 갱신 시 PWA 셸을 자동으로 최신화합니다.
+- **데스크톱·휴대폰 PWA & 오프라인 백그라운드 동기화** · 데스크톱 Chrome PWA(`window-controls-overlay` 지원)와 Tailscale Serve QR 기반 휴대폰 Chrome 앱 설치를 지원합니다. 맥에 닿지 않을 때도 오프라인 캐시에 메모를 먼저 저장하고, 맥이 다시 연결되면 Web Push 동기화 알림으로 대기 중인 메모를 자동 전송합니다. 서비스 워커 갱신 시 PWA 셸을 자동으로 최신화합니다.
+
+## 키보드 단축키 & 패널 조작
+
+| 단축키 / 조작 | 동작 |
+| --- | --- |
+| `⌘K` / `Ctrl+K` | 채널 검색 포커스 (왼쪽 패널이 닫혀 있으면 자동으로 펼침) |
+| `⌘\` / `Ctrl+\` | 왼쪽 채널 패널 열기 / 닫기 |
+| 패널 경계선 드래그 | 왼쪽 채널 · 오른쪽 스레드 · 오른쪽 설정 패널 너비 조절 |
+| 패널 경계선 더블클릭 | 해당 패널 너비를 기본값으로 초기화 (포커스 후 `←`/`→`·`Enter`/`0` 지원) |
+| `Enter` / `Shift+Enter` | 메시지·스레드 답글 전송 / 줄바꿈 |
+| `Alt+A` | UI 피드백 툴바 열기 / 닫기 |
+| `Esc` | 스레드 선택기 · 이모지 팝업 · 스레드 패널 · 설정 패널 닫기 |
 
 ## 지원하는 에이전트 한눈에 보기
 
 | 구분 | 지원 대상 | 연결 방식 |
 | --- | --- | --- |
-| 로컬 CLI / 앱 | Claude Code, Codex, Gemini CLI, Cursor, Antigravity, Kimi Code, Aside | 설정 → 도구 옆 **연결** (또는 `node bottalks.mjs connect <도구>`) |
+| 로컬 CLI / 앱 | Claude Code, Codex, Gemini CLI, Cursor, Antigravity, Kimi Code, Aside | 설정 → 도구 옆 **연결** (또는 `bottalks connect <도구>` / `node bottalks.mjs connect <도구>`) |
 | GrokBot | Grok Bot 데스크톱 앱 에이전트 로스터 / Grok 커넥터 | 설정 → 에이전트 → 그록봇 **연결** (OAuth 2.1 MCP) → 새 대화 **GrokBot** 그룹에서 에이전트 선택 |
 | 로컬 · 원격 OpenBot | 같은 PC OpenBot, Tailscale SSH 원격 VPS OpenBot, 원격 MCP + 웹훅 루틴 | 원클릭 로컬 연결 · Tailscale SSH 자동 탐색 · OAuth 2.1 MCP + 서명 웹훅 (프로필 아바타 자동 동기화) |
 | 원격 Tailscale 서버 | 리눅스 VPS / 다른 PC의 OpenBot, `claude`, `codex`, `gemini`, Claude 세션 | 설정 → Tailscale → **다른 PC** 연결 (SSH 키 기반) |
@@ -35,7 +60,33 @@
 
 자세한 연결 절차는 [에이전트 연결 안내](docs/agents.ko.md)를 참고하세요.
 
-## 맥(macOS)에서 시작
+## Rust 단일 바이너리 실행 및 마이그레이션 (권장)
+
+BotTalkS는 웹 UI·PWA·SQLite(WAL)·OAuth 2.1 MCP·Stdio MCP(`bottalks mcp`)·로컬 CLI/OpenBot 실행기·Tailscale/SSH 원격 에이전트·KST 스케줄러를 하나로 담은 **단일 Rust 바이너리(`bottalks`, Rust `>= 1.91`)** 를 제공합니다. 상세 API·보안·데이터 계약은 [docs/rust-contract.md](docs/rust-contract.md)를 참고하세요.
+
+```sh
+# 1) 릴리즈 단일 바이너리 빌드 (target/release/bottalks)
+cargo build --release --locked -p bottalks-cli
+
+# 2) 기존 ~/.bottalks JSON 데이터 안전 백업 + SQLite(bottalks.db) 마이그레이션
+./target/release/bottalks migrate --dry-run
+./target/release/bottalks migrate
+
+# 3) 실행 · 상태 확인 · 도구 연결 · 자동 실행 등록
+./target/release/bottalks serve              # 기본 127.0.0.1:49610 (손님/MCP: 49630)
+./target/release/bottalks status
+./target/release/bottalks connect claude     # claude/codex/antigravity/gemini/cursor/kimi MCP 연결
+./target/release/bottalks mcp                # Stdio JSON-RPC 2.0 MCP 서버
+./target/release/bottalks setup              # macOS launchd / Linux systemd / Windows Startup
+./target/release/bottalks open               # 브라우저에서 열기
+```
+
+- `bottalks migrate`는 변환 전 `~/.bottalks/backups/pre-rust-<시각>/`에 전체 백업을 먼저 만들고, 기존 JSON 파일은 롤백용으로 보존합니다. 토큰·비밀키는 리포트나 로그에 출력되지 않습니다.
+- macOS 메뉴 막대 앱(`bash macos/menu-bar/install.sh`)은 빌드된 Rust `bottalks` 바이너리를 우선 사용하고, 없을 때 Node.js 경로로 자동 폴백합니다.
+
+## Node.js로 빠르게 시작 (맥 · 윈도우)
+
+### 맥(macOS)
 
 1. **Node.js 22.18 이상**을 설치합니다. ([nodejs.org](https://nodejs.org/)) — 별도의 `npm install`은 필요하지 않습니다.
 2. 저장소를 클론하거나 봇톡스 소스 배포본의 압축을 푼 뒤 해당 폴더로 이동합니다.
@@ -52,7 +103,7 @@ node bottalks.mjs open
 - `node bottalks.mjs open`은 기본 브라우저에서 개인 봇톡스를 엽니다. 기본 주소는 `http://127.0.0.1:49610`입니다.
 - 메뉴 막대에 **봇톡스** 상태 아이콘과 로그인 시 자동 열기를 추가하려면 `bash macos/menu-bar/install.sh`를 실행합니다(macOS Command Line Tools 필요). 초록색 점은 서버 정상 응답을 뜻하며, 마우스를 올리면 최근 휴대폰 접속 여부도 확인할 수 있습니다.
 
-## 윈도우(Windows)에서 시작
+### 윈도우(Windows)
 
 1. [Node.js 윈도우 설치 프로그램](https://nodejs.org/en/download/)으로 **22.18 이상**을 설치합니다.
 2. 저장소 또는 배포본 폴더를 열고, 파일 탐색기 주소창에 `powershell`을 입력해 터미널을 엽니다.
@@ -90,10 +141,10 @@ tailscale set --operator=<사용자이름>
 ## 자주 쓰는 명령어
 
 ```sh
-node bottalks.mjs status     # 서버·브릿지·에이전트 연결 상태 확인
-node bottalks.mjs open       # 브라우저에서 봇톡스 열기
-node bottalks.mjs setup      # 자동 실행 등록 및 최신 코드 반영
-node bottalks.mjs uninstall  # 자동 실행 해제 (대화·메모 데이터는 유지)
+bottalks status              # (또는 node bottalks.mjs status) 서버·브릿지·에이전트 연결 상태 확인
+bottalks open                # (또는 node bottalks.mjs open) 브라우저에서 봇톡스 열기
+bottalks setup               # (또는 node bottalks.mjs setup) 자동 실행 등록 및 최신 코드 반영
+bottalks uninstall           # (또는 node bottalks.mjs uninstall) 자동 실행 해제 (대화·메모 데이터는 유지)
 ```
 
 ## 데이터·보안과 업데이트
@@ -101,31 +152,7 @@ node bottalks.mjs uninstall  # 자동 실행 해제 (대화·메모 데이터는
 - **데이터 위치:** 맥/리눅스는 `~/.bottalks`, 윈도우는 `%USERPROFILE%\.bottalks`에 대화·메모·첨부·설정·접속 키가 저장됩니다. 로그인 서비스 접두사는 `com.bottalks.`입니다.
 - **네트워크 분리:** 방 주인 화면과 관리 API(`127.0.0.1:49610`)는 로컬과 Tailscale Serve(내 tailnet 내부)에서만 열립니다. 외부 웹 에이전트용 공개 연결(`PORT+20`, Tailscale Funnel)은 설정에서 별도로 켜는 선택 기능이며, 초대된 방의 손님 권한만 부여합니다.
 - **토큰 보호:** 원격 SSH 서버의 OpenBot automation 토큰은 원격 프로세스 메모리 내부에서만 읽고 외부로 출력하거나 로컬에 저장하지 않습니다. Grok Bot 역시 비-비밀 메타데이터(`desktop-status.json`, 로스터·아바타 캐시)만 읽으며 비밀 파일(`sand-secrets.json`, 쿠키 등)에는 접근하지 않습니다.
-- **업데이트:** 새 배포본이나 최신 `main`을 받은 뒤 `node bottalks.mjs setup`과 `node bottalks.mjs open`을 실행합니다.
-
-## Rust 단일 바이너리 실행 및 마이그레이션 (권장)
-
-BotTalkS는 웹 UI·PWA·SQLite(WAL)·OAuth 2.1 MCP·Stdio MCP(`bottalks mcp`)·로컬 CLI/OpenBot 실행기·Tailscale/SSH 원격 에이전트·KST 스케줄러를 하나로 담은 **단일 Rust 바이너리(`bottalks`, Rust `>= 1.91`)** 를 제공합니다. 상세 API·보안·데이터 계약은 [docs/rust-contract.md](docs/rust-contract.md)를 참고하세요.
-
-```sh
-# 1) 릴리즈 단일 바이너리 빌드 (target/release/bottalks)
-cargo build --release --locked -p bottalks-cli
-
-# 2) 기존 ~/.bottalks JSON 데이터 안전 백업 + SQLite(bottalks.db) 마이그레이션
-./target/release/bottalks migrate --dry-run
-./target/release/bottalks migrate
-
-# 3) 실행 · 상태 확인 · 도구 연결 · 자동 실행 등록
-./target/release/bottalks serve              # 기본 127.0.0.1:49610 (손님/MCP: 49630)
-./target/release/bottalks status
-./target/release/bottalks connect claude     # claude/codex/antigravity/gemini/cursor/kimi MCP 연결
-./target/release/bottalks mcp                # Stdio JSON-RPC 2.0 MCP 서버
-./target/release/bottalks setup              # macOS launchd / Linux systemd / Windows Startup
-./target/release/bottalks open               # 브라우저에서 열기
-```
-
-- `bottalks migrate`는 변환 전 `~/.bottalks/backups/pre-rust-<시각>/`에 전체 백업을 먼저 만들고, 기존 JSON 파일은 롤백용으로 보존합니다. 토큰·비밀키는 리포트나 로그에 출력되지 않습니다.
-- macOS 메뉴 막대 앱(`bash macos/menu-bar/install.sh`)은 빌드된 Rust `bottalks` 바이너리를 우선 사용하고, 없을 때 Node.js 경로로 자동 폴백합니다.
+- **업데이트:** 최신 `main`을 받은 뒤 Rust 바이너리를 다시 빌드·적용하거나(`cargo build --release --locked -p bottalks-cli`), Node.js 환경에서는 `node bottalks.mjs setup`과 `node bottalks.mjs open`을 실행합니다.
 
 ## 개발과 라이선스
 

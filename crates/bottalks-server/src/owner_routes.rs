@@ -3201,11 +3201,12 @@ async fn get_setup(
             "why": if ego_bin { Value::Null } else { json!("Ego Browser CLI가 필요합니다.") },
         }),
     );
+    let aside_connected = aside_running || state.paths.home.join("aside-rooms.json").exists();
     agents_obj.insert(
         "aside".to_string(),
         json!({
             "label": "어사이드",
-            "connected": aside_running,
+            "connected": aside_connected,
             "running": aside_running,
             "ready": aside_bin,
             "need": if aside_bin { Value::Null } else { json!("install") },
@@ -3228,7 +3229,12 @@ async fn get_setup(
             .paths
             .home
             .join(format!("{}.json", agent.machine))
-            .exists();
+            .exists()
+            || state
+                .paths
+                .home
+                .join(format!("{}-ego.json", agent.machine))
+                .exists();
         let is_running = browser_seen
             .get(agent.machine)
             .is_some_and(|t| now - *t < 35_000);
