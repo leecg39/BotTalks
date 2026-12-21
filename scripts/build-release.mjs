@@ -20,7 +20,7 @@ const files = [
   '.gitignore', '.mcp.json', '.claude-plugin/marketplace.json', '.claude-plugin/plugin.json',
   '.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/passkey-helper.yml',
   'Cargo.toml', 'Cargo.lock',
-  'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
+  'LICENSE', 'THIRD-PARTY-NOTICES.md', 'CHANGELOG.md', 'README.md',
   'README.en.md', 'release.json', 'package.json', 'config.example.json',
   'docs/agents.ko.md', 'docs/releasing.md', 'docs/rust-contract.md', 'docs/dots-slack-app.yaml',
   'macos/menu-bar/BotTalksMenuBar.swift', 'macos/menu-bar/install.sh',

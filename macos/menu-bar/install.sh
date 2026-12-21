@@ -65,7 +65,7 @@ if [[ ! "$port" =~ ^[0-9]+$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
 fi
 port="$(( 10#$port ))"
 
-app_version="1.0.2"
+app_version="1.1.0"
 if [[ -f "$repo_dir/release.json" ]]; then
   parsed_ver="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$repo_dir/release.json" | head -n 1 || true)"
   if [[ -n "$parsed_ver" ]]; then
