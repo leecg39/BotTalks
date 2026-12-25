@@ -14,6 +14,9 @@ import {
   startPasskeyLogin,
   passkeyStatus,
   cancelPasskeyLogin,
+  cliPasskeyLogin,
+  loginErrorCode,
+  APP_PROOF_MSG,
 } from '../pickle-passkey.mjs'
 
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aigit-pk-test-'))
@@ -189,6 +192,34 @@ test('startPasskeyLogin surfaces structured error codes and cancel stops running
     cancelPasskeyLogin()
     assert.equal(passkeyStatus().active, false)
     assert.equal(passkeyStatus().state, 'idle')
+  } finally {
+    cancelPasskeyLogin()
+    if (prev !== undefined) process.env.AIGIT_PASSKEY_BIN = prev
+    else delete process.env.AIGIT_PASSKEY_BIN
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('app proof rejection is told apart from a passkey rejection', async () => {
+  assert.equal(loginErrorCode('server_rejected', 'HTTP 401: {"detail":"app_proof_required"}'), 'app_proof_required')
+  assert.equal(loginErrorCode('server_rejected', 'HTTP 401: {"detail":"invalid_proof"}'), 'server_rejected')
+  assert.equal(loginErrorCode('network', 'app_proof_required'), 'network')
+  assert.equal(loginErrorCode(undefined, ''), 'unknown')
+
+  const dir = tmpDir(), home = tmpDir()
+  const fake = makeFakeHelper(dir, 'fake-proof.mjs', `
+    console.log(JSON.stringify({ event: 'error', code: 'server_rejected', message: 'HTTP 401: {"detail":"app_proof_required"}' }))
+    process.exit(1)
+  `)
+  const prev = process.env.AIGIT_PASSKEY_BIN
+  process.env.AIGIT_PASSKEY_BIN = fake
+  try {
+    startPasskeyLogin({ home })
+    for (let i = 0; i < 200 && passkeyStatus().active; i++) await new Promise((r) => setTimeout(r, 25))
+    assert.equal(passkeyStatus().state, 'error')
+    assert.equal(passkeyStatus().errorCode, 'app_proof_required')
+    await assert.rejects(cliPasskeyLogin({ home }), { code: 'app_proof_required', message: APP_PROOF_MSG })
   } finally {
     cancelPasskeyLogin()
     if (prev !== undefined) process.env.AIGIT_PASSKEY_BIN = prev

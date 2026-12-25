@@ -71,6 +71,13 @@ export function qrTerminal(text) {
   return rows.join('\n')
 }
 
+// 피클 서버가 공식 앱 증명이 없는 클라이언트를 거절한 경우(2026-12-19~). 패스키·블루투스 문제가 아니라 다시 시도해도 같으므로 따로 구분한다
+export const APP_PROOF_MSG = '피클 서버가 공식 앱 로그인만 허용하고 있어 PC에서 바로 연결할 수 없습니다. 패스키 문제가 아닙니다. 설정 → 웹 연결로 피클을 초대해 주세요.'
+export function loginErrorCode(code, message) {
+  if (code === 'server_rejected' && /\bapp_proof_required\b/.test(String(message || ''))) return 'app_proof_required'
+  return typeof code === 'string' ? code : 'unknown'
+}
+
 export function parseSha256Sums(text, file) {
   for (const raw of String(text || '').split(/\r?\n/)) {
     const m = raw.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i)
@@ -305,7 +312,7 @@ export function startPasskeyLogin({ home = HOME, dir = DIR, onDone, fetchImpl = 
           st.active = false
           st.state = 'error'
           st.qr = null
-          st.errorCode = typeof ev.code === 'string' ? ev.code : 'unknown'
+          st.errorCode = loginErrorCode(ev.code, ev.message)
           st.error = String(ev.message || '').slice(0, 300)
         } else if (ev.event === 'done' && !st.finalizing) {
           st.finalizing = true
@@ -411,7 +418,8 @@ export async function cliPasskeyLogin({ home = HOME, dir = DIR, timeoutSecs = 18
           resolve(ev)
         } else if (ev.event === 'error') {
           settled = true
-          reject(Object.assign(new Error(ev.message || '패스키 로그인에 실패했습니다'), { code: ev.code }))
+          const code = loginErrorCode(ev.code, ev.message)
+          reject(Object.assign(new Error(code === 'app_proof_required' ? APP_PROOF_MSG : ev.message || '패스키 로그인에 실패했습니다'), { code }))
         }
       }
     })
