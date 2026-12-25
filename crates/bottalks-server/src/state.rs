@@ -1311,7 +1311,9 @@ impl AppState {
             extra.push(PeerSession {
                 key: format!("pickle:{full}"),
                 name: full,
-                status: if now - bridges.pickle_seen < 35_000 {
+                status: if now - bridges.pickle_seen < 35_000
+                    && crate::pickle::live_connection(&self.paths.home).unwrap_or(true)
+                {
                     "idle".to_string()
                 } else {
                     "resting".to_string()

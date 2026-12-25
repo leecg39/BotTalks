@@ -21,6 +21,93 @@ use std::sync::atomic::{AtomicU16, Ordering as AtomicOrdering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
+#[tokio::test]
+async fn pickle_passkey_routes_forward_to_owner_authenticated_bridge() {
+    let (h, listener) = loop {
+        let h = spawn_test_servers().await;
+        if let Some(port) = h.owner_port.checked_add(21)
+            && let Ok(listener) = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await
+        {
+            break (h, listener);
+        }
+    };
+    let expected = h.owner_token.clone();
+    let router = axum::Router::new().route(
+        "/passkey/{action}",
+        axum::routing::get(move |headers: HeaderMap| {
+            let expected = expected.clone();
+            async move {
+                assert_eq!(headers["x-agenttalk"].to_str().unwrap(), expected);
+                axum::Json(
+                    json!({ "ok": true, "active": true, "state": "qr", "qr": "<svg></svg>" }),
+                )
+            }
+        })
+        .post(|| async { axum::Json(json!({ "ok": true, "active": true, "state": "preparing" })) }),
+    );
+    let control = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let base = format!("http://127.0.0.1:{}", h.owner_port);
+    let denied = h
+        .client
+        .post(format!("{base}/api/setup/pickle/passkey/start"))
+        .header("x-agenttalk", &h.plugin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 403);
+    let started: Value = h
+        .client
+        .post(format!("{base}/api/setup/pickle/passkey/start"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(started["state"], "preparing");
+    let status: Value = h
+        .client
+        .get(format!("{base}/api/setup/pickle/passkey/status"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["qr"], "<svg></svg>");
+    assert!(!status.to_string().contains(&h.owner_token));
+    control.abort();
+}
+
+#[tokio::test]
+async fn pickle_setup_does_not_confuse_process_heartbeat_with_authenticated_connection() {
+    let h = spawn_test_servers().await;
+    fs::write(
+        h.dir.join("pickle-session.json"),
+        r#"{"login_session_token":"test-only"}"#,
+    )
+    .unwrap();
+    fs::write(h.dir.join("pickle-bridge-status.json"), json!({
+        "state": "app_proof_required", "connected": false, "updatedAt": bottalks_core::models::now_ms(),
+    }).to_string()).unwrap();
+    h.state.bridges.lock().await.pickle_seen = bottalks_core::models::now_ms();
+    let setup: Value = h
+        .client
+        .get(format!("http://127.0.0.1:{}/api/setup", h.owner_port))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(setup["agents"]["pickle"]["running"], true);
+    assert_eq!(setup["agents"]["pickle"]["connected"], false);
+    assert_eq!(setup["agents"]["pickle"]["need"], "app_proof");
+}
+
 struct TestHarness {
     dir: PathBuf,
     owner_port: u16,

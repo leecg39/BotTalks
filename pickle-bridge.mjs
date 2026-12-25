@@ -9,7 +9,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import { PickleClient } from './vendor/openpickle/src/index.ts'
+import { PickleConnection } from './pickle-connection.mjs'
+import { startPickleControl } from './pickle-control.mjs'
 import { ownerName, PORT, HOME } from './settings.mjs'
 
 const SESSION = path.join(HOME, 'pickle-session.json')   // {login_session_token}. 0600. 데스크톱 앱 세션 파일을 가리키지 않는다
@@ -39,14 +40,13 @@ const ownerToken = () => fs.readFileSync(path.join(HOME, 'owner.token'), 'utf8')
 const sleep = (ms) => new Promise((k) => setTimeout(k, ms))
 
 async function api(method, p, { token = ownerToken(), body } = {}) {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(35000) })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
   return j
 }
 
 // ---- 로그인(다리 전용: 패스키 QR) ----
-function saveToken(t) { fs.mkdirSync(HOME, { recursive: true, mode: 0o700 }); fs.writeFileSync(SESSION + '.tmp', JSON.stringify({ login_session_token: t }), { mode: 0o600 }); fs.renameSync(SESSION + '.tmp', SESSION) }
 async function login() {
   const { cliPasskeyLogin } = await import('./pickle-passkey.mjs')
   await cliPasskeyLogin({ home: HOME })
@@ -62,6 +62,7 @@ function fakeClient() {   // 시험용(PICKLE_FAKE=1): 피클 서버 없이 같�
     { id: 'req-login', role: 'agent_request', seq: 503, state: 'pending', request: { kind: 'login', site: 'hostinger.com', service: '호스팅어 (워드프레스)', password: true, methods: ['google', 'github'], method_names: ['구글', 'GitHub'] } }]
   let gave = false
   return { sync: async () => ({ rooms: [{ room_id: 'fake-room', kind: 'character', last_seq: 1 }] }),
+    getCharacter: async () => ({ name: '피클(시험)' }),
     getHistoryDelta: async () => { if (gave) return { items: [], card_states: [] }; gave = true; return { items: cardItems, card_states: [] } },
     getAttachment: async () => ({ bytes: png, contentType: 'image/png' }),
     request: async (m, p, o) => { if (p.endsWith('/live-view')) return { url: 'https://live.example.test/view/abc' }
@@ -71,12 +72,9 @@ function fakeClient() {   // 시험용(PICKLE_FAKE=1): 피클 서버 없이 같�
       push({ event: 'chat', data: { kind: 'assistant', seq: ++seq, text: `<bubble>피클(시험) 받은 글: ${JSON.stringify(text.slice(0, 160))}</bubble>` } })
       push({ event: 'chat', data: { kind: 'responder', state: 'chat_turn_finished' } }) }, 300); return { client_msg_id: clientMsgId } } }
 }
-function client() {
-  if (process.env.PICKLE_FAKE === '1') return fakeClient()
-  if (!fs.existsSync(SESSION)) throw new Error('로그인 전입니다: aigit connect pickle')
-  const { login_session_token: token } = JSON.parse(fs.readFileSync(SESSION, 'utf8'))
-  return new PickleClient({ loginSession: { token, onRotate: (r) => saveToken(r.login_session_token) } })
-}
+let connection = null
+const ready = () => !!connection?.status.connected
+async function waitReady() { while (!ready()) await sleep(1000) }
 
 // ---- 피클 이벤트: 한 줄기만 열어 두고 차례 하나씩 처리한다(피클 방은 하나) ----
 const taken = new Set()   // 차례·듣기가 이미 가져간 글의 seq(따로 올리지 않는다)
@@ -95,14 +93,13 @@ function onEvent(e) {
   if (d.kind === 'activity' && d.state === 'tool' && d.label) turn.tool = d.label
   if ((d.kind === 'responder' && d.state === 'chat_turn_finished') || (d.kind === 'pending' && d.on === false && turn.texts.length)) turn.finish('end')
 }
-// 다른 프로그램이 같은 로그인 줄을 갱신하면 이 다리의 토큰은 버려진다(session_not_found). launchd가 다시 띄우면 파일의 최신 토큰으로 이어진다
-function dead(e) { if (/session_not_found|unauthenticated/.test(String(e?.detail || e?.message))) { log('로그인 세션이 끊김 → 다시 시작해 저장된 세션으로 이어감'); process.exit(1) } }
 let pcRef = null
 async function stream(pc) {
   pcRef = pc
   for (let wait = 2000; ; wait = Math.min(wait * 2, 30000)) {
+    await waitReady()
     try { for await (const e of pc.events()) { wait = 2000; onEvent(e) } log('피클 이벤트 줄기 닫힘, 다시 연결') }
-    catch (e) { log('피클 이벤트 오류', e.message); dead(e) }
+    catch { log('피클 이벤트 연결을 다시 확인합니다') }
     await sleep(wait)
   }
 }
@@ -110,13 +107,15 @@ let chain = Promise.resolve(), asking = 0   // asking: 줄에 있거나 처리 �
 function askPickle(pc, text, h = {}) {   // 차례를 줄 세워 하나씩. h: 이 차례 손잡이(h.cancel이면 시작하지 않음, h.t로 자기 차례만 끝냄)
   const job = chain.then(() => new Promise(async (resolve) => {
     if (h.cancel) return resolve({ texts: [], notes: [] })
+    await waitReady()
+    if (h.cancel) return resolve({ texts: [], notes: [] })
     turn = text == null ? { sentId: null, sentSeq: lastSeq, texts: [], notes: [], lastAt: 0 } : { sentId: crypto.randomUUID(), sentSeq: null, texts: [], notes: [], lastAt: 0 }
     const t = turn; h.t = t
     t.finish = (how = 'other') => { if (t.done) return; t.done = true; t.ended = how; clearInterval(t.idle); clearTimeout(t.timer); if (turn === t) turn = null; resolve(t) }
     t.timer = setTimeout(() => { if (text == null) return t.finish(); t.notes.push(`(피클 답이 ${REPLY_MS / 1000}초 안에 끝나지 않아 여기까지 올립니다${t.tool ? `, 하던 일: ${t.tool}` : ''})`); t.finish('timeout') }, text == null ? 60000 : REPLY_MS)
     t.idle = setInterval(() => { if (t.texts.length && Date.now() - t.lastAt > 25000) t.finish('idle') }, 2000)   // 끝 신호를 놓쳤을 때
     if (text == null) return   // 듣기만
-    try { if (h.att?.length || h.ctx) await pc.request('POST', `/api/rooms/${encodeURIComponent(ROOM)}/messages`, { body: { text, client_msg_id: t.sentId, in_call: false, ...(h.att?.length ? { attachments: h.att } : {}), ...(h.ctx ? { context: h.ctx } : {}) } }); else await pc.sendMessage(ROOM, text, { clientMsgId: t.sentId }) } catch (e) { dead(e); t.notes.push(`(피클에 보내지 못함: ${e.message})`); t.finish() }
+    try { if (h.att?.length || h.ctx) await pc.request('POST', `/api/rooms/${encodeURIComponent(ROOM)}/messages`, { body: { text, client_msg_id: t.sentId, in_call: false, ...(h.att?.length ? { attachments: h.att } : {}), ...(h.ctx ? { context: h.ctx } : {}) } }); else await pc.sendMessage(ROOM, text, { clientMsgId: t.sentId }) } catch (e) { t.notes.push(`(피클에 보내지 못함: ${e.message})`); t.finish() }
   }))
   asking++; job.finally(() => asking--).catch(() => {})
   chain = job.catch(() => {})
@@ -132,6 +131,7 @@ async function seat(pc, s) {
   backfillChosen(pc)
   rooms.set(s.room, { tok, at: Date.now(), solo: !!s.solo })
   for (let fails = 0; ;) {
+    await waitReady()
     let x
     try { x = await api('GET', `${base}/wait`, { token: tok }); fails = 0 } catch (e) { if (++fails > 5) break; await sleep(3000); continue }
     if (x.state === 'wait') continue
@@ -338,7 +338,7 @@ async function flushFree() {
 }
 const retryCards = new Map()   // 일시 실패한 카드 재시도 큐(id → { it, tries }, 최대 5회)
 async function watchCards(pc) {
-  if (watching || !ROOM) return; watching = true
+  if (watching || !ROOM || !ready()) return; watching = true
   try {
     for (const [id, ent] of [...retryCards]) {
       if (posted.has(id)) { retryCards.delete(id); continue }
@@ -421,8 +421,22 @@ async function run() {
   fs.writeFileSync(LOCK, String(process.pid), { mode: 0o600 })
   process.on('exit', () => { try { if (fs.readFileSync(LOCK, 'utf8') === String(process.pid)) fs.unlinkSync(LOCK) } catch {} })
   for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => process.exit(0))
-  const pc = client()
-  const sy = await pc.sync()   // 로그인 확인(실패하면 여기서 멈춤)
+  const fake = process.env.PICKLE_FAKE === '1'
+  connection = new PickleConnection({ home: HOME,
+    ...(fake ? { factory: () => fakeClient(), readSession: () => 'test-only' } : {}),
+    onState: st => log('피클 연결 상태', st.state, st.why || ''),
+  })
+  process.on('exit', () => connection.stop())
+  await startPickleControl({ home: HOME, port: PORT + 21, onLogin: async () => {
+    await connection.tick()
+    if (!ready()) throw new Error(connection.status.why || '피클 연결을 확인하지 못했습니다.')
+    return '피클을 연결했습니다. 다음 로그인과 일시적인 연결 끊김도 자동으로 복구합니다.'
+  } })
+  log('피클 자동 연결 대기 시작')
+  // Keep the control service alive even before the first login or while offline.
+  ;(async () => { for (;;) { try { await connection.tick() } catch { log('피클 연결 상태 저장 실패') } await sleep(2000) } })()
+  await waitReady()
+  const pc = connection.client, sy = connection.syncResult
   ROOM ||= (sy.rooms || []).find((x) => x.kind === 'character')?.room_id
   if (!ROOM) throw new Error('내 피클 방을 찾지 못했습니다')
   lastSeq = (sy.rooms || []).find((x) => x.room_id === ROOM)?.last_seq ?? 0   // 다리를 켠 뒤 생긴 카드부터 올린다
@@ -437,8 +451,9 @@ async function run() {
   setInterval(() => watchCards(pc), 60000)   // 안전망 폴링(12-02: 15→60초로 늦춤). 실시간은 이벤트 줄기가 'room' 이벤트로 바로 watchCards를 돌린다. PC 상시 연결 시 피클 서버 호출을 4분의 1로 줄임
   setInterval(flushFree, 4000)
   for (;;) {
+    await waitReady()
     try { const { seats: list, answers } = await api('GET', '/api/pickle'); for (const a of answers || []) answer(pc, a).catch((e) => log('카드 답 처리 실패', e.message)); for (const s of list) { const r = rooms.get(s.room); if (r) r.solo = !!s.solo }   // 방 인원이 바뀌면 혼자 있는 방 표시도 따라감
-    for (const s of list) if (!seats.has(s.pid)) { seats.set(s.pid, true); api('POST', '/api/desk', { body: { got: [{ room: s.room, pid: s.pid }] } }).catch(() => {}); seat(pc, s) } }
+    for (const s of list) if (!seats.has(s.pid)) { seats.set(s.pid, true); api('POST', '/api/desk', { body: { got: [{ room: s.room, pid: s.pid }] } }).catch(() => {}); seat(pc, s).catch(() => { log('피클 자리 연결 재시도', s.room); seats.delete(s.pid); rooms.delete(s.room) }) } }
     catch (e) { log('대화방 서버 연결 실패', e.message) }
     await sleep(3000)
   }
@@ -447,6 +462,7 @@ async function status() {
   console.log('로그인:', fs.existsSync(SESSION) ? '다리 전용 세션 있음' : '없음(aigit connect pickle)')
   try { await api('GET', '/api/hello', {}); console.log('대화방 서버: 연결됨') } catch (e) { console.log('대화방 서버:', e.message) }
   try { const pid = Number(fs.readFileSync(LOCK, 'utf8')); process.kill(pid, 0); console.log('다리:', `돌고 있음(pid ${pid})`) } catch { console.log('다리: 멈춤') }
+  try { const st = JSON.parse(fs.readFileSync(path.join(HOME, 'pickle-bridge-status.json'), 'utf8')); console.log('실제 연결:', Date.now() - st.updatedAt < 35000 && st.connected ? '연결됨' : st.why || '연결 확인 중') } catch { console.log('실제 연결: 확인 필요') }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
