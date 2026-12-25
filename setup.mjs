@@ -18,6 +18,7 @@ import { openBotStore, testOpenBotWebhook } from './openbot-webhook.mjs'
 import { readOpenBotConnection } from './openbot-bridge.mjs'
 import { readGrokBotInfo } from './grok-bot.mjs'
 import { webStore } from './webguest.mjs'
+import { pickleSessionAvailable, readPickleConnectionStatus } from './pickle-connection.mjs'
 
 const NODE = process.execPath
 const toolID = BOTTALKS_DISTRIBUTION ? 'bottalks' : 'aigit'
@@ -118,7 +119,7 @@ function browserState(service) {
     why: configured ? null : '연결을 누르면 Ego Browser에서 자동으로 탭을 열고 연결합니다.',
   }
 }
-export const pickleLogged = () => fs.existsSync(path.join(HOME, 'pickle-session.json'))
+export const pickleLogged = () => pickleSessionAvailable(HOME)
 export const dotsReady = () => { try { return !!JSON.parse(fs.readFileSync(path.join(HOME, 'dots.json'), 'utf8')).channel } catch { return false } }
 export function openbotLocalState() {
   const conn = readOpenBotConnection()
@@ -370,6 +371,7 @@ export async function statusData() {
     agents: Object.fromEntries(Object.entries(states).map(([k, state]) => [k, {
       label: SERVICES[k].label, connected: installed(k), running: running(k),
       ready: state.ok, need: state.need || null, why: state.why || null,
+      ...(k === 'pickle' ? readPickleConnectionStatus(HOME) || {} : {}),
     }])),
     tools: Object.fromEntries(Object.keys(TOOLS).map((k) => [k, { label: TOOLS[k].label, ...toolState(k) }])),
     openbot: openbotState(),

@@ -882,7 +882,8 @@ else if(a&&a.connected){const w=E('span','on');w.append(E('span','dot '+(a.runni
 else if(k==='dots'&&DSTEP){right=cbtn(S.cancel,0,()=>{DSTEP=0;DMS=null;SMSG=null;drawSet()});sub=null}
 else if(k==='dots'&&ego&&ego.ready){sub=LANG==='ko'?(ego.why||S.dotsNeed):S.dotsNeed;const w=E('span','on');w.append(cbtn(S.viaSlack,0,()=>{DSTEP=1;drawSet()}),cbtn(S.connect,1,()=>act('connect',{name:'dots-ego'},'dots')));right=w}
 else if(k==='dots'){sub=LANG==='ko'?(ego?.why||S.dotsEgoNeed):S.dotsEgoNeed;const w=E('span','on');w.append(cbtn(S.viaSlack,0,()=>{DSTEP=1;drawSet()}),cbtn(S.recheck,0,()=>{SET=null;loadSet()}));right=w}
-else if(k==='pickle'&&a.need==='login'){sub=PK?null:S.pkSub;right=PK?cbtn(S.cancel,0,pkCancel):cbtn(S.connect,1,pkStart)}
+else if(k==='pickle'&&['login','app_proof'].includes(a.need)){sub=PK?null:(a.why||S.pkSub);right=PK?cbtn(S.cancel,0,pkCancel):cbtn(S.connect,1,pkStart)}
+else if(k==='pickle'&&a.running&&!a.connected){sub=a.why;right=cbtn(S.recheck,0,()=>{SET=null;loadSet()})}
 else if(a.need){
   if(LANG!=='ko'){
     if(a.need==='node')sub=ui().node

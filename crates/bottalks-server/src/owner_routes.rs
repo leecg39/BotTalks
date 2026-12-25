@@ -3167,7 +3167,6 @@ async fn get_setup(
         "webhook": ob_wh,
     });
 
-    let pickle_logged = state.paths.home.join("pickle-session.json").exists();
     let ego_bin = std::env::var_os("EGO_BROWSER_BIN")
         .filter(|s| !s.is_empty())
         .is_some()
@@ -3181,14 +3180,7 @@ async fn get_setup(
     let mut agents_obj = serde_json::Map::new();
     agents_obj.insert(
         "pickle".to_string(),
-        json!({
-            "label": "피클",
-            "connected": pickle_logged,
-            "running": pickle_running,
-            "ready": pickle_logged,
-            "need": if pickle_logged { Value::Null } else { json!("login") },
-            "why": Value::Null,
-        }),
+        crate::pickle::agent_status(&state.paths.home, pickle_running),
     );
     agents_obj.insert(
         "muse".to_string(),
@@ -3821,7 +3813,7 @@ async fn post_setup_connect(
             })))
         }
         "pickle" => {
-            if !state.paths.home.join("pickle-session.json").exists() {
+            if !crate::pickle::logged_in(&state.paths.home) {
                 return Err(ApiError::bad("피클 로그인이 먼저 필요합니다."));
             }
             Ok(json_no_store(
@@ -4073,17 +4065,23 @@ async fn post_setup_dots_pick(
     })))
 }
 
-async fn post_setup_pickle_passkey_start(_owner: ExtractOwner) -> Result<Response, ApiError> {
-    Ok(json_no_store(json!({
-        "ok": false,
-        "active": false,
-        "state": "error",
-        "errorCode": "unavailable",
-        "error": "피클 패스키 로그인은 macOS 전용 브리지(pickle-bridge)를 통해 진행해 주세요.",
-    })))
+async fn post_setup_pickle_passkey_start(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, ApiError> {
+    Ok(json_no_store(
+        crate::pickle::passkey_request(state.port, state.tokens.owner_secret().expose(), "start")
+            .await,
+    ))
 }
 
-async fn post_setup_pickle_passkey_cancel(_owner: ExtractOwner) -> Result<Response, ApiError> {
+async fn post_setup_pickle_passkey_cancel(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, ApiError> {
+    let _ =
+        crate::pickle::passkey_request(state.port, state.tokens.owner_secret().expose(), "cancel")
+            .await;
     Ok(json_no_store(
         json!({ "ok": true, "active": false, "state": "idle" }),
     ))
@@ -4093,7 +4091,13 @@ async fn get_setup_pickle_passkey_status(
     _owner: ExtractOwner,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
-    let logged_in = state.paths.home.join("pickle-session.json").exists();
+    let status =
+        crate::pickle::passkey_request(state.port, state.tokens.owner_secret().expose(), "status")
+            .await;
+    if status["ok"] == true {
+        return Ok(json_no_store(status));
+    }
+    let logged_in = crate::pickle::logged_in(&state.paths.home);
     Ok(json_no_store(json!({
         "ok": true,
         "active": false,

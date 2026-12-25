@@ -3,6 +3,7 @@ pub mod extractors;
 pub mod guest_server;
 pub mod link_preview;
 pub mod owner_routes;
+pub mod pickle;
 pub mod push;
 pub mod state;
 

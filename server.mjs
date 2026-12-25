@@ -24,6 +24,7 @@ import { startWebGuest, webStore, WEB_MUX, PRESETS, guestOf } from './webguest.m
 import { openBotStore, testOpenBotWebhook, validateConfigInput } from './openbot-webhook.mjs'
 import { readGrokBotInfo, findGrokBotAvatar } from './grok-bot.mjs'
 import { startPasskeyLogin, passkeyStatus, cancelPasskeyLogin } from './pickle-passkey.mjs'
+import { readPickleConnectionStatus } from './pickle-connection.mjs'
 const DIR = import.meta.dirname, RPORT = PORT + 1
 const releaseBrand = BOTTALKS_DISTRIBUTION ? JSON.parse(fs.readFileSync(path.join(DIR, 'release.json'), 'utf8')) : null
 const appName = releaseBrand?.displayName || '봇톡스(BotTalkS)'
@@ -220,7 +221,7 @@ const writeOrder = (ids) => { fs.writeFileSync(ORDER + '.tmp', JSON.stringify({ 
 const desks = new Set(); let deskSeen = 0
 // 피클(2026-12-01): 세션이 아닌 프로그램 참가자. 초대는 크루 세션이 아니라 피클 다리(pickle-bridge.mjs)가 /api/pickle 로 받아 간다
 const PICKLE = 'pickle'; let pickleSeen = 0
-const pickleMachine = () => ({ id: PICKLE, label: '피클', error: null, sessions: !pickleSeen && !profiles().pickle ? [] : [{ name: '피클 - ' + (profiles().pickle?.name || '피클'), status: Date.now() - pickleSeen < 35000 ? 'idle' : 'resting', program: true }] })
+const pickleMachine = () => ({ id: PICKLE, label: '피클', error: null, sessions: !pickleSeen && !profiles().pickle ? [] : [{ name: '피클 - ' + (profiles().pickle?.name || '피클'), status: Date.now() - pickleSeen < 35000 && (readPickleConnectionStatus(HOME)?.connected ?? true) ? 'idle' : 'resting', program: true }] })
 // 메타 뮤즈(12-01): 피클과 같은 프로그램 참가자. 뮤즈 다리(muse-bridge.mjs)가 Ego Browser의 muse.ai 화면으로 대화한다
 const MUSE = 'muse'; let museSeen = 0
 const museMachine = () => ({ id: MUSE, label: '뮤즈', error: null, sessions: !museSeen && !profiles().muse ? [] : [{ name: '뮤즈 - ' + (profiles().muse?.name || '뮤즈'), status: Date.now() - museSeen < 35000 ? 'idle' : 'resting', program: true }] })
