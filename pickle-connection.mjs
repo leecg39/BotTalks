@@ -8,7 +8,7 @@ const WHY = {
   connected: null,
   reconnecting: '피클 연결이 끊겨 자동으로 다시 연결하고 있습니다.',
   auth_required: '피클 로그인이 만료되었습니다. 패스키로 다시 로그인해 주세요.',
-  app_proof_required: '피클 서버가 앱 인증을 요구합니다. 피클 앱에서 계정을 확인한 뒤 다시 연결해 주세요.',
+  app_proof_required: '피클 서버가 공식 앱 로그인만 허용하고 있습니다. 아래 「웹 연결」로 피클을 초대해 주세요.',
   stopped: '피클 브리지가 멈췄습니다.',
 }
 

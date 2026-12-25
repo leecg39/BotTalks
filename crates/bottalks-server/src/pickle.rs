@@ -73,7 +73,7 @@ pub fn agent_status(home: &Path, heartbeat: bool) -> Value {
         "app_proof_required" => (
             Some("app_proof"),
             Some(
-                "피클 서버가 앱 인증을 요구합니다. 피클 앱에서 계정을 확인한 뒤 다시 연결해 주세요.",
+                "피클 서버가 공식 앱 로그인만 허용하고 있습니다. 아래 「웹 연결」로 피클을 초대해 주세요.",
             ),
         ),
         "connecting" | "reconnecting" => (None, Some("피클 연결을 자동으로 복구하고 있습니다.")),
