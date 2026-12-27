@@ -26,7 +26,8 @@ export function readPickleConnectionStatus(home) {
   const state = !pickleSessionAvailable(home) ? 'waiting_login' : fresh && Object.hasOwn(WHY, st.state) ? st.state : 'stopped'
   const connected = running && state === 'connected' && st.connected === true
   return { connected, ready: connected, running, state, autoConnect: running,
-    need: state === 'app_proof_required' ? 'app_proof' : ['waiting_login', 'auth_required'].includes(state) ? 'login' : !running ? 'bridge' : null,
+    // 멈춘 브리지는 need를 비운다. 설정 화면이 「연결」을 보여 주고, 누르면 브리지를 다시 등록해 띄운다
+    need: state === 'app_proof_required' ? 'app_proof' : ['waiting_login', 'auth_required'].includes(state) ? 'login' : null,
     why: WHY[state],
   }
 }

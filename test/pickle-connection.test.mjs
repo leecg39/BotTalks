@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { PickleConnection } from '../pickle-connection.mjs'
+import { PickleConnection, readPickleConnectionStatus } from '../pickle-connection.mjs'
 
 function fixture(t, factory) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bottalks-pickle-'))
@@ -163,4 +163,28 @@ test('stopping a bridge during a pending health probe cannot resurrect it', asyn
   await pending
   assert.equal(c.status.state, 'stopped')
   assert.equal(c.status.connected, false)
+})
+
+// 설정 화면은 need가 있으면 「연결」 대신 「다시 확인」만 보여 준다. 로그인이 남은 채 멈춘 브리지는
+// 「연결」로 다시 띄울 수 있어야 하므로 need를 비우고 이유만 알린다.
+test('a stopped bridge with a saved login stays reconnectable from Settings', async t => {
+  const { c, home, session } = fixture(t, () => ({ sync: async () => syncResult }))
+  const write = (state, updatedAt) => fs.writeFileSync(path.join(home, 'pickle-bridge-status.json'), JSON.stringify({ state, connected: state === 'connected', updatedAt }))
+  assert.equal(readPickleConnectionStatus(home), null)
+  session('saved-login')
+  await c.tick()
+  c.stop()
+  write('stopped', Date.now())
+  for (const age of [0, 60000]) {
+    if (age) write('connected', Date.now() - age) // 종료를 기록하지 못하고 죽은 브리지
+    const st = readPickleConnectionStatus(home)
+    assert.deepEqual([st.state, st.connected, st.running, st.need], ['stopped', false, false, null])
+    assert.ok(st.why)
+  }
+  write('app_proof_required', Date.now())
+  assert.equal(readPickleConnectionStatus(home).need, 'app_proof')
+  write('connected', Date.now())
+  assert.equal(readPickleConnectionStatus(home).connected, true)
+  fs.unlinkSync(path.join(home, 'pickle-session.json'))
+  assert.equal(readPickleConnectionStatus(home).need, 'login')
 })
