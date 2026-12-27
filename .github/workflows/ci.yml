@@ -50,6 +50,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Build CLI for loopback integration tests
+        run: cargo build -p bottalks-cli --locked
+
       - name: Run legacy Node test suite
         run: npm test
 

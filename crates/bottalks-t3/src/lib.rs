@@ -1,0 +1,348 @@
+//! A single local T3 installation, with one operator-selected project.
+mod oauth;
+use oauth::OAuth;
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::Duration;
+use url::Url;
+
+const INVALID: &str = "T3 응답 형식을 확인할 수 없습니다.";
+const AUTH: &str = "T3 연결을 다시 승인하세요.";
+const NETWORK: &str = "T3 서버가 응답하지 않습니다. 연결을 확인하세요.";
+const MAX_BODY: usize = 4 * 1024 * 1024;
+const LIST: &str = "t3_thread_list";
+const READ: &str = "t3_thread_read";
+const LAUNCH: &str = "t3_thread_launch";
+
+pub struct Connector {
+    http: Client,
+    auth: OAuth,
+    origin: String,
+    project: String,
+    write: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub title: String,
+    pub status: Status,
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Running,
+    NeedsInput,
+    Done,
+    Failed,
+    Unknown,
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+fn thread_url(link: &str, id: &str) -> Option<String> {
+    let u = Url::parse(link).ok()?;
+    let p: Vec<_> = u.path_segments()?.collect();
+    let env = match (u.scheme(), u.host_str(), p.as_slice()) {
+        ("t3-thread", Some("v2"), [env, t]) if *t == id => env,
+        ("https", Some("app.t3.codes"), ["threads", env, t]) if *t == id => env,
+        _ => return None,
+    };
+    valid_id(env).then(|| format!("https://app.t3.codes/threads/{env}/{id}"))
+}
+
+fn parse_thread(v: &Value, project: &str) -> Result<Thread, String> {
+    let id = v["threadId"]
+        .as_str()
+        .filter(|x| valid_id(x))
+        .ok_or(INVALID)?;
+    if v["projectId"] != project {
+        return Err("허용된 T3 프로젝트가 아닙니다.".into());
+    }
+    let status = match v["status"].as_str().unwrap_or_default() {
+        "running" | "waiting"
+            if v["waitingForInput"] == true
+                || v["pendingRequestCount"].as_u64().unwrap_or_default() > 0 =>
+        {
+            Status::NeedsInput
+        }
+        "preparing" | "queued" | "starting" | "running" => Status::Running,
+        "waiting" => Status::NeedsInput,
+        "completed" => Status::Done,
+        "cancelled" | "failed" | "interrupted" | "rolled_back" => Status::Failed,
+        _ => Status::Unknown,
+    };
+    Ok(Thread {
+        id: id.into(),
+        title: v["title"]
+            .as_str()
+            .unwrap_or("T3 Code")
+            .chars()
+            .take(160)
+            .collect(),
+        status,
+        url: v["link"].as_str().and_then(|s| thread_url(s, id)),
+        summary: None,
+    })
+}
+
+impl Connector {
+    pub fn new(port: u16, project: &str, write: bool) -> Result<Self, String> {
+        if port == 0 || !valid_id(project) {
+            return Err("T3 포트와 프로젝트 ID를 확인하세요.".into());
+        }
+        let http = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| NETWORK)?;
+        Ok(Self {
+            http,
+            auth: OAuth::default(),
+            origin: format!("http://127.0.0.1:{port}"),
+            project: project.into(),
+            write,
+        })
+    }
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+    pub fn writable(&self) -> bool {
+        self.write
+    }
+    pub async fn connected(&self) -> bool {
+        self.auth.token().await.is_some()
+    }
+    pub async fn begin(&self, port: u16) -> Result<String, String> {
+        self.auth
+            .begin(
+                &self.http,
+                &self.origin,
+                &format!("http://127.0.0.1:{port}/api/t3/callback"),
+                self.write,
+            )
+            .await
+    }
+    pub async fn finish(
+        &self,
+        state: &str,
+        code: &str,
+        issuer: Option<&str>,
+    ) -> Result<(), String> {
+        self.auth
+            .finish(&self.http, &self.origin, state, code, issuer)
+            .await
+    }
+    pub async fn disconnect(&self) {
+        self.auth.clear().await
+    }
+    async fn rpc(
+        &self,
+        token: &str,
+        session: &mut Option<String>,
+        body: Value,
+    ) -> Result<Value, String> {
+        let mut request = self
+            .http
+            .post(format!("{}/mcp", self.origin))
+            .bearer_auth(token)
+            .header("accept", "application/json, text/event-stream")
+            .header("T3-Mode-Limit", "approval-required/default");
+        if body["method"] != "initialize" {
+            request = request.header("mcp-protocol-version", "2025-06-18");
+        }
+        if let Some(id) = session.as_ref() {
+            request = request.header("mcp-session-id", id);
+        }
+        let mut response = request.json(&body).send().await.map_err(|_| NETWORK)?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.disconnect().await;
+            return Err(AUTH.into());
+        }
+        if !response.status().is_success() {
+            return Err("T3에서 요청을 거부했습니다. 권한을 확인하세요.".into());
+        }
+        if let Some(s) = response.headers().get("mcp-session-id") {
+            *session = Some(s.to_str().map_err(|_| INVALID)?.into());
+        }
+        if body["id"].is_null() {
+            return Ok(Value::Null);
+        }
+        let mut buf = Vec::new();
+        let stream = response
+            .headers()
+            .get("content-type")
+            .is_some_and(|h| h.as_bytes().starts_with(b"text/event-stream"));
+        while let Some(chunk) = response.chunk().await.map_err(|_| NETWORK)? {
+            if buf.len() + chunk.len() > MAX_BODY {
+                return Err(INVALID.into());
+            }
+            buf.extend_from_slice(&chunk);
+            if stream && let Some(reply) = stream_reply(&buf, &body["id"]) {
+                return reply;
+            }
+        }
+        let result: Value = serde_json::from_slice(&buf).map_err(|_| INVALID)?;
+        rpc_result(result, &body["id"])
+    }
+    async fn call(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.auth.token().await.ok_or(AUTH)?;
+        let mut sid = None;
+        self.rpc(&token,&mut sid,json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"bottalks","version":env!("CARGO_PKG_VERSION")}
+        }})).await?;
+        self.rpc(
+            &token,
+            &mut sid,
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        )
+        .await?;
+        let mut reply=self.rpc(&token,&mut sid,json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}})).await?;
+        if reply["isError"] == true {
+            return Err("T3 작업 요청이 거절됐습니다. 프로젝트와 권한을 확인하세요.".into());
+        }
+        if reply["structuredContent"].is_object() {
+            return Ok(reply["structuredContent"].take());
+        }
+        serde_json::from_str(reply["content"][0]["text"].as_str().ok_or(INVALID)?)
+            .map_err(|_| INVALID.into())
+    }
+    pub async fn list(&self, request: Option<&str>) -> Result<Vec<Thread>, String> {
+        let mut args = json!({"projectId":self.project,"limit":100});
+        if let Some(id) = request {
+            args["clientRequestId"] = json!(id);
+        }
+        let res = self.call(LIST, args).await?;
+        if res["projectId"] != self.project {
+            return Err(INVALID.into());
+        }
+        res["threads"]
+            .as_array()
+            .ok_or(INVALID)?
+            .iter()
+            .map(|v| {
+                let mut row = v.clone();
+                if row.get("projectId").is_none() {
+                    row["projectId"] = json!(self.project);
+                }
+                parse_thread(&row, &self.project)
+            })
+            .collect()
+    }
+    pub async fn read(&self, id: &str) -> Result<Thread, String> {
+        if !valid_id(id) {
+            return Err(INVALID.into());
+        }
+        let res = self
+            .call(
+                READ,
+                json!({"threadId":id,"view":"messages","limit":12,"maxCharsPerItem":3000}),
+            )
+            .await?;
+        let mut thread = parse_thread(&res["thread"], &self.project)?;
+        if thread.id != id {
+            return Err(INVALID.into());
+        }
+        if thread.status == Status::Done {
+            thread.summary = res["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|i| {
+                    i["createdBy"] == "agent"
+                        && i["text"].is_string()
+                        && i["runId"].is_string()
+                        && i["visibility"].as_str().is_none_or(|v| v == "local")
+                        && i["senderThreadId"].is_null()
+                        && i["runId"] == res["thread"]["latestRunId"]
+                        && i["sourceThreadId"].as_str().is_none_or(|s| s == id)
+                })
+                .max_by_key(|i| i["position"].as_u64())
+                .and_then(|i| i["text"].as_str())
+                .map(|s| s.chars().take(3000).collect());
+        }
+        Ok(thread)
+    }
+    pub async fn launch(&self, prompt: &str, request: &str) -> Result<Thread, String> {
+        if !self.write || prompt.trim().is_empty() || prompt.chars().count() > 8000 {
+            return Err("실행 권한과 요청 내용을 확인하세요.".into());
+        }
+        let title = format!("BotTalks · {}", request.chars().take(8).collect::<String>());
+        let args = json!({
+            "projectId": self.project, "clientRequestId": request, "title": title,
+            "runtimeMode": "approval-required", "workspaceStrategy": {"type":"worktree"},
+            "message": prompt
+        });
+        let res = self.call(LAUNCH, args).await?;
+        let mut t = parse_thread(&res, &self.project)?;
+        t.title = title;
+        Ok(t)
+    }
+}
+
+fn rpc_result(mut reply: Value, id: &Value) -> Result<Value, String> {
+    if reply["id"] != *id || !reply["result"].is_object() {
+        return Err(INVALID.into());
+    }
+    Ok(reply["result"].take())
+}
+
+fn stream_reply(data: &[u8], id: &Value) -> Option<Result<Value, String>> {
+    let input = std::str::from_utf8(data).ok()?;
+    for line in input.lines() {
+        let Some(text) = line.strip_prefix("data:") else {
+            continue;
+        };
+        if let Ok(reply) = serde_json::from_str::<Value>(text)
+            && reply["id"] == *id
+        {
+            return Some(rpc_result(reply, id));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn threads_stay_in_scope() {
+        let row = json!({"projectId":"alpha","threadId":"th","status":"waiting","link":"t3-thread://v2/env/th"});
+        assert!(parse_thread(&row, "beta").is_err());
+        let t = parse_thread(&row, "alpha").unwrap();
+        assert_eq!(t.status, Status::NeedsInput);
+        let pending =
+            json!({"projectId":"alpha","threadId":"th","status":"running","pendingRequestCount":1});
+        assert_eq!(
+            parse_thread(&pending, "alpha").unwrap().status,
+            Status::NeedsInput
+        );
+        assert_eq!(
+            t.url.as_deref(),
+            Some("https://app.t3.codes/threads/env/th")
+        );
+        assert!(thread_url("https://evil.invalid/threads/env/th", "th").is_none());
+        assert!(thread_url("t3-thread://v2/env/another", "th").is_none());
+        assert!(Connector::new(9, "bad?a", true).is_err());
+    }
+    #[test]
+    fn event_stream_matches_id() {
+        let data = b"event: message\ndata: {\"id\":2,\"result\":{\"ok\":true}}\n\n";
+        assert!(stream_reply(data, &json!(1)).is_none());
+        assert_eq!(stream_reply(data, &json!(2)).unwrap().unwrap()["ok"], true);
+    }
+}

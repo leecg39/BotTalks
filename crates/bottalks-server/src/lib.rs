@@ -5,6 +5,7 @@ pub mod link_preview;
 pub mod owner_routes;
 pub mod push;
 pub mod state;
+mod t3_routes;
 
 use bottalks_core::config::AppPaths;
 use std::net::SocketAddr;

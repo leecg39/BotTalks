@@ -1,6 +1,6 @@
 // Default channel layout. The ordinary message stream stays authoritative.
 // A reply starts with a visible ↳ #N reference, also readable by older clients.
-window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, region, current, toggleSet, closeSet, icon, refresh }) {
+window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, region, current, toggleSet, closeSet, icon, refresh, enableDev }) {
   const root = document.documentElement
   const active = () => root.classList.contains('campfire')
   const side = document.querySelector('.side')
@@ -139,9 +139,14 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
   let rows = new Map(), responses = new Map()
   const key = () => roomId + ':' + selected
   const mobile = matchMedia('(max-width: 999px)')
+  const dev = enableDev ? window.setupT3?.({
+    api, E, button, history, form, region, refresh,
+    source: () => ({ room:roomId, n:selected, text:rows.get(selected)?.m.text }),
+  }) : null
   function setPicker(open, focus = true) {
     picker.hidden = !open
     history.inert = form.inert = open
+    dev?.cover(open)
     choose.setAttribute('aria-expanded', String(open))
     if (open) {
       filterThreads(false)
@@ -255,6 +260,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
     if (draft.value) drafts.set(key(), draft.value)
     else drafts.delete(key())
     rows.get(selected)?.node.classList.remove('cf-selected')
+    dev?.close()
     selected = 0
     panel.hidden = true
     threadButton.setAttribute('aria-expanded', 'false')
@@ -367,6 +373,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
     label(settings,camp().settings)
     label(emoji,camp().emoji)
     label(mention,camp().mention)
+    dev?.labels(camp().thread)
     panel.ariaLabel = camp().thread
     threadTitle.textContent = picker.ariaLabel = camp().select
     findThread.placeholder = findThread.ariaLabel = camp().find

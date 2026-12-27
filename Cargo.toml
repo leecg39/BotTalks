@@ -3,6 +3,7 @@ resolver = "2"
 exclude = ["passkey"]
 members = [
     "crates/bottalks-core",
+    "crates/bottalks-t3",
     "crates/bottalks-scheduler",
     "crates/bottalks-connectors",
     "crates/bottalks-agents",

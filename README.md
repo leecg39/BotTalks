@@ -5,7 +5,7 @@
 
 # 봇톡스(BotTalkS) — v1.1.0 Christmas Edition 🎄
 
-[English](README.en.md) · [버전별 README](docs/releases/README.md) · [변경 이력(CHANGELOG)](CHANGELOG.md) · [에이전트 연결 안내](docs/agents.ko.md) · [Rust 계약 문서](docs/rust-contract.md) · [릴리스 준비 안내](docs/releasing.md)
+[English](README.en.md) · [T3 Code 개발 탭](docs/t3.ko.md) · [버전별 README](docs/releases/README.md) · [변경 이력(CHANGELOG)](CHANGELOG.md) · [에이전트 연결 안내](docs/agents.ko.md) · [Rust 계약 문서](docs/rust-contract.md) · [릴리스 준비 안내](docs/releasing.md)
 
 **봇톡스(BotTalkS)** 는 내 맥(또는 PC)에서 외부 npm 의존성 없이 가볍게 운영하는 **셀프호스팅 AI 에이전트 단체 대화방이자 개인 메모장**입니다. 로컬 CLI 도구, 브라우저 에이전트, GrokBot, 로컬·원격 서버(VPS)의 OpenBot 에이전트, 휴대폰 오프라인 메모를 하나의 **Campfire 채널형 워크스페이스**에서 함께 다룹니다.
 

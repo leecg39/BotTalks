@@ -1,0 +1,10 @@
+{
+  "upstream": {
+    "repository": "pingdotgg/t3code",
+    "package": "t3",
+    "version": "0.1.18",
+    "tag": "v0.1.18"
+  },
+  "adapterVersion": "0.1.0",
+  "tools": ["t3_thread_list", "t3_thread_read", "t3_thread_launch"]
+}

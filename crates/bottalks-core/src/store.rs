@@ -166,10 +166,18 @@ impl Store {
     }
 
     pub fn delete_room(&self, id: &str) -> CoreResult<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM rooms WHERE id = ?1", params![id])
-            .map_err(|e| CoreError::internal(format!("방 삭제 실패: {e}")))?;
-        Ok(())
+        let mut conn = self.conn.lock().unwrap();
+        let failure = |e| CoreError::internal(format!("방 삭제 실패: {e}"));
+        let tx = conn.transaction().map_err(failure)?;
+        tx.execute("DELETE FROM rooms WHERE id = ?1", params![id])
+            .map_err(failure)?;
+        // Remove this room's T3 metadata in the same transaction, across all projects.
+        tx.execute(
+            "DELETE FROM kv_store WHERE instr(key, ?1) = 1",
+            params![format!("t3:{}:", hex::encode(id))],
+        )
+        .map_err(failure)?;
+        tx.commit().map_err(failure)
     }
 
     pub fn load_self_chat(&self) -> CoreResult<SelfChatState> {
@@ -512,7 +520,16 @@ mod tests {
         {
             let store = Store::open(&dir).unwrap();
             assert_eq!(store.load_all_rooms().unwrap().len(), 1);
+            let own = format!("t3:{}:1:server:one", hex::encode("r1"));
+            let other = format!("t3:{}:1:server:one", hex::encode("r12"));
+            for key in [&own, &other] {
+                store
+                    .save_kv(key, &serde_json::json!({"phase":"Starting"}))
+                    .unwrap();
+            }
             store.delete_room("r1").unwrap();
+            assert!(store.load_kv(&own).unwrap().is_none());
+            assert!(store.load_kv(&other).unwrap().is_some());
             assert_eq!(store.load_all_rooms().unwrap().len(), 0);
         }
         // Re-open with legacy rooms/r1.json still on disk: must stay deleted!

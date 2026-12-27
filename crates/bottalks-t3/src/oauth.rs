@@ -1,0 +1,280 @@
+//! Local T3 MCP public OAuth client. No credentials survive a process restart.
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rand::{RngCore, rngs::OsRng};
+use reqwest::Client;
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+use url::Url;
+
+const REGISTER: &str = "T3에 봇톡스를 등록하지 못했습니다.";
+const INVALID: &str = "연결 요청이 유효하지 않거나 만료되었습니다. 다시 연결하세요.";
+const EXCHANGE: &str = "T3 인증에 실패했습니다. 다시 연결하세요.";
+const READ: &str = "orchestration:read";
+const WRITE: &str = "orchestration:operate";
+
+#[derive(Default)]
+pub struct OAuth(Mutex<Session>);
+
+#[derive(Default)]
+struct Session {
+    pending: Option<Challenge>,
+    grant: Option<(String, Instant)>,
+}
+
+struct Challenge {
+    origin: String,
+    redirect: String,
+    client_id: String,
+    verifier: String,
+    state: String,
+    created: Instant,
+    write: bool,
+}
+
+#[derive(Deserialize)]
+struct Registration {
+    client_id: String,
+    redirect_uris: Vec<String>,
+    token_endpoint_auth_method: String,
+}
+
+#[derive(Deserialize)]
+struct Grant {
+    access_token: String,
+    token_type: String,
+    scope: Option<String>,
+    expires_in: Option<u64>,
+}
+
+fn nonce() -> String {
+    let mut bytes = [0; 32];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn loopback(origin: &str) -> bool {
+    origin
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|port| port.parse::<u16>().ok())
+        .is_some_and(|port| port > 0 && origin == format!("http://127.0.0.1:{port}"))
+}
+
+impl Grant {
+    fn validate(self, write: bool) -> Result<(String, Instant), String> {
+        let scopes = self.scope.as_deref().unwrap_or(if write {
+            "orchestration:read orchestration:operate"
+        } else {
+            READ
+        });
+        let mut values = scopes.split_ascii_whitespace();
+        if !self.token_type.eq_ignore_ascii_case("bearer")
+            || self.access_token.is_empty()
+            || !self.access_token.bytes().all(|b| b.is_ascii_graphic())
+            || !values.clone().any(|s| s == READ)
+            || values.clone().any(|s| s == WRITE) != write
+            || values.any(|s| !matches!(s, READ | WRITE))
+            || self.expires_in == Some(0)
+        {
+            return Err(EXCHANGE.into());
+        }
+        let ttl = self.expires_in.unwrap_or(86400).min(30 * 86400);
+        Ok((self.access_token, Instant::now() + Duration::from_secs(ttl)))
+    }
+}
+
+impl OAuth {
+    pub async fn begin(
+        &self,
+        client: &Client,
+        origin: &str,
+        redirect: &str,
+        write: bool,
+    ) -> Result<String, String> {
+        if !loopback(origin)
+            || !redirect
+                .strip_suffix("/api/t3/callback")
+                .is_some_and(loopback)
+        {
+            return Err(INVALID.into());
+        }
+        let scope = if write {
+            "orchestration:read orchestration:operate"
+        } else {
+            READ
+        };
+        let mut session = self.0.lock().await;
+        let registration = client
+            .post(format!("{origin}/oauth/mcp/register"))
+            .json(&json!({
+                "client_name":"BotTalks", "redirect_uris":[redirect],
+                "token_endpoint_auth_method":"none", "grant_types":["authorization_code"],
+                "response_types":["code"], "scope": scope
+            }))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| REGISTER)?
+            .json::<Registration>()
+            .await
+            .map_err(|_| REGISTER)?;
+        if registration.client_id.is_empty()
+            || registration.redirect_uris != [redirect]
+            || registration.token_endpoint_auth_method != "none"
+        {
+            return Err(REGISTER.into());
+        }
+        let pending = Challenge {
+            origin: origin.into(),
+            redirect: redirect.into(),
+            client_id: registration.client_id,
+            state: nonce(),
+            verifier: nonce(),
+            created: Instant::now(),
+            write,
+        };
+        let mut url = Url::parse(&format!("{origin}/oauth/mcp/authorize")).map_err(|_| REGISTER)?;
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &pending.client_id)
+            .append_pair("redirect_uri", redirect)
+            .append_pair("resource", &format!("{origin}/mcp"))
+            .append_pair("scope", scope)
+            .append_pair("state", &pending.state)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair(
+                "code_challenge",
+                &URL_SAFE_NO_PAD.encode(Sha256::digest(pending.verifier.as_bytes())),
+            );
+        session.pending = Some(pending);
+        Ok(url.into())
+    }
+
+    pub async fn finish(
+        &self,
+        client: &Client,
+        origin: &str,
+        state: &str,
+        code: &str,
+        issuer: Option<&str>,
+    ) -> Result<(), String> {
+        let mut session = self.0.lock().await;
+        let pending = session.pending.as_ref().ok_or(INVALID)?;
+        if origin != pending.origin
+            || state != pending.state
+            || issuer.is_some_and(|i| i != origin)
+            || pending.created.elapsed() >= Duration::from_secs(600)
+            || code.is_empty()
+            || code.len() > 4096
+        {
+            return Err(INVALID.into());
+        }
+        // Consume before exchanging so a dropped response cannot replay a code.
+        let pending = session.pending.take().ok_or(INVALID)?;
+        let grant = client
+            .post(format!("{origin}/oauth/mcp/token"))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("client_id", &pending.client_id),
+                ("redirect_uri", &pending.redirect),
+                ("code_verifier", &pending.verifier),
+                ("resource", &format!("{origin}/mcp")),
+            ])
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| EXCHANGE)?
+            .json::<Grant>()
+            .await
+            .map_err(|_| EXCHANGE)?;
+        session.grant = Some(grant.validate(pending.write)?);
+        Ok(())
+    }
+
+    pub async fn token(&self) -> Option<String> {
+        let mut session = self.0.lock().await;
+        if session
+            .grant
+            .as_ref()
+            .is_some_and(|(_, until)| Instant::now() >= *until)
+        {
+            session.grant = None;
+        }
+        session.grant.as_ref().map(|(token, _)| token.clone())
+    }
+
+    pub async fn clear(&self) {
+        *self.0.lock().await = Session::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_numeric_local_origin() {
+        assert!(loopback("http://127.0.0.1:29476"));
+        for value in [
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:77/",
+            "http://127.0.0.1:77@elsewhere",
+            "http://192.168.0.1:77",
+        ] {
+            assert!(!loopback(value));
+        }
+    }
+
+    #[test]
+    fn reject_scope_changes() {
+        let grant = || Grant {
+            access_token: nonce(),
+            token_type: "Bearer".into(),
+            scope: Some(READ.into()),
+            expires_in: Some(60),
+        };
+        assert!(grant().validate(false).is_ok());
+        assert!(grant().validate(true).is_err());
+        assert!(
+            Grant {
+                scope: Some(format!("{READ} {WRITE}")),
+                ..grant()
+            }
+            .validate(false)
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_state_and_issuer_leave_challenge_intact() {
+        let auth = OAuth::default();
+        let origin = "http://127.0.0.1:29476";
+        let client = Client::new();
+        auth.0.lock().await.pending = Some(Challenge {
+            origin: origin.into(),
+            redirect: String::new(),
+            client_id: nonce(),
+            verifier: nonce(),
+            state: "correct".into(),
+            created: Instant::now(),
+            write: false,
+        });
+        assert!(
+            auth.finish(&client, origin, "wrong", "code", None)
+                .await
+                .is_err()
+        );
+        assert!(
+            auth.finish(&client, origin, "correct", "code", Some("invalid"))
+                .await
+                .is_err()
+        );
+        assert!(auth.0.lock().await.pending.is_some());
+        auth.clear().await;
+        assert!(auth.0.lock().await.pending.is_none());
+        assert!(auth.token().await.is_none());
+    }
+}

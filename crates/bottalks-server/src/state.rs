@@ -210,6 +210,7 @@ impl MobilePresence {
 
 pub struct AppState {
     pub paths: AppPaths,
+    pub(crate) t3: crate::t3_routes::Development,
     pub port: u16,
     pub guest_port: u16,
     pub tokens: AuthTokens,
@@ -310,6 +311,7 @@ impl AppState {
         let push = SelfChatPush::new(&paths.home);
 
         let state = Arc::new(Self {
+            t3: crate::t3_routes::Development::from_env(),
             paths,
             port,
             guest_port: port.saturating_add(20),

@@ -54,6 +54,7 @@ use crate::state::{
 
 pub fn build_owner_router(state: Arc<AppState>) -> Router {
     Router::new()
+        .merge(crate::t3_routes::router())
         // Static UI & PWA
         .route("/", get(get_index))
         .route("/manifest.webmanifest", get(get_manifest))

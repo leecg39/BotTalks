@@ -319,6 +319,7 @@ dependencies = [
  "bottalks-core",
  "bottalks-remote",
  "bottalks-scheduler",
+ "bottalks-t3",
  "chrono",
  "hex",
  "p256",
@@ -336,6 +337,20 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "bottalks-t3"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -1,0 +1,38 @@
+name: T3 compatibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      latest:
+        description: Compare the reference version with npm latest
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/t3-compatibility.yml'
+      - 'integrations/t3/compatibility.json'
+      - 'scripts/check-t3.mjs'
+      - 'test/t3-compatibility.test.mjs'
+      - 'crates/bottalks-t3/**'
+      - 'crates/bottalks-server/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test test/t3-compatibility.test.mjs
+      - run: node scripts/check-t3.mjs
+      - if: github.event_name == 'workflow_dispatch' && inputs.latest
+        run: node scripts/check-t3.mjs --latest
