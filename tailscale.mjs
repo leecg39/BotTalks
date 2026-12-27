@@ -110,7 +110,13 @@ export async function serveOn() {
     r = await ts(['serve', '--bg', `--http=${HTTP}`, `http://127.0.0.1:${PORT}`], 30000, { stopOn: ENABLE_URL_RE }); url = `http://${st.self.dns}:${HTTP}/`
     if (r.code !== 0) throw new Error(formatTailscalePermissionError(`${r.err}\n${r.out}`.trim() || firstRaw, 'Tailscale serve를 켜지 못했습니다', enableUrl))
   }
-  fs.mkdirSync(HOME, { recursive: true, mode: 0o700 }); fs.writeFileSync(stateFile, JSON.stringify({ url, host: new URL(url).host, at: Date.now() }), { mode: 0o600 })
+  fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
+  const tmp = `${stateFile}.tmp.${process.pid}`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ url, host: new URL(url).host, at: Date.now() }), { mode: 0o600 })
+    if (process.platform !== 'win32') try { fs.chmodSync(tmp, 0o600) } catch {}
+    fs.renameSync(tmp, stateFile)
+  } finally { fs.rmSync(tmp, { force: true }) }
   return url
 }
 export async function serveOff() {

@@ -13,7 +13,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::OnceCell;
 use url::Url;
 
 const FUNNEL_PORT: u16 = 443;
@@ -129,7 +128,9 @@ fn operator_re() -> &'static Regex {
 
 fn dns_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^(?:[a-z0-9][a-z0-9._-]*@)?[a-z0-9][a-z0-9.-]*$").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*$").unwrap()
+    })
 }
 
 #[cfg(unix)]
@@ -255,7 +256,7 @@ async fn run_cmd(cmd_bin: &str, args: &[String], timeout_ms: u64, stop_on_enable
     RunOut { code, out, err }
 }
 
-static CLI_CACHE: OnceCell<Option<String>> = OnceCell::const_new();
+static CLI_CACHE: OnceLock<String> = OnceLock::new();
 
 pub async fn cli() -> Option<String> {
     if let Ok(over) = std::env::var("TAILSCALE_CLI")
@@ -263,38 +264,38 @@ pub async fn cli() -> Option<String> {
     {
         return Some(over);
     }
-    CLI_CACHE
-        .get_or_init(|| async {
-            let candidates: Vec<&str> = if cfg!(target_os = "macos") {
-                vec![
-                    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-                    "/usr/local/bin/tailscale",
-                    "/opt/homebrew/bin/tailscale",
-                    "tailscale",
-                ]
-            } else if cfg!(target_os = "windows") {
-                vec!["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"]
-            } else {
-                vec![
-                    "tailscale",
-                    "/usr/bin/tailscale",
-                    "/usr/sbin/tailscale",
-                    "/usr/local/bin/tailscale",
-                ]
-            };
-            for c in candidates {
-                if c != "tailscale" && !Path::new(c).exists() {
-                    continue;
-                }
-                let r = run_cmd(c, &["version".to_string()], 5000, false).await;
-                if r.code == 0 {
-                    return Some(c.to_string());
-                }
-            }
-            None
-        })
-        .await
-        .clone()
+    if let Some(found) = CLI_CACHE.get() {
+        return Some(found.clone());
+    }
+    let candidates: Vec<&str> = if cfg!(target_os = "macos") {
+        vec![
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "tailscale",
+        ]
+    } else if cfg!(target_os = "windows") {
+        vec![r"C:\Program Files\Tailscale\tailscale.exe", "tailscale"]
+    } else {
+        vec![
+            "/usr/bin/tailscale",
+            "/usr/sbin/tailscale",
+            "/usr/local/bin/tailscale",
+            "tailscale",
+        ]
+    };
+    for c in candidates {
+        if c != "tailscale" && !Path::new(c).exists() {
+            continue;
+        }
+        let r = run_cmd(c, &["version".to_string()], 5000, false).await;
+        if r.code == 0 {
+            let bin = c.to_string();
+            let _ = CLI_CACHE.set(bin.clone());
+            return Some(bin);
+        }
+    }
+    None
 }
 
 async fn ts(args: &[&str], timeout_ms: u64, stop_on_enable: bool) -> RunOut {
@@ -405,10 +406,18 @@ pub async fn status(home: &Path, cfg: &AppConfig) -> TailscaleStatus {
             if let Some(stripped) = ssh.split('@').next_back() {
                 mine.insert(stripped.to_string());
             }
-            let g = run_cmd("ssh", &["-G".to_string(), ssh.clone()], 4000, false).await;
-            for line in g.out.lines() {
-                if let Some(h) = line.strip_prefix("hostname ") {
-                    mine.insert(h.trim().to_string());
+            if dns_re().is_match(ssh) {
+                let g = run_cmd(
+                    "ssh",
+                    &["-G".to_string(), "--".to_string(), ssh.clone()],
+                    4000,
+                    false,
+                )
+                .await;
+                for line in g.out.lines() {
+                    if let Some(h) = line.strip_prefix("hostname ") {
+                        mine.insert(h.trim().to_string());
+                    }
                 }
             }
         }

@@ -22,6 +22,7 @@ pub struct OAuth(Mutex<Session>);
 struct Session {
     pending: Option<Challenge>,
     grant: Option<(String, Instant)>,
+    generation: u64,
 }
 
 struct Challenge {
@@ -85,6 +86,17 @@ impl Grant {
     }
 }
 
+fn same_secret(a: &str, b: &str) -> bool {
+    let ha = Sha256::digest(a.as_bytes());
+    let hb = Sha256::digest(b.as_bytes());
+    a.len() == b.len()
+        && ha
+            .iter()
+            .zip(hb.iter())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
 impl OAuth {
     pub async fn begin(
         &self,
@@ -105,7 +117,7 @@ impl OAuth {
         } else {
             READ
         };
-        let mut session = self.0.lock().await;
+        let start_gen = self.0.lock().await.generation;
         let registration = client
             .post(format!("{origin}/oauth/mcp/register"))
             .json(&json!({
@@ -148,6 +160,10 @@ impl OAuth {
                 "code_challenge",
                 &URL_SAFE_NO_PAD.encode(Sha256::digest(pending.verifier.as_bytes())),
             );
+        let mut session = self.0.lock().await;
+        if session.generation != start_gen {
+            return Err(INVALID.into());
+        }
         session.pending = Some(pending);
         Ok(url.into())
     }
@@ -160,19 +176,22 @@ impl OAuth {
         code: &str,
         issuer: Option<&str>,
     ) -> Result<(), String> {
-        let mut session = self.0.lock().await;
-        let pending = session.pending.as_ref().ok_or(INVALID)?;
-        if origin != pending.origin
-            || state != pending.state
-            || issuer.is_some_and(|i| i != origin)
-            || pending.created.elapsed() >= Duration::from_secs(600)
-            || code.is_empty()
-            || code.len() > 4096
-        {
-            return Err(INVALID.into());
-        }
-        // Consume before exchanging so a dropped response cannot replay a code.
-        let pending = session.pending.take().ok_or(INVALID)?;
+        let (pending, start_gen) = {
+            let mut session = self.0.lock().await;
+            let pending = session.pending.as_ref().ok_or(INVALID)?;
+            if origin != pending.origin
+                || !same_secret(state, &pending.state)
+                || issuer.is_some_and(|i| i.trim_end_matches('/') != origin)
+                || pending.created.elapsed() >= Duration::from_secs(600)
+                || code.is_empty()
+                || code.len() > 4096
+            {
+                return Err(INVALID.into());
+            }
+            // Consume before releasing the lock so concurrent callbacks cannot replay a code.
+            let pending = session.pending.take().ok_or(INVALID)?;
+            (pending, session.generation)
+        };
         let grant = client
             .post(format!("{origin}/oauth/mcp/token"))
             .form(&[
@@ -190,8 +209,27 @@ impl OAuth {
             .json::<Grant>()
             .await
             .map_err(|_| EXCHANGE)?;
-        session.grant = Some(grant.validate(pending.write)?);
+        let validated = grant.validate(pending.write)?;
+        let mut session = self.0.lock().await;
+        if session.generation != start_gen {
+            return Err(INVALID.into());
+        }
+        session.grant = Some(validated);
         Ok(())
+    }
+
+    pub async fn cancel_pending(&self, state: &str) {
+        if state.is_empty() {
+            return;
+        }
+        let mut session = self.0.lock().await;
+        if session
+            .pending
+            .as_ref()
+            .is_some_and(|p| same_secret(state, &p.state))
+        {
+            session.pending = None;
+        }
     }
 
     pub async fn token(&self) -> Option<String> {
@@ -207,7 +245,13 @@ impl OAuth {
     }
 
     pub async fn clear(&self) {
-        *self.0.lock().await = Session::default();
+        let mut session = self.0.lock().await;
+        let next_gen = session.generation.wrapping_add(1);
+        *session = Session {
+            pending: None,
+            grant: None,
+            generation: next_gen,
+        };
     }
 }
 
@@ -273,6 +317,10 @@ mod tests {
                 .is_err()
         );
         assert!(auth.0.lock().await.pending.is_some());
+        auth.cancel_pending("wrong").await;
+        assert!(auth.0.lock().await.pending.is_some());
+        auth.cancel_pending("correct").await;
+        assert!(auth.0.lock().await.pending.is_none());
         auth.clear().await;
         assert!(auth.0.lock().await.pending.is_none());
         assert!(auth.token().await.is_none());

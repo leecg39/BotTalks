@@ -1,7 +1,7 @@
 //! Bind a Campfire root message to one project-scoped T3 thread.
 //! The stored value contains no prompt, tool log, message text or credential.
 use crate::{
-    extractors::{ApiError, ExtractOwner, check_allowed_host, json_no_store},
+    extractors::{ApiError, ExtractOwner, json_no_store},
     state::AppState,
 };
 use axum::{
@@ -12,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use bottalks_core::{
+    error::CoreError,
     models::{Room, now_ms},
     room_logic::post as post_message,
 };
@@ -87,25 +88,41 @@ async fn disconnect(
 }
 #[derive(Deserialize)]
 struct Callback {
-    state: String,
-    code: String,
+    state: Option<String>,
+    code: Option<String>,
     iss: Option<String>,
+    error: Option<String>,
 }
 async fn callback(
     State(state): State<Arc<AppState>>,
     Query(q): Query<Callback>,
     parts: Parts,
 ) -> Result<Response, ApiError> {
-    check_allowed_host(&state, &parts).await?;
-    let result = state
-        .t3
-        .connector()?
-        .finish(&q.state, &q.code, q.iss.as_deref())
-        .await;
+    let host = parts
+        .headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if host != format!("127.0.0.1:{}", state.port) {
+        return Err(ApiError::forbidden("허용되지 않은 주소"));
+    }
+    let result = match state.t3.target.as_ref() {
+        None => Err("unconfigured".to_string()),
+        Some(connector) if q.error.is_some() => {
+            if let Some(st) = q.state.as_deref() {
+                connector.cancel_pending(st).await;
+            }
+            Err("denied".to_string())
+        }
+        Some(connector) => match (q.state.as_deref(), q.code.as_deref()) {
+            (Some(st), Some(code)) => connector.finish(st, code, q.iss.as_deref()).await,
+            _ => Err("invalid".to_string()),
+        },
+    };
     let (code, msg) = match result {
         Ok(()) => (
             StatusCode::OK,
-            "T3 연결 완료. 이 탭을 닫고 봇톡스 개발 탭에서 새로고침하세요.",
+            "T3 연결 완료. 이 탭을 닫고 봇톡스 개발 탭에서 「연결 확인」을 누르세요.",
         ),
         Err(_) => (
             StatusCode::BAD_REQUEST,
@@ -115,6 +132,8 @@ async fn callback(
     Ok((
         code,
         [
+            ("content-type", "text/plain; charset=utf-8"),
+            ("x-content-type-options", "nosniff"),
             ("cache-control", "no-store"),
             ("referrer-policy", "no-referrer"),
             (
@@ -151,15 +170,19 @@ enum Binding {
     Linked { thread: Thread, checked: i64 },
 }
 
-fn validate(room: Option<&Room>, n: usize) -> Result<&Room, ApiError> {
+fn validate_root(room: Option<&Room>, n: usize, allow_archived: bool) -> Result<&Room, ApiError> {
     room.filter(|r| {
         r.is_chat()
-            && r.archived != Some(true)
+            && (allow_archived || r.archived != Some(true))
             && r.messages
                 .iter()
                 .any(|m| m.n == n && m.kind != "note" && !m.text.starts_with("↳ #"))
     })
     .ok_or_else(|| ApiError::not_found("열린 채팅방의 원글을 선택하세요."))
+}
+
+fn validate(room: Option<&Room>, n: usize) -> Result<&Room, ApiError> {
+    validate_root(room, n, false)
 }
 
 fn linked(id: &str, binding: &Option<Binding>) -> Result<(), ApiError> {
@@ -183,9 +206,10 @@ async fn record(
     key: &str,
     mut thread: Thread,
 ) -> Result<Binding, ApiError> {
-    // Never recreate metadata if the room disappeared during the network call.
+    // Never recreate metadata if the room disappeared during the network call,
+    // but preserve completed launch/refresh state even if the room was archived mid-flight.
     let rooms = state.rooms.read().await;
-    validate(rooms.get(room), n)?;
+    validate_root(rooms.get(room), n, true)?;
     let summary = thread.summary.take();
     let mut entry = Binding::Linked {
         thread,
@@ -230,7 +254,11 @@ async fn task(
         .map_err(|_| ApiError::bad("연결 기록을 읽지 못했습니다."))?;
     let mut data = json!({"project":t.project(),"environment":t.origin(),"link":null});
     if !matches!(action, Action::Status) && !t.connected().await {
-        return Err(ApiError::forbidden("T3 연결을 다시 승인하세요."));
+        return Err(ApiError(CoreError::with_code(
+            403,
+            "t3_auth_required",
+            "T3 연결을 다시 승인하세요.",
+        )));
     }
     let mut error = None;
     match action {
@@ -326,6 +354,7 @@ async fn task(
             let mut rooms = state.rooms.write().await;
             let mut copy = validate(rooms.get(&room), n)?.clone();
             let tag = format!("{n}:{thread_id}");
+            let mut posted = false;
             if !shared(&copy, &tag) {
                 post_message(
                     &mut copy,
@@ -341,13 +370,18 @@ async fn task(
                     .insert("t3Share".into(), json!(tag));
                 state.store.save_room(&copy)?;
                 rooms.insert(room.clone(), copy);
+                posted = true;
             }
             drop(rooms);
-            state.room_notifier(&room).await.notify_waiters();
+            if posted {
+                state.bump_room(&room).await;
+            } else {
+                state.room_notifier(&room).await.notify_waiters();
+            }
         }
     }
     let rooms = state.rooms.read().await;
-    let r = validate(rooms.get(&room), n)?;
+    let r = validate_root(rooms.get(&room), n, true)?;
     data["link"] = match binding {
         Some(Binding::Starting { request }) => {
             let short: String = request.chars().take(8).collect();

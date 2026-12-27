@@ -40,21 +40,38 @@ fn fresh(st: &BridgeStatus) -> bool {
     (0..35_000).contains(&(now_ms() - st.updated_at))
 }
 
+fn known_state(state: &str) -> bool {
+    matches!(
+        state,
+        "waiting_login"
+            | "auth_required"
+            | "app_proof_required"
+            | "connecting"
+            | "reconnecting"
+            | "connected"
+            | "stopped"
+    )
+}
+
 pub fn agent_status(home: &Path, heartbeat: bool) -> Value {
     let logged = logged_in(home);
-    let st = fs::read(home.join("pickle-bridge-status.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<BridgeStatus>(&b).ok());
+    let raw_bytes = fs::read(home.join("pickle-bridge-status.json")).ok();
+    let has_status_file = raw_bytes.is_some();
+    let st = raw_bytes
+        .as_deref()
+        .and_then(|b| serde_json::from_slice::<BridgeStatus>(b).ok());
     let running = st
         .as_ref()
         .is_some_and(|s| fresh(s) && s.state != "stopped");
     let connected = logged
-        && st.as_ref().map_or(heartbeat, |s| {
-            fresh(s) && s.state == "connected" && s.connected
-        });
+        && match (&st, has_status_file) {
+            (Some(s), _) => fresh(s) && s.state == "connected" && s.connected,
+            (None, false) => heartbeat,
+            (None, true) => false,
+        };
     let state = if !logged {
         "waiting_login"
-    } else if let Some(st) = st.as_ref().filter(|s| fresh(s)) {
+    } else if let Some(st) = st.as_ref().filter(|s| fresh(s) && known_state(&s.state)) {
         st.state.as_str()
     } else if connected {
         "connected"
@@ -78,13 +95,10 @@ pub fn agent_status(home: &Path, heartbeat: bool) -> Value {
         ),
         "connecting" | "reconnecting" => (None, Some("피클 연결을 자동으로 복구하고 있습니다.")),
         "connected" => (None, None),
-        _ => (
-            Some("bridge"),
-            Some("피클 자동 연결 브리지를 시작해 주세요."),
-        ),
+        _ => (None, Some("피클 자동 연결 브리지가 멈췄습니다.")),
     };
     json!({
-        "label": "피클", "connected": connected, "running": running || (st.is_none() && heartbeat),
+        "label": "피클", "connected": connected, "running": running || (!has_status_file && heartbeat),
         "ready": connected, "need": need, "why": why, "state": state, "autoConnect": running,
     })
 }
@@ -117,7 +131,19 @@ pub async fn passkey_request(port: u16, owner_token: &str, action: &str) -> Valu
         Ok(response) if response.status().is_success() => response
             .json::<Value>()
             .await
-            .unwrap_or_else(|_| unavailable()),
+            .ok()
+            .filter(|v| {
+                !owner_token.is_empty()
+                    && !v.to_string().contains(owner_token)
+                    && v.get("qr").is_none_or(|q| {
+                        q.is_null()
+                            || q.as_str().is_some_and(|s| {
+                                s.trim_start().starts_with("<svg")
+                                    && !s.to_ascii_lowercase().contains("<script")
+                            })
+                    })
+            })
+            .unwrap_or_else(unavailable),
         _ => unavailable(),
     }
 }
@@ -149,6 +175,10 @@ mod tests {
         write("connected", true, now_ms());
         assert_eq!(live_connection(&home), Some(true));
         write("connected", true, now_ms() - 40_000);
+        assert_eq!(agent_status(&home, true)["connected"], false);
+        assert_eq!(agent_status(&home, true)["need"], Value::Null);
+        assert_eq!(live_connection(&home), Some(false));
+        fs::write(home.join("pickle-bridge-status.json"), "{corrupt").unwrap();
         assert_eq!(agent_status(&home, true)["connected"], false);
         assert_eq!(live_connection(&home), Some(false));
         fs::write(home.join("pickle-session.json"), "{broken").unwrap();

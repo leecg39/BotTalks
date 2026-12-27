@@ -442,6 +442,17 @@ pub fn read_local_openbot_connection() -> Option<LocalOpenBotConn> {
     if url.is_empty() || token.is_empty() {
         return None;
     }
+    let parsed = url::Url::parse(&url).ok()?;
+    if parsed.scheme() != "http"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().unwrap_or(0) == 0
+        || !parsed
+            .host_str()
+            .is_some_and(crate::net_guard::is_loopback_host)
+    {
+        return None;
+    }
     Some(LocalOpenBotConn {
         url,
         token: SecretString::new(token),
@@ -475,9 +486,12 @@ pub fn find_local_openbot_avatar(agent_id: &str, base_dir: &Path) -> Option<(Pat
         {
             continue;
         }
-        let Ok(meta) = fs::metadata(&p) else {
+        let Ok(meta) = fs::symlink_metadata(&p) else {
             continue;
         };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if !meta.is_file() || meta.len() == 0 || meta.len() > 1_500_000 {
             continue;
         }

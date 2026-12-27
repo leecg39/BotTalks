@@ -190,3 +190,22 @@ test('clearing a lost launch requires an empty lookup and confirmation, never re
   assert.ok(ui.find('Start task'))
   assert.ok(!ui.calls.some(([,req])=>req.action==='launch'))
 })
+
+test('expired OAuth keeps Connect T3 available and validation errors do not drop an active session', async () => {
+  let expired = false, rejectUnlink = true
+  const ui = mount(({action}) => {
+    if (expired) throw Object.assign(new Error('re-auth'), {status:403, code:'t3_auth_required'})
+    if (action === 'unlink' && rejectUnlink) throw Object.assign(new Error('conflict'), {status:400})
+    return {mode:'write', link:{id:'t1', title:'Active task', status:'running'}}
+  })
+  await ui.click('Develop')
+  assert.ok(ui.find('Active task'))
+  ui.host.confirm = true
+  await ui.click('Unlink')
+  // Validation 400 must not kick the tab offline or hide online actions
+  assert.ok(ui.find('Refresh') && ui.find('Unlink'))
+  expired = true
+  await ui.click('Refresh')
+  // Expired auth (t3_auth_required) must keep Connect T3 accessible immediately
+  assert.ok(ui.find('Connect T3'))
+})

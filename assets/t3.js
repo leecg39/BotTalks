@@ -102,7 +102,10 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   async function request(action, args = {}) {
     const s = session
     if (!s || s.busy || pane.hidden) return
-    if (['refresh','share','unlink'].includes(action)) args.threadId = s.state.link.id
+    if (['refresh','share','unlink'].includes(action)) {
+      if (!s.state.link?.id) return
+      args.threadId = s.state.link.id
+    }
     clearTimeout(timer)
     s.busy = true
     message.textContent = action === 'refresh' ? '' : t().waiting
@@ -144,8 +147,11 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     } catch (err) {
       if (session !== s) return
       // The legacy Node server has no development endpoint. Manual drafts still work.
-      message.textContent = action === 'status' && err.status === 404 ? '' : t().error
-      if ([401,403].includes(err.status) || ['link','launch','share','unlink','clearPending','status'].includes(action)) {
+      const missingEndpoint = action === 'status' && err.status === 404
+      message.textContent = missingEndpoint ? '' : t().error
+      if (err.status === 401 || err.code === 't3_auth_required') {
+        s.state = {...s.state, mode:'offline', canConnect:true}
+      } else if (action === 'status' || missingEndpoint) {
         s.state = {...s.state, mode:'offline', canConnect:false}
       }
     } finally {
@@ -163,7 +169,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     share.disabled = !summary.value.trim() || length > 3000 || session?.busy || !navigator.onLine
   }
   prompt.oninput = validate
-  summary.oninput = () => { session.edited = true; validate() }
+  summary.oninput = () => { if (session) session.edited = true; validate() }
   function render() {
     if (!session) return
     const {state, n, busy} = session

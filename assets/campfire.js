@@ -539,6 +539,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
     if (e.key==='Escape') {
       if (!picker.hidden) { e.preventDefault(); setPicker(false) }
       else if (!faces.hidden) hideEmoji()
+      else if (selected && e.target?.closest?.('.t3-pane textarea, .t3-pane select')) e.target.blur()
       else if (selected) closeThread(true)
       else if (e.target===filter) {filter.value='';filterRooms()}
     }

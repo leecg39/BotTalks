@@ -370,11 +370,12 @@ pub fn called(room: &Room, text: &str) -> Vec<String> {
     let mut list: Vec<(String, String)> = people
         .iter()
         .map(|p| (short_name(&p.name).to_string(), p.id.clone()))
+        .filter(|(n, _)| !n.is_empty())
         .collect();
     let canonical: HashSet<String> = list.iter().map(|(n, _)| n.clone()).collect();
     for p in &people {
         for &alias in browser_aliases(&p.machine) {
-            if !canonical.contains(alias) {
+            if !alias.is_empty() && !canonical.contains(alias) {
                 list.push((alias.to_string(), p.id.clone()));
             }
         }
@@ -390,11 +391,15 @@ pub fn called(room: &Room, text: &str) -> Vec<String> {
         }
     }
 
-    for (idx, part) in text.split('@').enumerate() {
-        if idx == 0 {
+    let parts: Vec<&str> = text.split('@').collect();
+    for (idx, part) in parts.iter().enumerate().skip(1) {
+        if parts[idx - 1]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
+        {
             continue;
         }
-        // Check preceding char isn't alphanumeric/email-like (e.g. me@all.com)
         if let Some((matched_name, _)) = list
             .iter()
             .find(|(n, _)| part.starts_with(n.as_str()) && boundary_re.is_match(&part[n.len()..]))

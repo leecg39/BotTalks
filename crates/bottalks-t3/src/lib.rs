@@ -147,6 +147,9 @@ impl Connector {
             .finish(&self.http, &self.origin, state, code, issuer)
             .await
     }
+    pub async fn cancel_pending(&self, state: &str) {
+        self.auth.cancel_pending(state).await
+    }
     pub async fn disconnect(&self) {
         self.auth.clear().await
     }
@@ -186,7 +189,12 @@ impl Connector {
         let stream = response
             .headers()
             .get("content-type")
-            .is_some_and(|h| h.as_bytes().starts_with(b"text/event-stream"));
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|s| {
+                s.trim_start()
+                    .get(..17)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("text/event-stream"))
+            });
         while let Some(chunk) = response.chunk().await.map_err(|_| NETWORK)? {
             if buf.len() + chunk.len() > MAX_BODY {
                 return Err(INVALID.into());
@@ -295,6 +303,9 @@ impl Connector {
 }
 
 fn rpc_result(mut reply: Value, id: &Value) -> Result<Value, String> {
+    if reply.get("error").is_some() {
+        return Err("T3 작업 요청이 거절됐습니다. 프로젝트와 권한을 확인하세요.".into());
+    }
     if reply["id"] != *id || !reply["result"].is_object() {
         return Err(INVALID.into());
     }
@@ -303,14 +314,28 @@ fn rpc_result(mut reply: Value, id: &Value) -> Result<Value, String> {
 
 fn stream_reply(data: &[u8], id: &Value) -> Option<Result<Value, String>> {
     let input = std::str::from_utf8(data).ok()?;
-    for line in input.lines() {
-        let Some(text) = line.strip_prefix("data:") else {
+    let normalized = input.replace("\r\n", "\n");
+    let end = normalized.rfind("\n\n")?;
+    for block in normalized[..end].split("\n\n") {
+        let mut payload = String::new();
+        for line in block.lines() {
+            if let Some(rest) = line.strip_prefix("data:") {
+                if !payload.is_empty() {
+                    payload.push('\n');
+                }
+                payload.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+            }
+        }
+        if payload.is_empty() {
             continue;
-        };
-        if let Ok(reply) = serde_json::from_str::<Value>(text)
-            && reply["id"] == *id
-        {
-            return Some(rpc_result(reply, id));
+        }
+        if let Ok(reply) = serde_json::from_str::<Value>(&payload) {
+            if reply["id"] == *id {
+                return Some(rpc_result(reply, id));
+            }
+            if reply["id"].is_null() && reply.get("error").is_some() {
+                return Some(rpc_result(reply, id));
+            }
         }
     }
     None
@@ -344,5 +369,13 @@ mod tests {
         let data = b"event: message\ndata: {\"id\":2,\"result\":{\"ok\":true}}\n\n";
         assert!(stream_reply(data, &json!(1)).is_none());
         assert_eq!(stream_reply(data, &json!(2)).unwrap().unwrap()["ok"], true);
+        let multiline =
+            b"event: message\r\ndata: {\"id\":3,\r\ndata: \"result\":{\"ok\":true}}\r\n\r\n";
+        assert_eq!(
+            stream_reply(multiline, &json!(3)).unwrap().unwrap()["ok"],
+            true
+        );
+        let rpc_err = b"data: {\"id\":null,\"error\":{\"code\":-32600,\"message\":\"denied\"}}\n\n";
+        assert!(stream_reply(rpc_err, &json!(2)).unwrap().is_err());
     }
 }

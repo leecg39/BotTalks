@@ -1073,7 +1073,15 @@ where
         });
     }
 
-    while tasks.join_next().await.is_some() {}
+    // When stdin reaches EOF, give fast in-flight writes a brief grace window, then abort hung long-polls.
+    let drain = async { while tasks.join_next().await.is_some() {} };
+    if tokio::time::timeout(Duration::from_millis(250), drain)
+        .await
+        .is_err()
+    {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
     Ok(())
 }
 
@@ -1251,6 +1259,10 @@ pub fn resolve_who(client_raw: &str, client_display: &str, as_suffix: Option<&st
         "cursor"
     } else if c.contains("kimi") {
         "kimi"
+    } else if c.contains("opencode") {
+        "opencode"
+    } else if c.contains("hermes") {
+        "hermes"
     } else if c.contains("claude") {
         "claude"
     } else if c.contains("terminal") {
@@ -1266,6 +1278,8 @@ pub fn resolve_who(client_raw: &str, client_display: &str, as_suffix: Option<&st
         "gemini" => "Gemini CLI".to_string(),
         "cursor" => "Cursor".to_string(),
         "kimi" => "Kimi".to_string(),
+        "opencode" => "OpenCode".to_string(),
+        "hermes" => "Hermes".to_string(),
         "terminal" => "터미널".to_string(),
         "claude" => {
             if c.contains("desktop") || c.contains("app") {

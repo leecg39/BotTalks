@@ -232,7 +232,7 @@ def run_tool(tool_id, prompt, call_ms):
         out_file = os.path.join(tmp, f"codex-{uuid.uuid4()}.txt")
         try:
             res = subprocess.run(
-                [bin_path, "exec", "--skip-git-repo-check", "-o", out_file, prompt],
+                [bin_path, "exec", "--skip-git-repo-check", "-o", out_file, "--", prompt],
                 cwd=tmp,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -678,6 +678,14 @@ pub fn format_remote_prompt(
     format!("{rule}\n\n{out}")
 }
 
+fn valid_ssh_target(host: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*$").unwrap()
+    });
+    re.is_match(host)
+}
+
 fn clean_ssh_command(host: &str, remote_cmd: &str) -> Command {
     let mut cmd = Command::new("ssh");
     cmd.args([
@@ -686,6 +694,7 @@ fn clean_ssh_command(host: &str, remote_cmd: &str) -> Command {
         "BatchMode=yes",
         "-o",
         "ConnectTimeout=8",
+        "--",
         host,
         remote_cmd,
     ])
@@ -705,6 +714,9 @@ pub async fn discover_remote_peers(machine: &MachineConfig) -> Result<Vec<PeerSe
     let Some(ssh_host) = machine.ssh.as_deref() else {
         return Ok(Vec::new());
     };
+    if !valid_ssh_target(ssh_host) {
+        return Err("유효하지 않은 SSH 주소입니다".to_string());
+    }
     let mut cmd = clean_ssh_command(ssh_host, "python3 - --remote");
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -730,7 +742,7 @@ pub async fn fetch_remote_openbot_avatars(
 ) -> Vec<RemoteAvatarPayload> {
     static SAFE_RE: OnceLock<Regex> = OnceLock::new();
     let re = SAFE_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_.-]{1,80}$").unwrap());
-    let Some(ssh_host) = machine.ssh.as_deref() else {
+    let Some(ssh_host) = machine.ssh.as_deref().filter(|h| valid_ssh_target(h)) else {
         return Vec::new();
     };
     let mut ids = Vec::new();
@@ -815,6 +827,9 @@ impl RemoteAgentRunner {
         let Some(ssh_host) = machine.ssh.as_deref() else {
             return Err("원격 서버 설정을 찾지 못했습니다".to_string());
         };
+        if !valid_ssh_target(ssh_host) {
+            return Err("유효하지 않은 SSH 주소입니다".to_string());
+        }
         let chain_key = format!(
             "{}:{}:{}",
             machine.id,

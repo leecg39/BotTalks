@@ -1067,7 +1067,7 @@ impl AppState {
                         card_obj.remove("live");
                         card_obj.remove("password");
                     } else if let Some(cid) = card_obj.get("id").and_then(|v| v.as_str())
-                        && let Some(live) = bridges.live_urls.get(cid)
+                        && let Some(live) = bridges.live_urls.get(&format!("{}:{cid}", r.id))
                     {
                         card_obj.insert("live".to_string(), Value::String(live.clone()));
                     }

@@ -78,7 +78,11 @@ function commitScheduledRoom(room, draft) {
   Object.assign(room, draft)
   office?.nudge()
 }
-const same = (a, b) => { a = Buffer.from(a || ''); b = Buffer.from(b); return a.length === b.length && timingSafeEqual(a, b) }
+const same = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false
+  const ba = Buffer.from(a), bb = Buffer.from(b)
+  return ba.length === bb.length && timingSafeEqual(ba, bb)
+}
 function run(cmd, args, input, ms) {
   return new Promise((ok) => {
     const env = { ...process.env }; for (const k of Object.keys(env)) if (/^(ANTHROPIC_|CLAUDE)/.test(k)) delete env[k]
@@ -402,8 +406,9 @@ const CARD_KINDS = ['choice', 'approval', 'otp', 'login', 'browser', 'connection
 const cardHasContent = (c) => !!(c.question || c.title || c.subject || c.service || c.site || c.label || c.label_ko || c.source || (Array.isArray(c.options) && c.options.length) || (Array.isArray(c.sources) && c.sources.length) || (Array.isArray(c.facts) && c.facts.length) || c.screenshot)
 function upsertCard(r, c) {
   if (!c || !c.id || !CARD_KINDS.includes(c.kind)) throw bad('카드 형식이 아닙니다')
-  if (typeof c.live === 'string' && /^https:\/\//.test(c.live)) liveUrls.set(c.id, c.live)
-  if (c.state && c.state !== 'pending') liveUrls.delete(c.id)
+  const liveKey = `${r.id}:${c.id}`
+  if (typeof c.live === 'string' && /^https:\/\//.test(c.live)) liveUrls.set(liveKey, c.live)
+  if (c.state && c.state !== 'pending') liveUrls.delete(liveKey)
   const sources = Array.isArray(c.sources) ? c.sources.slice(0, 20).map((s) => ({ source: s?.source, label: s?.label, label_ko: s?.label_ko, auth_kind: s?.auth_kind })).filter((s) => s.source || s.label || s.label_ko) : undefined
   const keep = (({ id, rid, kind, question, title, subject, options, recommended, approval_options, facts, site, service, source, label, label_ko, auth_kind, password, screenshot, state, note }) => ({ id, rid, kind, question, title, subject, options, recommended, approval_options, facts, site, service, source, label, label_ko, auth_kind, sources, password, screenshot, state, note }))(c)
   const m = r.messages.find((x) => x.kind === 'card' && x.card?.id === c.id)
@@ -447,7 +452,7 @@ async function autoUpdate() {
 setTimeout(autoUpdate, 60e3).unref?.(); setInterval(autoUpdate, 6 * 3600e3).unref?.()
 let WG = null   // 웹 손님(화면·MCP). 방이 바뀌면 MCP 이벤트·기다림에 알린다(12-03)
 function bump(r) { for (const w of [...waiters]) if (w.r === r) w.check(); try { WG?.notify(r) } catch (e) { console.error('웹 손님 알림', e.message) } }
-const view = (r) => ({ ...r, schedules: undefined, messages: r.messages.map((m) => (m.kind === 'card' && liveUrls.has(m.card.id) ? { ...m, card: { ...m.card, live: liveUrls.get(m.card.id) } } : m)), people: r.people.map(({ token, ...p }) => p), turnName: r.people.find((p) => p.id === r.turn)?.name || null, typing: [...new Set([...Object.keys(r.active || (r.turn ? { [r.turn]: 1 } : {})), ...(WG?.busy?.(r) || [])])], modName: r.people.find((p) => p.id === r.mod)?.name || null, scribe: undefined })
+const view = (r) => ({ ...r, schedules: undefined, messages: r.messages.map((m) => (m.kind === 'card' && liveUrls.has(`${r.id}:${m.card.id}`) ? { ...m, card: { ...m.card, live: liveUrls.get(`${r.id}:${m.card.id}`) } } : m)), people: r.people.map(({ token, ...p }) => p), turnName: r.people.find((p) => p.id === r.turn)?.name || null, typing: [...new Set([...Object.keys(r.active || (r.turn ? { [r.turn]: 1 } : {})), ...(WG?.busy?.(r) || [])])], modName: r.people.find((p) => p.id === r.mod)?.name || null, scribe: undefined })
 const remoteRunner = createRemoteAgentRunner({
   machines,
   R,
@@ -756,7 +761,7 @@ http.createServer(async (q, s) => {
     if (seg[1] === 'rooms-order' && isOwner && q.method === 'POST') { // 화면에서 끌어 옮긴 목록 순서(방 id 배열)
       const ids = (Array.isArray(body.ids) ? body.ids : []).filter((x) => typeof x === 'string' && rooms.has(x)).slice(0, 500)
       writeOrder(ids); return send({ ok: true }) }
-    if (seg[1] !== 'rooms') throw bad('권한 없음', 403)
+    if (seg[1] !== 'rooms') throw bad(isOwner ? '없는 주소' : '권한 없음', isOwner ? 404 : 403)
     if (seg.length === 2) {
       if (!isOwner && !isPlugin) throw bad('권한 없음', 403)
       if (isPlugin && q.method !== 'GET' && body.kind !== 'chat') throw bad('권한 없음', 403)
@@ -900,9 +905,9 @@ http.createServer(async (q, s) => {
       if (a.action === 'text') m.card.state = 'pending'   // 글 단추는 카드를 닫지 않는다
       save(r); bump(r); return send({ ok: true })
     }
-    if (!p) throw bad('권한 없음', 403)
+    if (!p) throw bad(isOwner ? '없는 동작' : '권한 없음', isOwner ? 404 : 403)
     if (q.method === 'POST' && p && p.machine === 'tool' && act === 'post') { R.chatPost(r, p, body.text || ''); save(r); bump(r); pushAll(r); return send({ ok: true, n: r.messages.length }) } // 플러그인 참가자: 차례 없이 말함
-    if (q.method === 'POST' && PROGRAMS.has(p.machine) && act === 'card') { upsertCard(r, body); save(r); bump(r); return send({ ok: true }) } // 차례와 상관없이 올림
+    if (q.method === 'POST' && PROGRAMS.has(p.machine) && act === 'card') { if (p.state === 'left') throw bad('방에서 나간 참가자입니다', 403); upsertCard(r, body); save(r); bump(r); return send({ ok: true }) } // 차례와 상관없이 올림
     if (q.method === 'POST' && PROGRAMS.has(p.machine) && act === 'aside') { if (r.status === 'done') throw bad('끝난 회의입니다'); if (p.state === 'left') throw bad('방에서 나간 참가자입니다', 403); R.post(r, p.name, body.text || '', 'talk', p.id); keepSrc(r, body.src); save(r); bump(r); return send({ ok: true }) }
     if (q.method === 'POST' && PROGRAMS.has(p.machine) && act === 'choose') {   // 휴대폰 앱에서 단추를 누름: 그 말을 가진 가장 최근 글의 단추를 눌린 것으로
       const want = String(body.prompt || ''); const m = [...r.messages].reverse().find((x) => x.by === p.id && x.chosen == null && promptsOf(x.text).includes(want))

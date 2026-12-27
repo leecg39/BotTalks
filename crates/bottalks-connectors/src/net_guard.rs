@@ -30,7 +30,7 @@ pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         || a == 127
         || (a == 169 && b == 254)
         || (a == 172 && (16..=31).contains(&b))
-        || (a == 192 && (b == 168 || b == 0))
+        || (a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2))))
         || (a == 192 && b == 88 && c == 99)
         || (a == 198 && (b == 18 || b == 19))
         || (a == 198 && b == 51 && c == 100)
@@ -46,10 +46,14 @@ pub fn is_public_ipv6(ip: Ipv6Addr) -> bool {
     let segs = ip.segments();
     let first = segs[0];
     let second = segs[1];
+    let third = segs[2];
     if !(0x2000..=0x3fff).contains(&first) {
         return false;
     }
-    if first == 0x2002 || (first == 0x2001 && (second == 0 || second == 0x0db8)) {
+    if first == 0x2002
+        || (first == 0x2001
+            && (second == 0 || second == 1 || (second == 2 && third == 0) || second == 0x0db8))
+    {
         return false;
     }
     true

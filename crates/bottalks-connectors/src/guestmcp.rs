@@ -320,7 +320,7 @@ impl GuestMcpStore {
         let mut spare: Vec<(String, i64)> = data
             .clients
             .iter()
-            .filter(|(id, _)| !active_clients.contains(*id))
+            .filter(|(id, c)| !active_clients.contains(*id) && now - c.at >= 60_000)
             .map(|(id, c)| (id.clone(), c.at))
             .collect();
         spare.sort_by_key(|(_, at)| *at);
@@ -386,6 +386,14 @@ impl GuestMcpStore {
         let now = now_ms();
         let mut map = self.codes.lock().unwrap();
         map.retain(|_, v| v.exp > now);
+        if map.len() >= 100
+            && let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.exp)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
         map.insert(
             sha256_hex(&code),
             PendingAuthCode {
@@ -473,6 +481,18 @@ impl GuestMcpStore {
     ) -> (String, String) {
         let now = now_ms();
         data.tokens.retain(|_, v| v.exp > now);
+        let mut guest_tokens: Vec<(String, i64)> = data
+            .tokens
+            .iter()
+            .filter(|(_, v)| v.gid == gid)
+            .map(|(k, v)| (k.clone(), v.exp))
+            .collect();
+        if guest_tokens.len() >= 40 {
+            guest_tokens.sort_by_key(|(_, exp)| *exp);
+            for (k, _) in guest_tokens.into_iter().take(2) {
+                data.tokens.remove(&k);
+            }
+        }
         let access = random_b64url(32);
         let refresh = random_b64url(32);
         data.tokens.insert(
@@ -496,6 +516,27 @@ impl GuestMcpStore {
             },
         );
         (access, refresh)
+    }
+
+    pub fn revoke_guest(&self, gid: &str) {
+        {
+            let mut codes = self.codes.lock().unwrap();
+            codes.retain(|_, v| v.gid != gid);
+        }
+        let _g = self.file_lock.lock().unwrap();
+        let mut data = self.read_unlocked();
+        let removed_urls: Vec<String> = data
+            .subs
+            .values()
+            .filter(|s| s.gid == gid)
+            .map(|s| s.url.clone())
+            .collect();
+        data.tokens.retain(|_, t| t.gid != gid);
+        data.subs.retain(|_, s| s.gid != gid);
+        for u in removed_urls {
+            data.verified.remove(&verify_key_id(gid, &u));
+        }
+        let _ = self.write_unlocked(&data);
     }
 
     pub fn verify_bearer(

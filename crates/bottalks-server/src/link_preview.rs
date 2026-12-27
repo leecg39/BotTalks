@@ -307,7 +307,15 @@ pub fn web_address(value: &str, base: Option<&Url>) -> Option<Url> {
         return None;
     }
     let host = url.host_str()?;
-    if !host.contains('.') || host.parse::<IpAddr>().is_ok() {
+    let low = host.trim_end_matches('.').to_ascii_lowercase();
+    if !host.contains('.')
+        || host.parse::<IpAddr>().is_ok()
+        || low == "localhost"
+        || low.ends_with(".localhost")
+        || low.ends_with(".local")
+        || low.ends_with(".internal")
+        || low.ends_with(".ts.net")
+    {
         return None;
     }
     url.set_fragment(None);

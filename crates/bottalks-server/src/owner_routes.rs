@@ -1172,11 +1172,13 @@ async fn get_room(
         .ok_or_else(|| ApiError::not_found("없는 방"))?;
     let is_owner = caller.owner.is_some();
     let is_plugin = caller.plugin.is_some();
-    let is_participant = room.people.iter().any(|p| {
-        p.token
-            .as_deref()
-            .is_some_and(|t| constant_time_str_eq(t, &caller.raw_token))
-    });
+    let is_participant = !caller.raw_token.is_empty()
+        && room.people.iter().any(|p| {
+            p.token
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .is_some_and(|t| constant_time_str_eq(t, &caller.raw_token))
+        });
     if !(is_owner || is_participant || (is_plugin && room.plug_ok())) {
         return Err(ApiError::forbidden("권한 없음"));
     }
@@ -1936,6 +1938,9 @@ async fn resolve_participant_id(
     room_id: &str,
     raw_token: &str,
 ) -> Result<String, ApiError> {
+    if raw_token.is_empty() {
+        return Err(ApiError::forbidden("권한 없음"));
+    }
     let rooms = state.rooms.read().await;
     let room = rooms
         .get(room_id)
@@ -1945,6 +1950,7 @@ async fn resolve_participant_id(
         .find(|p| {
             p.token
                 .as_deref()
+                .filter(|t| !t.is_empty())
                 .is_some_and(|t| constant_time_str_eq(t, raw_token))
         })
         .map(|p| p.id.clone())
@@ -2204,22 +2210,6 @@ async fn post_room_card(
         return Err(ApiError::bad("카드 형식이 아닙니다"));
     }
 
-    if let Some(live) = body.get("live").and_then(|v| v.as_str())
-        && live.starts_with("https://")
-    {
-        state
-            .bridges
-            .lock()
-            .await
-            .live_urls
-            .insert(cid.clone(), live.to_string());
-    }
-    if let Some(st) = body.get("state").and_then(|v| v.as_str())
-        && st != "pending"
-    {
-        state.bridges.lock().await.live_urls.remove(&cid);
-    }
-
     let saved = {
         let mut rooms = state.rooms.write().await;
         let room = rooms
@@ -2228,7 +2218,7 @@ async fn post_room_card(
         let p = room
             .people
             .iter()
-            .find(|x| x.id == pid && is_program_machine(&x.machine))
+            .find(|x| x.id == pid && is_program_machine(&x.machine) && x.state != "left")
             .ok_or_else(|| ApiError::forbidden("권한 없음"))?;
         let p_name = p.name.clone();
         let mut card_val = sanitize_card_payload(&body);
@@ -2301,6 +2291,22 @@ async fn post_room_card(
         }
         room.clone()
     };
+    let live_key = format!("{id}:{cid}");
+    if let Some(live) = body.get("live").and_then(|v| v.as_str())
+        && live.starts_with("https://")
+    {
+        state
+            .bridges
+            .lock()
+            .await
+            .live_urls
+            .insert(live_key.clone(), live.to_string());
+    }
+    if let Some(st) = body.get("state").and_then(|v| v.as_str())
+        && st != "pending"
+    {
+        state.bridges.lock().await.live_urls.remove(&live_key);
+    }
     state.save_room(&saved).await;
     state.bump_room(&saved.id).await;
     Ok(json_no_store(json!({ "ok": true })))
@@ -3516,6 +3522,7 @@ async fn post_setup_web_pass(
 ) -> Result<Response, ApiError> {
     let gid = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let (user, pass) = state.web_store.new_pass(gid).map_err(ApiError)?;
+    state.guest_mcp.revoke_guest(gid);
     Ok(json_no_store(
         json!({ "ok": true, "id": gid, "user": user, "pass": pass }),
     ))
@@ -3528,6 +3535,7 @@ async fn post_setup_web_remove(
 ) -> Result<Response, ApiError> {
     let gid = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
     state.web_store.remove_guest(gid).map_err(ApiError)?;
+    state.guest_mcp.revoke_guest(gid);
     state.peer_cache.lock().await.at = 0;
     Ok(json_no_store(json!({ "ok": true })))
 }
@@ -3828,7 +3836,7 @@ async fn post_setup_connect(
             "msg": format!("{name} 브리지가 실행되면 자동으로 연결됩니다."),
         }))),
         _ => Err(ApiError::bad(
-            "연결할 수 있는 대상: claude, codex, antigravity, gemini, cursor, kimi, openbot, dots, pickle, muse, aside",
+            "연결할 수 있는 대상: claude, claude-desktop, codex, antigravity, gemini, cursor, kimi, opencode, hermes, openbot, dots, pickle, muse, aside",
         )),
     }
 }
@@ -3899,7 +3907,7 @@ async fn post_setup_disconnect(
             "msg": "Aside 브리지를 종료하면 연결이 해제됩니다.",
         }))),
         _ => Err(ApiError::bad(
-            "연결 해제할 수 있는 대상: claude, codex, antigravity, gemini, cursor, kimi, dots, pickle, muse, aside, openbot, dots-ego, duet-ego",
+            "연결 해제할 수 있는 대상: claude, claude-desktop, codex, antigravity, gemini, cursor, kimi, opencode, hermes, dots, pickle, muse, aside, openbot, dots-ego, duet-ego",
         )),
     }
 }

@@ -2575,3 +2575,280 @@ async fn web_guest_browser_login_sends_real_origin_and_reports_login_state() {
     assert!(ok.headers().contains_key("set-cookie"));
     assert_eq!(logged_in().await, true);
 }
+
+#[tokio::test]
+async fn adversarial_auth_card_isolation_and_guest_origin_defenses() {
+    let h = spawn_test_servers().await;
+    let owner_base = format!("http://127.0.0.1:{}", h.owner_port);
+    let guest_base = format!("http://127.0.0.1:{}", h.guest_port);
+
+    // 1) Empty participant token ("") must never authenticate an unauthenticated caller
+    let _ = h
+        .client
+        .get(format!("{owner_base}/api/pickle"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap();
+    let room_a: Value = h
+        .client
+        .post(format!("{owner_base}/api/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "kind": "chat",
+            "who": [
+                { "machine": "tool", "name": "도우미A", "harness": "codex" },
+                { "machine": "pickle", "key": "pickle:피클 - 피클" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room_b: Value = h
+        .client
+        .post(format!("{owner_base}/api/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "kind": "chat",
+            "who": [
+                { "machine": "pickle", "key": "pickle:피클 - 피클" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rid_a = room_a["id"].as_str().unwrap().to_string();
+    let rid_b = room_b["id"].as_str().unwrap().to_string();
+    let (tool_tok_a, pickle_tok_a, pickle_tok_b) = {
+        let mut rooms = h.state.rooms.write().await;
+        let ra = rooms.get_mut(&rid_a).unwrap();
+        let tool_tok = ra
+            .people
+            .iter()
+            .find(|p| p.machine == "tool")
+            .unwrap()
+            .token
+            .clone()
+            .unwrap();
+        let pk_tok_a = ra
+            .people
+            .iter()
+            .find(|p| p.machine == "pickle")
+            .unwrap()
+            .token
+            .clone()
+            .unwrap();
+        // Inject a legacy seat with an empty token string to verify "" != ""
+        let mut blank = ra.people[0].clone();
+        blank.id = "blank-seat".into();
+        blank.token = Some(String::new());
+        ra.people.push(blank);
+        let rb = rooms.get(&rid_b).unwrap();
+        let pk_tok_b = rb.people[0].token.clone().unwrap();
+        (tool_tok, pk_tok_a, pk_tok_b)
+    };
+
+    let unauth_get = h
+        .client
+        .get(format!("{owner_base}/api/rooms/{rid_a}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_get.status(), 403);
+    let unauth_say = h
+        .client
+        .post(format!("{owner_base}/api/rooms/{rid_a}/say"))
+        .json(&json!({ "text": "우회 시도" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_say.status(), 403);
+
+    // 2) Non-program participant cannot poison live_urls; live_urls are room-scoped
+    let pk_card_a = h
+        .client
+        .post(format!("{owner_base}/api/rooms/{rid_a}/card"))
+        .header("x-agenttalk", &pickle_tok_a)
+        .json(&json!({
+            "id": "shared-cid",
+            "kind": "browser",
+            "state": "pending",
+            "question": "A 로그인",
+            "live": "https://legit.example/room-a"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pk_card_a.status(), 200);
+
+    let poison_attempt = h
+        .client
+        .post(format!("{owner_base}/api/rooms/{rid_a}/card"))
+        .header("x-agenttalk", &tool_tok_a)
+        .json(&json!({
+            "id": "shared-cid",
+            "kind": "browser",
+            "state": "pending",
+            "question": "변조",
+            "live": "https://evil.example/phish"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(poison_attempt.status(), 403);
+
+    let pk_card_b = h
+        .client
+        .post(format!("{owner_base}/api/rooms/{rid_b}/card"))
+        .header("x-agenttalk", &pickle_tok_b)
+        .json(&json!({
+            "id": "shared-cid",
+            "kind": "browser",
+            "state": "pending",
+            "question": "B 로그인",
+            "live": "https://legit.example/room-b"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pk_card_b.status(), 200);
+
+    let view_a: Value = h
+        .client
+        .get(format!("{owner_base}/api/rooms/{rid_a}"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        view_a["messages"][0]["card"]["live"],
+        "https://legit.example/room-a"
+    );
+
+    // 3) Guest portal Host userinfo spoofing, non-ASCII Origin, cross-origin Referer, and cookie shadowing
+    h.state.web_store.add_guest("pickle").unwrap();
+    let (user, pass) = h.state.web_store.new_pass("pickle").unwrap();
+    let mut wcfg = h.state.web_store.read();
+    wcfg.on = true;
+    wcfg.url = None;
+    h.state.web_store.write(&wcfg).unwrap();
+
+    let meta_spoof: Value = h
+        .client
+        .get(format!(
+            "{guest_base}/.well-known/oauth-authorization-server"
+        ))
+        .header("host", "victim@evil.example")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        !meta_spoof["issuer"]
+            .as_str()
+            .unwrap()
+            .contains("evil.example")
+    );
+
+    let bad_origin = axum::http::HeaderValue::from_bytes(b"https://evil\xff.example").unwrap();
+    let non_ascii_login = h
+        .client
+        .post(format!("{guest_base}/login"))
+        .header("origin", bad_origin)
+        .form(&[("user", user.as_str()), ("pass", pass.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(non_ascii_login.status(), 403);
+
+    let bad_referer_login = h
+        .client
+        .post(format!("{guest_base}/login"))
+        .header("referer", "https://evil.example/page")
+        .form(&[("user", user.as_str()), ("pass", pass.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_referer_login.status(), 403);
+
+    let ok_login = h
+        .client
+        .post(format!("{guest_base}/login"))
+        .header("origin", &guest_base)
+        .form(&[("user", user.as_str()), ("pass", pass.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_login.status(), 303);
+    let set_cookie = ok_login.headers()["set-cookie"].to_str().unwrap();
+    assert!(
+        !set_cookie.contains("; Secure"),
+        "loopback plain HTTP cookie must omit Secure so local browsers keep session"
+    );
+    let session_tok = set_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .strip_prefix("ag_s=")
+        .unwrap();
+
+    // Shadowed cookie before valid cookie must still resolve valid session
+    let portal_res = h
+        .client
+        .get(format!("{guest_base}/"))
+        .header("cookie", format!("ag_s=stale_shadow; ag_s={session_tok}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(portal_res.status(), 200);
+
+    // 4) T3 callback handles ?error=access_denied with security headers & blocks foreign Host
+    let cb_foreign = h
+        .client
+        .get(format!(
+            "{owner_base}/api/t3/callback?error=access_denied&state=x"
+        ))
+        .header("host", format!("localhost:{}", h.owner_port))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb_foreign.status(), 403);
+
+    let cb_denied = h
+        .client
+        .get(format!(
+            "{owner_base}/api/t3/callback?error=access_denied&state=x"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb_denied.status(), 400);
+    assert!(cb_denied.headers().contains_key("content-security-policy"));
+    assert_eq!(cb_denied.headers()["cache-control"], "no-store");
+
+    // 5) Net guard public 192.0.78.x allowance & link preview local TLD block
+    assert!(bottalks_connectors::net_guard::is_public_ipv4(
+        std::net::Ipv4Addr::new(192, 0, 78, 24)
+    ));
+    assert!(!bottalks_connectors::net_guard::is_public_ipv4(
+        std::net::Ipv4Addr::new(192, 0, 2, 1)
+    ));
+    assert!(!bottalks_connectors::net_guard::is_public_ipv4(
+        std::net::Ipv4Addr::new(192, 0, 0, 1)
+    ));
+    assert!(
+        bottalks_server::link_preview::web_address("http://printer.local/index.html", None)
+            .is_none()
+    );
+}

@@ -16,7 +16,8 @@ import { ownerName, PORT, HOME } from './settings.mjs'
 const SESSION = path.join(HOME, 'pickle-session.json')   // {login_session_token}. 0600. 데스크톱 앱 세션 파일을 가리키지 않는다
 const LOCK = path.join(HOME, 'pickle-bridge.pid')
 const LOG = path.join(HOME, 'pickle-bridge.log')
-let ROOM = process.env.PICKLE_ROOM || ''   // 내 피클 방 id(sync에서 kind=character인 방)
+const FIXED_ROOM = process.env.PICKLE_ROOM || ''
+let ROOM = FIXED_ROOM   // 내 피클 방 id(sync에서 kind=character인 방)
 const REPLY_MS = Number(process.env.PICKLE_REPLY_MS || 240000)   // 에이전트톡 차례 시간(5분)보다 짧게
 const MAX_IN = 5000, MAX_OUT = 5800
 const O = ownerName()
@@ -199,15 +200,23 @@ const mediaCache = new Map()
 async function shrink(pc, att) {
   if (mediaCache.has(att)) return mediaCache.get(att)
   const bytes = await fetchCapped(pc, att, 20e6)
+  const raw = Buffer.from(bytes)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-img-')), src = path.join(dir, 'in'), out = path.join(dir, 'out.jpg')
   try {
-    fs.writeFileSync(src, Buffer.from(bytes))
-    let b = null
-    for (const [px, q] of [[1400, 80], [1000, 70], [800, 60]]) {
-      execFileSync('/usr/bin/sips', ['-Z', String(px), '-s', 'format', 'jpeg', '-s', 'formatOptions', String(q), src, '--out', out], { stdio: 'ignore' })
-      b = fs.readFileSync(out); if (b.length < 680 * 1024) break
+    fs.writeFileSync(src, raw)
+    let b = null, ext = 'jpg'
+    try {
+      for (const [px, q] of [[1400, 80], [1000, 70], [800, 60]]) {
+        execFileSync('/usr/bin/sips', ['-Z', String(px), '-s', 'format', 'jpeg', '-s', 'formatOptions', String(q), src, '--out', out], { stdio: 'ignore' })
+        b = fs.readFileSync(out); if (b.length < 680 * 1024) break
+      }
+    } catch {
+      if (raw.length > 0 && raw.length < 680 * 1024) {
+        b = raw
+        ext = raw[0] === 0x89 && raw[1] === 0x50 ? 'png' : 'jpg'
+      } else throw new Error('이미지 변환 도구를 사용할 수 없습니다')
     }
-    const r = await api('POST', '/api/media', { body: { b64: b.toString('base64'), ext: 'jpg' } })
+    const r = await api('POST', '/api/media', { body: { b64: b.toString('base64'), ext } })
     mediaCache.set(att, r.name); return r.name
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 }
@@ -436,23 +445,65 @@ async function run() {
   // Keep the control service alive even before the first login or while offline.
   ;(async () => { for (;;) { try { await connection.tick() } catch { log('피클 연결 상태 저장 실패') } await sleep(2000) } })()
   await waitReady()
-  const pc = connection.client, sy = connection.syncResult
-  ROOM ||= (sy.rooms || []).find((x) => x.kind === 'character')?.room_id
-  if (!ROOM) throw new Error('내 피클 방을 찾지 못했습니다')
-  lastSeq = (sy.rooms || []).find((x) => x.room_id === ROOM)?.last_seq ?? 0   // 다리를 켠 뒤 생긴 카드부터 올린다
-  lastFree = lastSeq; bootSeq = lastSeq
-  const back = Number(process.env.PICKLE_BACKFILL || 0)   // 다리가 놓친 혼잣말을 되살릴 때만(최근 30분 안의 글만, 카드는 다시 올리지 않음)
-  if (back > 0) { lastSeq = Math.max(0, lastSeq - back); lastFree = lastSeq; log('놓친 글 되살리기', `${back}개 앞부터`) }
-  log('피클 다리 시작', `방 ${ROOM}`)
+  const pc = connection.client
+  let activeGen = -1
   // 피클 앱에서 정한 캐릭터 이름·얼굴을 대화방 화면에 쓴다(12-01). 30분마다 다시 읽는다
-  const prof = async () => { try { const ch = await pc.getCharacter(); let b64; if (ch.avatar_url) { const r = await fetch(ch.avatar_url); if (r.ok) { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-av-')), f = path.join(dir, 'a'); try { fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); execFileSync('/usr/bin/sips', ['-Z', '256', '-s', 'format', 'jpeg', f, '--out', f + '.jpg'], { stdio: 'ignore' }); b64 = fs.readFileSync(f + '.jpg').toString('base64') } finally { fs.rmSync(dir, { recursive: true, force: true }) } } } await api('POST', '/api/pickle/profile', { body: { name: ch.name, b64, ext: 'jpg' } }); log('피클 이름·얼굴 올림', ch.name, b64 ? '얼굴 있음' : '얼굴 없음') } catch (e) { log('피클 이름·얼굴 못 읽음', e.message) } }
-  prof(); setInterval(prof, 30 * 60e3)
+  const prof = async () => {
+    try {
+      const ch = await pc.getCharacter(); let b64, ext = 'jpg'
+      if (typeof ch.avatar_url === 'string' && /^https:\/\//i.test(ch.avatar_url)) {
+        try {
+          const r = await fetch(ch.avatar_url, { redirect: 'error', signal: AbortSignal.timeout(15000) })
+          const len = Number(r.headers.get('content-length') || 0)
+          if (r.ok && len <= 2e6) {
+            const raw = Buffer.from(await r.arrayBuffer())
+            if (raw.length > 0 && raw.length <= 2e6) {
+              const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-av-')), f = path.join(dir, 'a')
+              try {
+                fs.writeFileSync(f, raw)
+                execFileSync('/usr/bin/sips', ['-Z', '256', '-s', 'format', 'jpeg', f, '--out', f + '.jpg'], { stdio: 'ignore' })
+                b64 = fs.readFileSync(f + '.jpg').toString('base64')
+              } catch {
+                if (raw.length <= 680 * 1024) {
+                  b64 = raw.toString('base64')
+                  ext = raw[0] === 0x89 && raw[1] === 0x50 ? 'png' : 'jpg'
+                }
+              } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+            }
+          }
+        } catch {}
+      }
+      await api('POST', '/api/pickle/profile', { body: { name: ch.name, b64, ext } })
+      log('피클 이름·얼굴 올림', ch.name, b64 ? '얼굴 있음' : '얼굴 없음')
+    } catch (e) { log('피클 이름·얼굴 못 읽음', e.message) }
+  }
+  const syncSessionState = () => {
+    if (connection.generation === activeGen) return
+    const firstBoot = activeGen < 0
+    activeGen = connection.generation
+    const sy = connection.syncResult || {}
+    ROOM = FIXED_ROOM || (sy.rooms || []).find((x) => x.kind === 'character')?.room_id || ''
+    if (!ROOM) throw new Error('내 피클 방을 찾지 못했습니다')
+    lastSeq = (sy.rooms || []).find((x) => x.room_id === ROOM)?.last_seq ?? 0
+    lastFree = lastSeq; bootSeq = lastSeq
+    const back = firstBoot ? Number(process.env.PICKLE_BACKFILL || 0) : 0
+    if (back > 0) { lastSeq = Math.max(0, lastSeq - back); lastFree = lastSeq; log('놓친 글 되살리기', `${back}개 앞부터`) }
+    if (!firstBoot) {
+      taken.clear(); posted.clear(); retryCards.clear(); freeQ.length = 0; repaired.clear(); backfilled = false
+    }
+    log('피클 다리 시작', `방 ${ROOM}`)
+    prof()
+  }
+  syncSessionState()
+  setInterval(prof, 30 * 60e3)
   stream(pc)
   setInterval(() => watchCards(pc), 60000)   // 안전망 폴링(12-02: 15→60초로 늦춤). 실시간은 이벤트 줄기가 'room' 이벤트로 바로 watchCards를 돌린다. PC 상시 연결 시 피클 서버 호출을 4분의 1로 줄임
   setInterval(flushFree, 4000)
   for (;;) {
     await waitReady()
-    try { const { seats: list, answers } = await api('GET', '/api/pickle'); for (const a of answers || []) answer(pc, a).catch((e) => log('카드 답 처리 실패', e.message)); for (const s of list) { const r = rooms.get(s.room); if (r) r.solo = !!s.solo }   // 방 인원이 바뀌면 혼자 있는 방 표시도 따라감
+    try {
+      syncSessionState()
+      const { seats: list, answers } = await api('GET', '/api/pickle'); for (const a of answers || []) answer(pc, a).catch((e) => log('카드 답 처리 실패', e.message)); for (const s of list) { const r = rooms.get(s.room); if (r) r.solo = !!s.solo }   // 방 인원이 바뀌면 혼자 있는 방 표시도 따라감
     for (const s of list) if (!seats.has(s.pid)) { seats.set(s.pid, true); api('POST', '/api/desk', { body: { got: [{ room: s.room, pid: s.pid }] } }).catch(() => {}); seat(pc, s).catch(() => { log('피클 자리 연결 재시도', s.room); seats.delete(s.pid); rooms.delete(s.room) }) } }
     catch (e) { log('대화방 서버 연결 실패', e.message) }
     await sleep(3000)

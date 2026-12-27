@@ -67,7 +67,9 @@ test('검수 높음 2: 읽지 못하는 설정 파일(주석·끝 쉼표)은 건
 
 test('@all·@모두는 방의 모든 참가자를 부르고, 메일 주소는 부르지 않는다', async () => {
   const R = await import('../room.mjs')
-  const r = { people: [{ id: 'a', name: '카맥 - 코어', state: 'joined' }, { id: 'b', name: '케이시 - 크리에이터', state: 'joined' }] }
-  assert.deepEqual(R.called(r, '@all 의견 줘').sort(), ['a', 'b']); assert.deepEqual(R.called(r, '@모두 봐줘').sort(), ['a', 'b'])
+  const r = { people: [{ id: 'a', name: '카맥 - 코어', state: 'joined' }, { id: 'b', name: '케이시 - 크리에이터', state: 'joined' }, { id: 'c', name: 'claude - 로컬', state: 'joined' }] }
+  assert.deepEqual(R.called(r, '@all 의견 줘').sort(), ['a', 'b', 'c']); assert.deepEqual(R.called(r, '@모두 봐줘').sort(), ['a', 'b', 'c'])
   assert.deepEqual(R.called(r, 'me@all.com 보내'), []); assert.deepEqual(R.called(r, '@케이시 확인'), ['b'])
+  assert.deepEqual(R.called(r, 'support@claude.ai 로 문의하고 git@claude.com 확인'), [])
+  assert.deepEqual(R.called(r, '(@claude) 봐줘'), ['c'])
 })

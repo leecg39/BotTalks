@@ -536,6 +536,14 @@ pub fn find_binary(cmd: &str) -> Option<PathBuf> {
 }
 
 fn run_tool_cli(bin: &Path, args: &[String]) -> std::io::Result<std::process::Output> {
+    run_tool_cli_with_input(bin, args, None)
+}
+
+fn run_tool_cli_with_input(
+    bin: &Path,
+    args: &[String],
+    stdin_input: Option<&[u8]>,
+) -> std::io::Result<std::process::Output> {
     use std::io::Read;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
@@ -588,10 +596,17 @@ fn run_tool_cli(bin: &Path, args: &[String]) -> std::io::Result<std::process::Ou
         }
     };
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(if stdin_input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    if let (Some(bytes), Some(mut stdin)) = (stdin_input, child.stdin.take()) {
+        let _ = std::io::Write::write_all(&mut stdin, bytes);
+    }
     let mut out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
     let out_handle = std::thread::spawn(move || {
@@ -996,29 +1011,19 @@ pub fn connect_or_disconnect_tool(
                 ));
             };
             if connect {
-                let mut child = std::process::Command::new(&bin)
-                    .args([
-                        "mcp",
-                        "add",
-                        "bottalks",
-                        "--env",
-                        &format!("AGENTTALK_HOME={home_str}"),
-                        &format!("AGENTTALK_PORT={port_str}"),
-                        "AIGIT_CLIENT=hermes",
-                        "--",
-                        &exe_str,
-                        "mcp",
-                    ])
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .map_err(|e| CoreError::bad(format!("Hermes 실행 실패: {e}")))?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = std::io::Write::write_all(&mut stdin, b"Y\n");
-                }
-                let out = child
-                    .wait_with_output()
+                let args = vec![
+                    "mcp".into(),
+                    "add".into(),
+                    "bottalks".into(),
+                    "--env".into(),
+                    format!("AGENTTALK_HOME={home_str}"),
+                    format!("AGENTTALK_PORT={port_str}"),
+                    "AIGIT_CLIENT=hermes".into(),
+                    "--".into(),
+                    exe_str,
+                    "mcp".into(),
+                ];
+                let out = run_tool_cli_with_input(&bin, &args, Some(b"Y\n"))
                     .map_err(|e| CoreError::bad(format!("Hermes 실행 실패: {e}")))?;
                 if !out.status.success() {
                     let msg = String::from_utf8_lossy(&out.stderr);

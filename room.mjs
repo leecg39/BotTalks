@@ -88,16 +88,20 @@ export function reinvite(r, p) { if (r.status === 'done') throw new Error('끝�
 export function called(r, text) { // @짧은이름(「 - 」 앞). 가장 긴 이름부터 맞추고 뒤에는 조사·문장부호·끝만 온다
   const out = []
   const people = r.people.filter(p => p.state === 'joined' || p.state === 'invited')
-  const list = people.map(p => [p.name.split(' - ')[0], p.id])
+  const list = people.map(p => [p.name.split(' - ')[0], p.id]).filter(([name]) => name.length > 0)
   const canonical = new Set(list.map(([name]) => name))
   for (const p of people) {
     const aliases = Object.hasOwn(BROWSER_AGENTS, p.machine) ? BROWSER_AGENTS[p.machine].aliases || [] : []
-    for (const alias of aliases) if (!canonical.has(alias)) list.push([alias, p.id])
+    for (const alias of aliases) if (alias && !canonical.has(alias)) list.push([alias, p.id])
   }
   list.sort((a, b) => b[0].length - a[0].length)
   const all = /(^|[\s(])@(all|모두|전체)(?=$|[\s.,!?:;)]|님|에게|한테)/i.test(text)   // @all: 방의 모든 참가자
   if (all) for (const [, id] of list) if (!out.includes(id)) out.push(id)
-  for (const part of text.split('@').slice(1)) {
+  const parts = String(text || '').split('@')
+  for (let i = 1; i < parts.length; i++) {
+    const prev = [...parts[i - 1]].at(-1)
+    if (prev && /[\p{L}\p{N}_.+-]/u.test(prev)) continue
+    const part = parts[i]
     const hit = list.find(([n]) => part.startsWith(n) && /^(?:$|[\s.,!?:;)\]]|(?:님|아|야|은|는|이|가|께|도|의|을|를|에게|한테)(?:$|[\s.,!?:;]))/.test(part.slice(n.length)))
     if (hit) for (const [n, id] of list) if (n === hit[0] && !out.includes(id)) out.push(id)
   }

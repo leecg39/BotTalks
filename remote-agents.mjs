@@ -326,7 +326,7 @@ def run_tool(tool_id, prompt, call_ms):
         out_file = os.path.join(tmp, f"codex-{uuid.uuid4()}.txt")
         try:
             res = subprocess.run(
-                [bin_path, "exec", "--skip-git-repo-check", "-o", out_file, prompt],
+                [bin_path, "exec", "--skip-git-repo-check", "-o", out_file, "--", prompt],
                 cwd=tmp,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,

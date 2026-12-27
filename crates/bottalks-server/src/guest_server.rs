@@ -3,7 +3,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header::{
     ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, LOCATION,
-    ORIGIN, REFERRER_POLICY, SET_COOKIE, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
+    ORIGIN, REFERER, REFERRER_POLICY, SET_COOKIE, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -193,12 +193,26 @@ fn disabled_resp() -> Response {
     )
 }
 
+fn clean_host_authority(raw: &str) -> Option<&str> {
+    let h = raw.trim();
+    if h.is_empty()
+        || h.contains([
+            '"', '\'', ' ', '\t', '/', '\\', '\r', '\n', '\0', '@', '?', '#',
+        ])
+    {
+        return None;
+    }
+    Some(h)
+}
+
 fn public_base_url(app: &AppState, headers: &HeaderMap) -> String {
     if let Some(url) = app.web_store.read().url {
         let trimmed = url.trim();
         if !trimmed.is_empty()
             && let Ok(parsed) = Url::parse(trimmed)
             && matches!(parsed.scheme(), "http" | "https")
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
         {
             let origin = parsed.origin().ascii_serialization();
             if origin != "null" {
@@ -213,16 +227,18 @@ fn public_base_url(app: &AppState, headers: &HeaderMap) -> String {
         .filter(|s| *s == "http" || *s == "https")
         .unwrap_or("http");
     for hdr in ["host", "x-forwarded-host"] {
-        if let Some(raw_host) = headers.get(hdr).and_then(|v| v.to_str().ok()) {
-            let h = raw_host.trim();
-            if !h.is_empty()
-                && !h.contains(['"', '\'', ' ', '/', '\\', '\r', '\n'])
-                && let Ok(parsed) = Url::parse(&format!("{scheme}://{h}"))
-            {
-                let origin = parsed.origin().ascii_serialization();
-                if origin != "null" {
-                    return origin;
-                }
+        if let Some(raw_host) = headers.get(hdr).and_then(|v| v.to_str().ok())
+            && let Some(h) = clean_host_authority(raw_host)
+            && let Ok(parsed) = Url::parse(&format!("{scheme}://{h}"))
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.path() == "/"
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+        {
+            let origin = parsed.origin().ascii_serialization();
+            if origin != "null" {
+                return origin;
             }
         }
     }
@@ -253,20 +269,43 @@ fn format_ms_rfc3339(ms: i64) -> String {
         .to_rfc3339()
 }
 
-fn extract_cookie(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(COOKIE)?.to_str().ok()?;
-    for part in raw.split(';') {
-        let trimmed = part.trim();
-        if let Some(val) = trimmed.strip_prefix("ag_s=")
-            && !val.is_empty()
-            && val
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
-            return Some(val.to_string());
+fn extract_cookie_candidates(headers: &HeaderMap) -> Vec<String> {
+    let mut out = Vec::new();
+    for hdr in headers.get_all(COOKIE) {
+        let Ok(raw) = hdr.to_str() else {
+            continue;
+        };
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed.strip_prefix("ag_s=")
+                && !val.is_empty()
+                && val
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                out.push(val.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn resolve_guest_cookie(app: &AppState, headers: &HeaderMap) -> Option<(String, String, String)> {
+    for tok in extract_cookie_candidates(headers) {
+        if let Some((gid, gname)) = app.web_store.who(&tok) {
+            return Some((tok, gid, gname));
         }
     }
     None
+}
+
+fn guest_cookie_secure_attr(app: &AppState, headers: &HeaderMap) -> &'static str {
+    let is_https = public_base_url(app, headers).starts_with("https://")
+        || headers
+            .get(ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|o| o.starts_with("https://"));
+    if is_https { "; Secure" } else { "" }
 }
 
 fn parse_form(bytes: &[u8]) -> HashMap<String, String> {
@@ -305,13 +344,26 @@ fn percent_decode_oauth(input: &str) -> String {
 }
 
 fn check_same_origin(app: &AppState, headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) else {
+    let candidate = if let Some(raw_origin) = headers.get(ORIGIN) {
+        let Ok(origin) = raw_origin.to_str() else {
+            return false;
+        };
+        if origin == "null" {
+            return false;
+        }
+        Some(origin)
+    } else if let Some(raw_ref) = headers.get(REFERER) {
+        let Ok(referer) = raw_ref.to_str() else {
+            return false;
+        };
+        Some(referer)
+    } else {
+        None
+    };
+    let Some(source_url) = candidate else {
         return true;
     };
-    if origin == "null" {
-        return false;
-    }
-    let Ok(ou) = Url::parse(origin) else {
+    let Ok(ou) = Url::parse(source_url) else {
         return false;
     };
     if !matches!(ou.scheme(), "http" | "https") {
@@ -325,24 +377,38 @@ fn check_same_origin(app: &AppState, headers: &HeaderMap) -> bool {
     if let Some(u) = app.web_store.read().url
         && let Ok(pu) = Url::parse(u.trim())
         && matches!(pu.scheme(), "http" | "https")
+        && pu.username().is_empty()
+        && pu.password().is_none()
     {
         let o = pu.origin().ascii_serialization();
         if o != "null" {
             allowed.push(o);
         }
     }
-    if let Some(h) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        let h = h.trim();
-        if !h.is_empty() && !h.contains(['"', '\'', ' ', '/', '\\']) {
-            if let Ok(u) = Url::parse(&format!("https://{h}")) {
+    for hdr in ["host", "x-forwarded-host"] {
+        if let Some(raw_h) = headers.get(hdr).and_then(|v| v.to_str().ok())
+            && let Some(h) = clean_host_authority(raw_h)
+        {
+            if let Ok(u) = Url::parse(&format!("https://{h}"))
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.path() == "/"
+            {
                 allowed.push(u.origin().ascii_serialization());
             }
-            if let Ok(u) = Url::parse(&format!("http://{h}")) {
-                let is_loopback = matches!(
-                    u.host_str().map(|s| s.trim_matches(['[', ']'])),
-                    Some("127.0.0.1" | "localhost" | "::1")
-                );
-                if is_loopback {
+            if hdr == "host"
+                && let Ok(u) = Url::parse(&format!("http://{h}"))
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.path() == "/"
+            {
+                let host_clean = u
+                    .host_str()
+                    .map(|s| s.trim_matches(['[', ']']).to_ascii_lowercase());
+                let is_allowed_http = host_clean.as_deref().is_some_and(|s| {
+                    matches!(s, "127.0.0.1" | "localhost" | "::1") || s.ends_with(".ts.net")
+                });
+                if is_allowed_http {
                     allowed.push(u.origin().ascii_serialization());
                 }
             }
@@ -1684,8 +1750,9 @@ async fn login_post(State(gs): State<GuestState>, headers: HeaderMap, body: Byte
             None,
         );
     };
+    let secure = guest_cookie_secure_attr(&gs.app, &headers);
     let cookie = format!(
-        "ag_s={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}",
+        "ag_s={token}; Path=/; HttpOnly{secure}; SameSite=Strict; Max-Age={}",
         30 * 86400
     );
     redirect_resp("/", Some(&cookie))
@@ -1702,12 +1769,15 @@ async fn logout_post(State(gs): State<GuestState>, headers: HeaderMap) -> Respon
             None,
         );
     }
-    if let Some(tok) = extract_cookie(&headers) {
+    for tok in extract_cookie_candidates(&headers) {
         let _ = gs.app.web_store.logout(&tok);
     }
+    let secure = guest_cookie_secure_attr(&gs.app, &headers);
     redirect_resp(
         "/login",
-        Some("ag_s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"),
+        Some(&format!(
+            "ag_s=; Path=/; HttpOnly{secure}; SameSite=Strict; Max-Age=0"
+        )),
     )
 }
 
@@ -1715,10 +1785,7 @@ async fn portal_index(State(gs): State<GuestState>, headers: HeaderMap) -> Respo
     if web_enabled(&gs.app).is_none() {
         return disabled_resp();
     }
-    let Some(tok) = extract_cookie(&headers) else {
-        return redirect_resp("/login", None);
-    };
-    let Some((gid, gname)) = gs.app.web_store.who(&tok) else {
+    let Some((_, gid, gname)) = resolve_guest_cookie(&gs.app, &headers) else {
         return redirect_resp("/login", None);
     };
 
@@ -1803,10 +1870,7 @@ async fn portal_room(
     if web_enabled(&gs.app).is_none() {
         return disabled_resp();
     }
-    let Some(tok) = extract_cookie(&headers) else {
-        return redirect_resp("/login", None);
-    };
-    let Some((gid, _)) = gs.app.web_store.who(&tok) else {
+    let Some((_, gid, _)) = resolve_guest_cookie(&gs.app, &headers) else {
         return redirect_resp("/login", None);
     };
     let owner_lbl = format!("{}님", gs.app.owner_label().await.trim_end_matches('님'));
@@ -1926,14 +1990,7 @@ async fn portal_room_say(
             None,
         );
     }
-    let Some(tok) = extract_cookie(&headers) else {
-        return html_resp(
-            StatusCode::UNAUTHORIZED,
-            render_page("로그인", &login_form_html(Some("로그인이 풀렸습니다."))),
-            None,
-        );
-    };
-    let Some((gid, _)) = gs.app.web_store.who(&tok) else {
+    let Some((_, gid, _)) = resolve_guest_cookie(&gs.app, &headers) else {
         return html_resp(
             StatusCode::UNAUTHORIZED,
             render_page("로그인", &login_form_html(Some("로그인이 풀렸습니다."))),

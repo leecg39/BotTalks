@@ -4,15 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT};
-use serde_json::{json, Value};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, USER_AGENT};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use webauthn_authenticator_rs::AuthenticatorBackendHashedClientData;
 use webauthn_authenticator_rs::cable::connect_cable_authenticator;
 use webauthn_authenticator_rs::prelude::WebauthnCError;
 use webauthn_authenticator_rs::types::{CableRequestType, CableState, EnrollSampleStatus};
 use webauthn_authenticator_rs::ui::UiCallback;
-use webauthn_authenticator_rs::AuthenticatorBackendHashedClientData;
 use webauthn_rs_proto::RequestChallengeResponse;
 
 const PICKLE_BASE: &str = "https://character-api-prod.picklemem.com";
@@ -155,12 +155,22 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 fn save_session_file(path: &Path, token: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
+            let existed = parent.exists();
             fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+            #[cfg(unix)]
+            if !existed {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
         }
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = path.with_extension(format!("tmp.{}.{nanos:x}", std::process::id()));
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -169,11 +179,17 @@ fn save_session_file(path: &Path, token: &str) -> Result<(), String> {
     let mut f = opts
         .open(&tmp)
         .map_err(|e| format!("open temp session failed: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+    }
     let payload = serde_json::to_string(&json!({ "login_session_token": token }))
         .map_err(|e| format!("serialize session failed: {e}"))?;
     f.write_all(payload.as_bytes())
         .map_err(|e| format!("write session failed: {e}"))?;
-    f.sync_all().map_err(|e| format!("sync session failed: {e}"))?;
+    f.sync_all()
+        .map_err(|e| format!("sync session failed: {e}"))?;
     drop(f);
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -184,10 +200,9 @@ fn save_session_file(path: &Path, token: &str) -> Result<(), String> {
 
 fn classify_cable_error(e: &WebauthnCError) -> (&'static str, String) {
     match e {
-        WebauthnCError::PermissionDenied => (
-            "bluetooth_denied",
-            "Bluetooth permission denied".to_owned(),
-        ),
+        WebauthnCError::PermissionDenied => {
+            ("bluetooth_denied", "Bluetooth permission denied".to_owned())
+        }
         WebauthnCError::NoBluetoothAdapter => (
             "bluetooth_unavailable",
             format!("Bluetooth adapter unavailable: {e:?}"),
@@ -211,7 +226,10 @@ fn classify_cable_error(e: &WebauthnCError) -> (&'static str, String) {
                 ("cancelled", s)
             } else if lower.contains("permission") || lower.contains("denied") {
                 ("bluetooth_denied", s)
-            } else if lower.contains("bluetooth") || lower.contains("adapter") || lower.contains("powered") {
+            } else if lower.contains("bluetooth")
+                || lower.contains("adapter")
+                || lower.contains("powered")
+            {
                 ("bluetooth_unavailable", s)
             } else {
                 ("unknown", s)
@@ -263,7 +281,9 @@ async fn main() {
                 return;
             }
             "--help" | "-h" => {
-                println!("usage: aigit-passkey --out <session.json> [--timeout-secs 180] [--watch-stdin] [--check-options] [--version]");
+                println!(
+                    "usage: aigit-passkey --out <session.json> [--timeout-secs 180] [--watch-stdin] [--check-options] [--version]"
+                );
                 return;
             }
             _ => {}
@@ -337,7 +357,11 @@ async fn main() {
     if !opt_status.is_success() {
         emit_error_and_exit(
             "server_rejected",
-            &format!("passkey-options HTTP {}: {}", opt_status.as_u16(), truncate_chars(&opt_text, 200)),
+            &format!(
+                "passkey-options HTTP {}: {}",
+                opt_status.as_u16(),
+                truncate_chars(&opt_text, 200)
+            ),
             1,
         );
     }
@@ -368,7 +392,8 @@ async fn main() {
         emit_error_and_exit("server_rejected", "missing challenge", 1);
     }
 
-    let rcr: RequestChallengeResponse = match serde_json::from_value(json!({ "publicKey": pk_val })) {
+    let rcr: RequestChallengeResponse = match serde_json::from_value(json!({ "publicKey": pk_val }))
+    {
         Ok(v) => v,
         Err(e) => emit_error_and_exit("server_rejected", &format!("options parse: {e}"), 1),
     };
@@ -400,9 +425,8 @@ async fn main() {
         Err(e) => emit_error_and_exit("unknown", &format!("join error: {e}"), 1),
     };
 
-    let assertion_val = normalize_assertion(
-        serde_json::to_value(&cred).expect("serialize PublicKeyCredential"),
-    );
+    let assertion_val =
+        normalize_assertion(serde_json::to_value(&cred).expect("serialize PublicKeyCredential"));
 
     // 4) Exchange assertion for Pickle independent login_session_token
     emit_status("verifying");
@@ -429,7 +453,11 @@ async fn main() {
     if !status.is_success() {
         emit_error_and_exit(
             "server_rejected",
-            &format!("HTTP {}: {}", status.as_u16(), truncate_chars(&res_text, 200)),
+            &format!(
+                "HTTP {}: {}",
+                status.as_u16(),
+                truncate_chars(&res_text, 200)
+            ),
             1,
         );
     }
@@ -446,7 +474,11 @@ async fn main() {
 
     let token = match parsed.get("login_session_token").and_then(Value::as_str) {
         Some(t) if !t.is_empty() => t,
-        _ => emit_error_and_exit("server_rejected", "missing login_session_token in response", 1),
+        _ => emit_error_and_exit(
+            "server_rejected",
+            "missing login_session_token in response",
+            1,
+        ),
     };
 
     let mut saved = false;

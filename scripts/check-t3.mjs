@@ -8,7 +8,7 @@ const version = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
 // Only the double-quoted fields and inline dependency format used by this workspace.
 // Cargo's --locked build separately checks the complete dependency graph.
 function section(toml, name) {
-  const block = toml.replace(/#.*$/gm, '').split(/^\s*(?=\[\w)/m)
+  const block = toml.replace(/^\s*#.*$/gm, '').split(/^\s*(?=\[\[?\w)/m)
     .find(line => line.trimStart().startsWith('[' + name + ']'))
   assert.ok(block, 'Missing [' + name + ']')
   return block
@@ -41,8 +41,11 @@ export function check(read = readFile) {
   const consumer = packages.find(p => /^name = "bottalks-server"\s*$/m.test(p))
   assert.match(consumer ?? '', /^\s*"bottalks-t3",\s*$/m, 'Server lock entry')
 
-  const src = read('crates/bottalks-t3/src/lib.rs').split('#[cfg(test)]')[0].replace(/\/\/.*$/gm, '')
-  const used = [...src.matchAll(/"(t3_thread_\w+)"/g)].map(m => m[1])
+  const optional = p => { try { return read(p) || '' } catch { return '' } }
+  const src = [read('crates/bottalks-t3/src/lib.rs'), optional('crates/bottalks-t3/src/oauth.rs')]
+    .map(f => f.split('#[cfg(test)]')[0].replace(/\/\/.*$/gm, ''))
+    .join('\n')
+  const used = [...src.matchAll(/"(t3_[a-z0-9_]+)"/g)].map(m => m[1])
   assert.ok(tools.length > 0, 'No MCP tools declared')
   assert.deepEqual([...new Set(used)].sort(), [...tools].sort(), 'MCP thread tool names')
   return upstream.version

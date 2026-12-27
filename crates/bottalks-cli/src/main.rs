@@ -552,7 +552,15 @@ fn cmd_connect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
     let t = target.trim().to_ascii_lowercase();
     if matches!(
         t.as_str(),
-        "claude" | "codex" | "antigravity" | "gemini" | "cursor" | "kimi"
+        "claude"
+            | "claude-desktop"
+            | "codex"
+            | "antigravity"
+            | "gemini"
+            | "cursor"
+            | "kimi"
+            | "opencode"
+            | "hermes"
     ) {
         let msg = connect_or_disconnect_tool(&t, paths, port, true)?;
         println!("{msg}");
@@ -610,7 +618,7 @@ fn cmd_connect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "알 수 없는 연결 대상 '{target}'. 지원 대상: claude, codex, antigravity, gemini, cursor, kimi, openbot, dots, pickle, muse, aside, dots-ego, duet-ego"
+            "알 수 없는 연결 대상 '{target}'. 지원 대상: claude, claude-desktop, codex, antigravity, gemini, cursor, kimi, opencode, hermes, openbot, dots, pickle, muse, aside, dots-ego, duet-ego"
         ),
     }
 }
@@ -619,7 +627,15 @@ fn cmd_disconnect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
     let t = target.trim().to_ascii_lowercase();
     if matches!(
         t.as_str(),
-        "claude" | "codex" | "antigravity" | "gemini" | "cursor" | "kimi"
+        "claude"
+            | "claude-desktop"
+            | "codex"
+            | "antigravity"
+            | "gemini"
+            | "cursor"
+            | "kimi"
+            | "opencode"
+            | "hermes"
     ) {
         let msg = connect_or_disconnect_tool(&t, paths, port, false)?;
         println!("{msg}");
@@ -640,7 +656,7 @@ fn cmd_disconnect(paths: &AppPaths, port: u16, target: &str) -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "알 수 없는 연결 해제 대상 '{target}'. 지원 대상: claude, codex, antigravity, gemini, cursor, kimi, openbot, dots, pickle, muse, aside, dots-ego, duet-ego"
+            "알 수 없는 연결 해제 대상 '{target}'. 지원 대상: claude, claude-desktop, codex, antigravity, gemini, cursor, kimi, opencode, hermes, openbot, dots, pickle, muse, aside, dots-ego, duet-ego"
         ),
     }
 }

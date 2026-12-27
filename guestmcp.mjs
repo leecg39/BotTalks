@@ -24,7 +24,12 @@ const ONLY = ['owner_or_mention', 'mention', 'all']
 function store(HOME) {
   const F = path.join(HOME, 'guest-mcp.json')
   const read = () => { try { const c = JSON.parse(fs.readFileSync(F, 'utf8')); return { clients: {}, tokens: {}, subs: {}, verified: {}, ...c } } catch { return { clients: {}, tokens: {}, subs: {}, verified: {} } } }
-  const write = (c) => { fs.mkdirSync(HOME, { recursive: true, mode: 0o700 }); fs.writeFileSync(F + '.tmp', JSON.stringify(c), { mode: 0o600 }); fs.renameSync(F + '.tmp', F) }
+  const write = (c) => {
+    fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
+    const tmp = `${F}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`
+    try { fs.writeFileSync(tmp, JSON.stringify(c), { mode: 0o600 }); if (process.platform !== 'win32') fs.chmodSync(tmp, 0o600); fs.renameSync(tmp, F) }
+    finally { fs.rmSync(tmp, { force: true }) }
+  }
   return { read, write }
 }
 
@@ -67,8 +72,8 @@ function redirectMatches(registeredUris, requestUri) {
 // 사설·내부 주소 막기(SSRF)
 function publicIp(ip) {
   if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number)
-    return !(a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19)) || (a === 100 && b >= 64 && b <= 127) || a >= 224)
+    const [a, b, c] = ip.split('.').map(Number)
+    return !(a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113) || (a === 100 && b >= 64 && b <= 127) || a >= 224)
   }
   // IPv6는 공개 유니캐스트(2000::/3)만 받는다. ::ffff:7f00:1 같은 IPv4 대응 주소·::a.b.c.d·6to4(2002::)·Teredo(2001:0::)·문서용(2001:db8::)은 안에 사설 IPv4를 숨길 수 있어 막는다(재검수 높음)
   if (!net.isIPv6(ip)) return false
@@ -146,8 +151,22 @@ export function guestMcp({ W, rooms, R, save, bump, pushOrca, HOME, isGuest, gue
   const guest = (gid) => W.read().guests.find((g) => g.id === gid && W.ready(g))
   const live = (t) => { const g = t && guest(t.gid); return g && g.salt === t.salt ? g : null }   // 비밀번호를 바꾸면 무효
 
-  function base() { try { return new URL(W.read().url).origin } catch { return null } }
-  const meta = () => { const b = base(); return { issuer: b, authorization_endpoint: b + '/oauth/authorize', token_endpoint: b + '/oauth/token', registration_endpoint: b + '/oauth/register', response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], scopes_supported: ['aigit'] } }
+  function base(q) {
+    try {
+      const u = new URL(String(W.read().url || '').trim())
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password) return u.origin
+    } catch {}
+    if (q) {
+      const proto = q.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
+      for (const hdr of ['host', 'x-forwarded-host']) {
+        const h = String(q.headers[hdr] || '').trim()
+        if (!h || /["'\s/\\\r\n\0@?#]/.test(h)) continue
+        try { return new URL(`${proto}://${h}`).origin } catch {}
+      }
+    }
+    return 'http://127.0.0.1'
+  }
+  const meta = (b) => ({ issuer: b, authorization_endpoint: b + '/oauth/authorize', token_endpoint: b + '/oauth/token', registration_endpoint: b + '/oauth/register', response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], scopes_supported: ['aigit'] })
 
   function issue(c, gid, client) {
     const g = guest(gid), a = b64url(randomBytes(32)), r = b64url(randomBytes(32))
@@ -310,10 +329,10 @@ export function guestMcp({ W, rooms, R, save, bump, pushOrca, HOME, isGuest, gue
 
   // 처리했으면 true. page(title, body)는 웹 손님 화면의 틀
   async function handle(q, s, u, page) {
-    const p = u.pathname, b = base()
+    const p = u.pathname, b = base(q)
     if (p.startsWith('/.well-known/') || p.startsWith('/mcp/.well-known/') || p.startsWith('/oauth/') || p === '/mcp') log(`MCP 접속 ${q.method} ${p}`)   // 경로만(질의 문자열·토큰은 남기지 않음)
     if (p.startsWith('/.well-known/oauth-protected-resource')) { json(s, 200, { resource: b + '/mcp', authorization_servers: [b], scopes_supported: ['aigit'], bearer_methods_supported: ['header'] }); return true }
-    if (p.startsWith('/.well-known/oauth-authorization-server') || p.startsWith('/.well-known/openid-configuration') || p === '/mcp/.well-known/openid-configuration' || p === '/mcp/.well-known/oauth-authorization-server') { json(s, 200, meta()); return true }   // RFC 8414 경로 끼움 형식(…/mcp)도 받는다
+    if (p.startsWith('/.well-known/oauth-authorization-server') || p.startsWith('/.well-known/openid-configuration') || p === '/mcp/.well-known/openid-configuration' || p === '/mcp/.well-known/oauth-authorization-server') { json(s, 200, meta(b)); return true }   // RFC 8414 경로 끼움 형식(…/mcp)도 받는다
     if (p.startsWith('/.well-known/')) { json(s, 404, { error: 'not_found' }); return true }   // 모르는 .well-known은 로그인 화면으로 넘기지 않는다
     if (p === '/oauth/register' && q.method === 'POST') {
       let o = {}; try { o = JSON.parse(await readBody(q, 20000)) } catch { json(s, 400, { error: 'invalid_client_metadata' }); return true }
@@ -326,7 +345,7 @@ export function guestMcp({ W, rooms, R, save, bump, pushOrca, HOME, isGuest, gue
       }
       const c = S.read(), id = 'cl_' + b64url(randomBytes(12))
       const used = new Set(Object.values(c.tokens).filter((t) => t.exp > now()).map((t) => t.client))   // 토큰이 살아 있는 클라이언트는 밀어내지 않는다
-      const spare = Object.keys(c.clients).filter((x) => !used.has(x)).sort((x, y) => c.clients[x].at - c.clients[y].at)
+      const spare = Object.keys(c.clients).filter((x) => !used.has(x) && now() - (c.clients[x].at || 0) >= 60000).sort((x, y) => c.clients[x].at - c.clients[y].at)
       while (Object.keys(c.clients).length >= 100 && spare.length) delete c.clients[spare.shift()]
       if (Object.keys(c.clients).length >= 100) { json(s, 429, { error: 'too_many_clients' }); return true }
       c.clients[id] = { name: String(o.client_name || '').slice(0, 80), uris, at: now() }; S.write(c)
@@ -343,9 +362,30 @@ export function guestMcp({ W, rooms, R, save, bump, pushOrca, HOME, isGuest, gue
       const host = ru ? (ru.protocol === 'https:' || ru.protocol === 'http:' ? ru.host : `${ru.protocol}//${ru.host}${ru.pathname}`) : ''
       const formAction = !ru || ru.protocol === 'https:' ? "'self' https:" : ru.protocol === 'http:' ? `'self' https: ${ru.origin}` : `'self' https: ${ru.protocol}`
       const form = (err) => page('봇톡스 연결', `<h1>봇톡스 연결</h1><p>「${esc(cl.name || host)}」(${esc(host)})이 봇톡스 대화방에 연결하려고 합니다. 연결하면 초대된 방을 읽고, 이 손님 이름으로 글을 쓰고, 새 글 알림을 받습니다.</p>${err ? `<p class="bad">${esc(err)}</p>` : ''}<form method="post" action="/oauth/authorize">${['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'response_type', 'resource', 'scope'].map((k) => `<input type="hidden" name="${k}" value="${esc(a[k] || '')}">`).join('')}<label for="user">아이디</label><input id="user" name="user" autocomplete="username" required><label for="pass">비밀번호</label><input id="pass" name="pass" type="password" autocomplete="current-password" required><button>연결</button></form>`)
-      const html = (c, x) => { s.writeHead(c, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`, 'referrer-policy': 'no-referrer' }); s.end(x) }
+      const html = (c, x) => { s.writeHead(c, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`, 'referrer-policy': 'same-origin', 'x-content-type-options': 'nosniff' }); s.end(x) }
       if (q.method !== 'POST') { html(200, form()); return true }
-      const o = q.headers.origin; if (o && o !== 'null' && b && new URL(o).origin !== b && o !== `https://${q.headers.host}`) { html(403, page('BotTalks', '<p class="bad">다른 사이트에서 온 요청은 받지 않습니다.</p>')); return true }
+      const o = q.headers.origin
+      if (o) {
+        let okOrigin = false
+        if (o !== 'null') {
+          try {
+            const ou = new URL(o), allowed = new Set([b])
+            for (const hdr of ['host', 'x-forwarded-host']) {
+              const h = String(q.headers[hdr] || '').trim()
+              if (!h || /["'\s/\\\r\n\0@?#]/.test(h)) continue
+              try { allowed.add(new URL(`https://${h}`).origin) } catch {}
+              if (hdr === 'host') {
+                try {
+                  const hu = new URL(`http://${h}`), hc = hu.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+                  if (['127.0.0.1', 'localhost', '::1'].includes(hc) || hc.endsWith('.ts.net')) allowed.add(hu.origin)
+                } catch {}
+              }
+            }
+            okOrigin = allowed.has(ou.origin)
+          } catch {}
+        }
+        if (!okOrigin) { html(403, page('BotTalks', '<p class="bad">다른 사이트에서 온 요청은 받지 않습니다.</p>')); return true }
+      }
       if (checking >= 2) { html(429, form('요청이 몰려 있습니다. 잠시 뒤 다시 해 주세요.')); return true }
       let gid = null; checking++; try { gid = await W.check(a.user, a.pass) } finally { checking-- }
       if (!gid) { await new Promise((k) => setTimeout(k, 1500)); html(401, form('아이디 또는 비밀번호가 맞지 않습니다.')); return true }

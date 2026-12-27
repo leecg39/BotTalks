@@ -252,13 +252,22 @@ export function restartBridges() {
 const MCP = () => path.join(DIR, 'mcp.mjs')
 // 설정 파일 고치기: 읽지 못하면(주석·끝 쉼표·깨짐) 건드리지 않고 멈춘다. 고치기 전에 원본을 옆에 남긴다(검수 높음 2)
 function jsonEdit(f, fn) {
-  let j = {}
+  let j = {}, mode = 0o600
   if (fs.existsSync(f)) {
+    try { mode = fs.statSync(f).mode & 0o777 || 0o600 } catch {}
     const raw = fs.readFileSync(f, 'utf8')
     try { j = raw.trim() ? JSON.parse(raw) : {} } catch { throw new Error(`${f}를 읽지 못해 건드리지 않았습니다(주석이나 끝 쉼표가 있는 것 같습니다). 그 파일의 mcpServers에 ${toolID} 항목을 직접 넣어 주세요: command "${NODE}", args ["${MCP()}"]`) }
-    fs.writeFileSync(f + '.bak-' + toolID, raw)
+    const bak = f + '.bak-' + toolID
+    fs.writeFileSync(bak, raw, { mode: 0o600 })
+    if (!WIN) try { fs.chmodSync(bak, 0o600) } catch {}
   }
-  fn(j); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + '.tmp', JSON.stringify(j, null, 2)); fs.renameSync(f + '.tmp', f)
+  fn(j); fs.mkdirSync(path.dirname(f), { recursive: true })
+  const tmp = `${f}.tmp.${process.pid}`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(j, null, 2), { mode })
+    if (!WIN) try { fs.chmodSync(tmp, mode) } catch {}
+    fs.renameSync(tmp, f)
+  } finally { fs.rmSync(tmp, { force: true }) }
 }
 export const TOOLS = {
   // Claude Code: 에이지트 플러그인(MCP 도구·쓰는 법)을 깐다. 공개 저장소에서 받고, 안 되면(오프라인 등) 이 프로그램 폴더를 마켓플레이스로 쓴다

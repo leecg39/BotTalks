@@ -165,6 +165,17 @@ pub fn migrate_home(
         });
     }
 
+    // Never overwrite a populated SQLite database with stale legacy JSON snapshots.
+    if db_path.exists() {
+        let existing = Store::open_at(source_dir, &db_path)?;
+        if !existing.is_empty()? {
+            return Err(CoreError::bad(format!(
+                "대상 SQLite 데이터베이스({})에 이미 데이터가 있습니다. 최신 대화와 메모 유실을 막기 위해 덮어쓰기를 중단했습니다.",
+                db_path.display()
+            )));
+        }
+    }
+
     // Step 1: Full backup before writing SQLite (skip existing `backups/` and `app/` to avoid recursion)
     let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
     let backups_root = source_dir.join("backups");
@@ -379,6 +390,41 @@ mod tests {
         assert!(!dir.join("bottalks.db").exists());
         assert!(!dir.join("backups").exists());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrate_refuses_to_overwrite_populated_sqlite_database() {
+        let dir = std::env::temp_dir().join(format!("bottalks-mig-guard-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("rooms")).unwrap();
+        fs::write(
+            dir.join("self-chat.json"),
+            r#"{"version":1,"notes":[{"id":"11111111-2222-3333-4444-555555555555","text":"구버전 메모","at":1700000000000,"drafts":{}}]}"#,
+        )
+        .unwrap();
+
+        let store = Store::open(&dir).unwrap();
+        store
+            .save_self_chat(&SelfChatState {
+                version: 5,
+                notes: vec![crate::models::SelfChatNote {
+                    id: "22222222-3333-4444-5555-666666666666".into(),
+                    text: "최신 SQLite 메모".into(),
+                    at: 1800000000000,
+                    drafts: BTreeMap::new(),
+                    attachments: Vec::new(),
+                }],
+            })
+            .unwrap();
+        drop(store);
+
+        assert!(migrate_home(&dir, None, true).is_ok());
+        let err = migrate_home(&dir, None, false).unwrap_err();
+        assert_eq!(err.status, 400);
+        let preserved = Store::open(&dir).unwrap().load_self_chat().unwrap();
+        assert_eq!(preserved.version, 5);
+        assert_eq!(preserved.notes.len(), 1);
+        assert_eq!(preserved.notes[0].text, "최신 SQLite 메모");
         let _ = fs::remove_dir_all(&dir);
     }
 }

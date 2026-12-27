@@ -57,9 +57,11 @@ impl Store {
             db_path,
             conn: Mutex::new(conn),
         };
-        if store.is_empty().unwrap_or(false) && !store.has_legacy_import_marker() {
-            let _ = store.import_legacy_json_if_empty();
-            store.mark_legacy_imported();
+        if store.is_empty().unwrap_or(false)
+            && !store.has_legacy_import_marker()
+            && let Err(e) = store.import_legacy_json_if_empty()
+        {
+            eprintln!("bottalks-core: 레거시 JSON 자동 이관 실패: {e}");
         }
         Ok(store)
     }
@@ -114,15 +116,6 @@ impl Store {
         .flatten()
         .as_deref()
             == Some("1")
-    }
-
-    fn mark_legacy_imported(&self) {
-        let conn = self.conn.lock().unwrap();
-        let _ = conn.execute(
-            "INSERT INTO meta (key, value) VALUES ('legacy_imported', '1')
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [],
-        );
     }
 
     pub fn home(&self) -> &Path {
@@ -210,7 +203,9 @@ impl Store {
             })
             .map_err(|e| CoreError::internal(format!("메모 조회 실패: {e}")))?;
         let mut notes = Vec::new();
-        for (id, text, at, drafts_json, attachments_json) in rows.flatten() {
+        for row in rows {
+            let (id, text, at, drafts_json, attachments_json) =
+                row.map_err(|e| CoreError::internal(format!("메모 행 읽기 실패: {e}")))?;
             let drafts = serde_json::from_str(&drafts_json).unwrap_or_default();
             let attachments = serde_json::from_str(&attachments_json).unwrap_or_default();
             notes.push(SelfChatNote {
@@ -298,7 +293,11 @@ impl Store {
             )
             .optional()
             .map_err(|e| CoreError::internal(format!("KV 조회 실패: {e}")))?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        raw.map(|s| {
+            serde_json::from_str(&s)
+                .map_err(|e| CoreError::internal(format!("KV JSON 파싱 실패({key}): {e}")))
+        })
+        .transpose()
     }
 
     pub fn save_kv(&self, key: &str, value: &Value) -> CoreResult<()> {
@@ -343,8 +342,9 @@ impl Store {
         Ok(())
     }
 
-    /// Reads legacy JSON files from `self.home` into SQLite without modifying the originals.
+    /// Reads legacy JSON files from `self.home` into SQLite atomically without modifying the originals.
     pub fn import_legacy_json_if_empty(&self) -> CoreResult<()> {
+        let mut rooms_to_import = Vec::new();
         let rooms_dir = self.home.join("rooms");
         if rooms_dir.is_dir()
             && let Ok(entries) = fs::read_dir(&rooms_dir)
@@ -356,7 +356,10 @@ impl Store {
                 {
                     match parse_room_json(&raw) {
                         Ok(room) => {
-                            let _ = self.save_room(&room);
+                            let serialized = serde_json::to_string(&room).map_err(|e| {
+                                CoreError::internal(format!("레거시 방 직렬화 실패: {e}"))
+                            })?;
+                            rooms_to_import.push((room.id, serialized));
                         }
                         Err(e) => eprintln!(
                             "bottalks-core: 레거시 방 파일({}) 파싱 실패: {e}",
@@ -366,18 +369,14 @@ impl Store {
                 }
             }
         }
-        if let Ok(raw) = fs::read_to_string(self.home.join("self-chat.json"))
-            && let Ok(sc) = serde_json::from_str::<SelfChatState>(&raw)
-        {
-            let _ = self.save_self_chat(&sc);
-        }
-        if let Ok(raw) = fs::read_to_string(self.home.join("profiles.json"))
-            && let Ok(map) = serde_json::from_str::<BTreeMap<String, ProfileEntry>>(&raw)
-        {
-            for (k, v) in map {
-                let _ = self.save_profile(&k, &v);
-            }
-        }
+        let self_chat = fs::read_to_string(self.home.join("self-chat.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SelfChatState>(&raw).ok());
+        let profiles = fs::read_to_string(self.home.join("profiles.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<BTreeMap<String, ProfileEntry>>(&raw).ok())
+            .unwrap_or_default();
+        let mut kvs = Vec::new();
         for (file, key) in [
             ("order.json", "order"),
             ("config.json", "config"),
@@ -390,10 +389,74 @@ impl Store {
         ] {
             if let Ok(raw) = fs::read_to_string(self.home.join(file))
                 && let Ok(val) = serde_json::from_str::<Value>(&raw)
+                && let Ok(json_str) = serde_json::to_string(&val)
             {
-                let _ = self.save_kv(key, &val);
+                kvs.push((key, json_str));
             }
         }
+
+        let now = now_ms();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::internal(format!("레거시 이관 트랜잭션 시작 실패: {e}")))?;
+        for (id, raw) in rooms_to_import {
+            tx.execute(
+                "INSERT INTO rooms (id, json, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+                params![id, raw, now],
+            )
+            .map_err(|e| CoreError::internal(format!("레거시 방 이관 실패: {e}")))?;
+        }
+        if let Some(sc) = self_chat {
+            tx.execute("DELETE FROM self_chat_notes", [])
+                .map_err(|e| CoreError::internal(format!("레거시 메모 초기화 실패: {e}")))?;
+            for note in &sc.notes {
+                let drafts_json =
+                    serde_json::to_string(&note.drafts).unwrap_or_else(|_| "{}".into());
+                let attachments_json =
+                    serde_json::to_string(&note.attachments).unwrap_or_else(|_| "[]".into());
+                tx.execute(
+                    "INSERT INTO self_chat_notes (id, text, at_ms, drafts_json, attachments_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![note.id, note.text, note.at, drafts_json, attachments_json],
+                )
+                .map_err(|e| CoreError::internal(format!("레거시 메모 이관 실패: {e}")))?;
+            }
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('self_chat_version', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![sc.version.to_string()],
+            )
+            .map_err(|e| CoreError::internal(format!("레거시 메모 버전 이관 실패: {e}")))?;
+        }
+        for (k, v) in profiles {
+            if let Ok(raw) = serde_json::to_string(&v) {
+                tx.execute(
+                    "INSERT INTO profiles (key, json, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+                    params![k, raw, now],
+                )
+                .map_err(|e| CoreError::internal(format!("레거시 프로필 이관 실패: {e}")))?;
+            }
+        }
+        for (key, raw) in kvs {
+            tx.execute(
+                "INSERT INTO kv_store (key, json, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+                params![key, raw, now],
+            )
+            .map_err(|e| CoreError::internal(format!("레거시 KV 이관 실패: {e}")))?;
+        }
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('legacy_imported', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .map_err(|e| CoreError::internal(format!("레거시 이관 마커 저장 실패: {e}")))?;
+        tx.commit()
+            .map_err(|e| CoreError::internal(format!("레거시 이관 커밋 실패: {e}")))?;
+        tighten_sqlite_sidecars(&self.db_path);
         Ok(())
     }
 }
@@ -535,6 +598,16 @@ mod tests {
         // Re-open with legacy rooms/r1.json still on disk: must stay deleted!
         let store2 = Store::open(&dir).unwrap();
         assert_eq!(store2.load_all_rooms().unwrap().len(), 0);
+        store2
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO kv_store (key, json, updated_at) VALUES ('corrupt_k', '{broken', 1)",
+                [],
+            )
+            .unwrap();
+        assert!(store2.load_kv("corrupt_k").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }
