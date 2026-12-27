@@ -62,6 +62,11 @@ impl WebGuestRecord {
         self.salt.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
             && self.hash.as_deref().map(|h| !h.is_empty()).unwrap_or(false)
     }
+
+    /// 만료되지 않은 웹 로그인이 하나라도 있는지(MCP 손님은 OAuth를 쓰므로 해당 없음)
+    pub fn has_live_session(&self, now: i64) -> bool {
+        self.sessions.iter().any(|s| s.exp > now)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

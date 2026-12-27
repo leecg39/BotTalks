@@ -592,7 +592,7 @@ http.createServer(async (q, s) => {
         }
         if (seg[2] === 'web') { // 웹 연결(12-02): 켜기·끄기(공개 주소는 Tailscale Funnel로 손님 화면 포트만), 손님(피클·키링) 더하기·빼기·새 비밀번호(한 번만 보여 줌)
           const T = await import('./tailscale.mjs'), c = WEBS.read(), gid = String(body.id || '')
-          if (q.method === 'GET' && !seg[3]) return send({ on: !!c.on, url: c.url || null, funnel: await T.funnelState(), guests: c.guests.map((g) => ({ id: g.id, name: g.name, user: g.user, hasPass: WEBS.ready(g) })), presets: Object.entries(PRESETS).map(([id, x]) => ({ id, name: x.name })) })
+          if (q.method === 'GET' && !seg[3]) return send({ on: !!c.on, url: c.url || null, funnel: await T.funnelState(), guests: c.guests.map((g) => ({ id: g.id, name: g.name, user: g.user, hasPass: WEBS.ready(g), loggedIn: (g.sessions || []).some((x) => x.exp > Date.now()) })), presets: Object.entries(PRESETS).map(([id, x]) => ({ id, name: x.name })) })
           if (q.method === 'POST' && seg[3] === 'on') {
             if (body.on) { const url = await T.funnelOn(PORT + 20); const n = WEBS.read(); n.on = true; n.url = url; WEBS.write(n); peerCache.at = 0; return send({ ok: true, url }) }
             await T.funnelOff(); const n = WEBS.read(); n.on = false; n.url = null; WEBS.write(n); WEBS.endAll(); peerCache.at = 0; return send({ ok: true })

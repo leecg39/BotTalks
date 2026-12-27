@@ -2518,3 +2518,60 @@ async fn phase3_meeting_mode_setup_parity_body_limits_and_plugin_wake() {
         );
     }
 }
+
+/// 브라우저는 Referrer-Policy가 no-referrer인 페이지의 폼 전송에 `Origin: null`을 붙인다.
+/// 그러면 CSRF 검사가 올바른 비밀번호도 403으로 막으므로, 로그인 화면은 실제 Origin이 실리는 정책이어야 한다.
+#[tokio::test]
+async fn web_guest_browser_login_sends_real_origin_and_reports_login_state() {
+    let h = spawn_test_servers().await;
+    let owner_base = format!("http://127.0.0.1:{}", h.owner_port);
+    let guest_base = format!("http://127.0.0.1:{}", h.guest_port);
+    h.state.web_store.add_guest("pickle").unwrap();
+    let (user, pass) = h.state.web_store.new_pass("pickle").unwrap();
+    let mut wcfg = h.state.web_store.read();
+    wcfg.on = true;
+    wcfg.url = Some(guest_base.clone());
+    h.state.web_store.write(&wcfg).unwrap();
+
+    let logged_in = || async {
+        let v: Value = h
+            .client
+            .get(format!("{owner_base}/api/setup/web"))
+            .header("x-agenttalk", &h.owner_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        v["guests"][0]["loggedIn"].clone()
+    };
+    assert_eq!(logged_in().await, false);
+
+    let page = h
+        .client
+        .get(format!("{guest_base}/login"))
+        .send()
+        .await
+        .unwrap();
+    let policy = page.headers()["referrer-policy"].to_str().unwrap();
+    assert_eq!(policy, "same-origin");
+
+    let login = |origin: String| {
+        h.client
+            .post(format!("{guest_base}/login"))
+            .header("origin", origin)
+            .form(&[("user", user.as_str()), ("pass", pass.as_str())])
+            .send()
+    };
+    // 다른 사이트와 null은 비밀번호가 맞아도 계속 거절한다
+    assert_eq!(login("null".into()).await.unwrap().status(), 403);
+    let evil = login("https://evil.example".into()).await.unwrap();
+    assert_eq!(evil.status(), 403);
+    assert_eq!(logged_in().await, false);
+
+    let ok = login(guest_base.clone()).await.unwrap();
+    assert_eq!(ok.status(), 303);
+    assert!(ok.headers().contains_key("set-cookie"));
+    assert_eq!(logged_in().await, true);
+}
