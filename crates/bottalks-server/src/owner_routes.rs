@@ -3432,6 +3432,7 @@ async fn get_setup_web(
     let cfg_app = state.config.read().await.clone();
     let funnel = tailscale::funnel_state(&state.paths.home, &cfg_app).await;
     let c = state.web_store.read();
+    let now = now_ms();
     let guests: Vec<Value> = c
         .guests
         .iter()
@@ -3441,6 +3442,7 @@ async fn get_setup_web(
                 "name": g.name,
                 "user": g.user,
                 "hasPass": g.is_ready(),
+                "loggedIn": g.has_live_session(now),
             })
         })
         .collect();

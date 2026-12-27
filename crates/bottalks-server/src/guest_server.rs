@@ -134,7 +134,9 @@ fn html_resp(status: StatusCode, html: String, form_action: Option<&str>) -> Res
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    // no-referrer로 두면 브라우저가 폼 전송에 `Origin: null`을 붙여 check_same_origin이 정상 로그인까지 막는다.
+    // same-origin은 다른 사이트로는 여전히 주소를 내보내지 않는다.
+    h.insert(REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     let fa = form_action.unwrap_or("'self'");
     let csp = format!(
