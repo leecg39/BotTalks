@@ -2,7 +2,8 @@
 
 ## 1. Version & pre-release verification
 
-1. Synchronize the version across `release.json`, `package.json`, `.claude-plugin/plugin.json`, and root `Cargo.toml` (`[workspace.package].version`).
+1. Synchronize the version across `release.json`, `package.json`, `.claude-plugin/plugin.json`, root `Cargo.toml` (`[workspace.package].version`), and the `app_version` fallback in `macos/menu-bar/install.sh`. Refresh `Cargo.lock` with a local build. The [T3 connector and T3 Code](t3-versioning.ko.md) have independent versions.
+   Create `docs/releases/v<version>.md`, add it to the file list in `scripts/build-release.mjs`, and link it from both root READMEs, `CHANGELOG.md` and `docs/releases/README.md`. The source build checks these links and versions before packaging.
 2. Run the full Rust verification suite (Rust `>= 1.91`):
    ```sh
    cargo fmt --all -- --check

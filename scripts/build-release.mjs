@@ -16,6 +16,17 @@ const cargoVerMatch = cargoToml.match(/\[workspace\.package\][\s\S]*?^version\s*
 assert.ok(cargoVerMatch, 'Missing [workspace.package] version in Cargo.toml')
 assert.equal(cargoVerMatch[1], release.version, `Cargo.toml version (${cargoVerMatch[1]}) must match release.json (${release.version})`)
 
+for (const file of ['package.json', '.claude-plugin/plugin.json']) {
+  assert.equal(json(path.join(root, file)).version, release.version, `${file} version must match release.json`)
+}
+const installer = fs.readFileSync(path.join(root, 'macos/menu-bar/install.sh'), 'utf8')
+assert.equal(installer.match(/^app_version="([^"]+)"/m)?.[1], release.version, 'macOS fallback version must match release.json')
+const versionReadme = `docs/releases/v${release.version}.md`
+for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md', 'docs/releases/README.md']) {
+  const link = path.posix.relative(path.posix.dirname(file), versionReadme)
+  assert.ok(fs.readFileSync(path.join(root, file), 'utf8').includes(`](${link})`), `${file} must link to ${versionReadme}`)
+}
+
 const files = [
   '.gitignore', '.mcp.json', '.claude-plugin/marketplace.json', '.claude-plugin/plugin.json',
   '.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/passkey-helper.yml',
@@ -25,7 +36,7 @@ const files = [
   'LICENSE', 'THIRD-PARTY-NOTICES.md', 'CHANGELOG.md', 'README.md',
   'README.en.md', 'release.json', 'package.json', 'config.example.json',
   'docs/agents.ko.md', 'docs/releasing.md', 'docs/rust-contract.md', 'docs/dots-slack-app.yaml',
-  'docs/releases/README.md', 'docs/releases/v1.0.0.md', 'docs/releases/v1.0.1.md', 'docs/releases/v1.0.2.md', 'docs/releases/v1.1.0.md',
+  'docs/releases/README.md', 'docs/releases/v1.0.0.md', 'docs/releases/v1.0.1.md', 'docs/releases/v1.0.2.md', 'docs/releases/v1.1.0.md', 'docs/releases/v1.2.0.md',
   'macos/menu-bar/BotTalksMenuBar.swift', 'macos/menu-bar/install.sh',
   'scripts/build-release.mjs', 'scripts/publish.sh',
   'aigit', 'aigit.cmd', 'agenttalk', 'aigit.mjs', 'bottalks.mjs', 'bottalks.cmd', 'app.mjs',
@@ -64,6 +75,7 @@ function collectRustWorkspaceFiles(relDir) {
   }
 }
 collectRustWorkspaceFiles('crates')
+assert.ok(files.includes(versionReadme), `Add ${versionReadme} to the source archive`)
 files.sort()
 
 const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'bottalks-release-'))
