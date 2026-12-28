@@ -45,8 +45,9 @@ async function api(method, p, { token = ownerToken(), body } = {}) {
   return j
 }
 
-const browser = new EgoBrowser({ bin: EGO_BROWSER, home: HOME })
 const COMPOSER = 'textarea[placeholder="메시지 보내기"],textarea[placeholder="Send a message"]'
+// 닫힌 탭은 옛 대화가 보이지 않는 새 채팅으로 연다. 차례가 시작되면 GOTO가 그 방의 대화로 옮긴다
+const browser = new EgoBrowser({ bin: EGO_BROWSER, home: HOME, entry: 'https://muse.ai/thread/new', composer: COMPOSER, onReopen: () => log('닫힌 muse.ai 탭을 다시 엽니다') })
 const ENSURE = `return {
   ok: await mp.evaluate(selector => !!document.querySelector(selector), ${JSON.stringify(COMPOSER)}),
 }`
@@ -214,11 +215,13 @@ const CLICK = (id, label) => `
 function askMuse(text, room, title, click) {
   const job = chain.then(async () => {
     busyTurn = true
+    let looked = false   // 화면에 있던 옛 대화를 본 것으로 표시했는지. 그 전에 실패했으면 혼잣말을 올리지 않는다(옛 대화가 새 말로 올라간다)
     try {
       if (!(await ensure({ resume: true }))) return { texts: [], notes: ['(뮤즈에 로그인되어 있지 않아 답하지 못했습니다. Ego Browser에서 muse.ai에 로그인해 주세요)'] }
       const had = threads()[room] || (OLD_MAIN.has(room) ? 'https://muse.ai/' : null)
       await browser.run(GOTO(had || 'https://muse.ai/thread/new'))
       for (const m of await browser.run(READ)) seen.add(m.id)
+      looked = true
       const first = !had ? `[에이지트 「${title || room}」 방에서 온 대화예요. 이 사이드 채팅은 그 방 전용이에요]\n\n` : ''
       if (click) {   // 방에서 뮤즈 단추를 누름: muse.ai 화면의 같은 글, 같은 이름 단추를 누른다
         const ok = await browser.run(CLICK(click.id, click.label)); if (!ok) return { texts: [], notes: [`(뮤즈 화면에서 「${click.label}」 단추를 찾지 못해 글로 보냅니다)`], fallback: true }
@@ -243,7 +246,7 @@ function askMuse(text, room, title, click) {
       const notes = Date.now() - t0 >= REPLY_MS ? [`(뮤즈 답이 ${REPLY_MS / 1000}초 안에 끝나지 않아 여기까지 올립니다)`] : []
       return { texts, notes, src }
     } catch (e) { log('뮤즈 묻기 실패', e.message); return { texts: [], notes: [`(뮤즈에 묻지 못했습니다: ${e.message})`] } }
-    finally { busyTurn = false; lastTurnAt = Date.now() }
+    finally { busyTurn = false; lastTurnAt = looked ? Date.now() : 0 }
   })
   chain = job.catch(() => {})
   return job
