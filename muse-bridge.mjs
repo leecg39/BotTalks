@@ -17,7 +17,8 @@ const LOG = path.join(HOME, 'muse-bridge.log')
 const EGO_BROWSER = process.env.EGO_BROWSER_BIN || 'ego-browser'
 const REPLY_MS = Number(process.env.MUSE_REPLY_MS || 240000)   // 에이전트톡 차례 시간(5분)보다 짧게
 const QUIET_MS = 12000   // 답이 이만큼 그대로이고 쓰는 중 표시가 없으면 끝
-const FREE_MS = 15 * 60e3   // 차례가 끝난 뒤 이 시간 안에 뮤즈가 혼자 이어서 한 말만 방에 올린다(30분마다 오는 Heartbeat 알림은 올리지 않음)
+const FREE_POLL_MS = Number(process.env.MUSE_FREE_POLL_MS || 20000)   // 혼잣말을 보러 가는 간격
+const FREE_MS = Number(process.env.MUSE_FREE_MS || 15 * 60e3)   // 차례가 끝난 뒤 이 시간 안에 뮤즈가 혼자 이어서 한 말만 방에 올린다(30분마다 오는 Heartbeat 알림은 올리지 않음)
 const MAX_IN = 5000, MAX_OUT = 5800
 const O = ownerName()
 const RULE = `[크루 대화방 · 뮤즈 다리]
@@ -32,6 +33,9 @@ function natural(x) {   // 피클 다리와 같은 모양: 방 주인 글만이�
   return out.length > MAX_IN ? '…' + out.slice(-MAX_IN) : out
 }
 const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(' ')}\n`; try { fs.appendFileSync(LOG, l, { mode: 0o600 }) } catch {}; process.stdout.write(l) }
+// 이어지는 같은 실패는 처음 한 번만 적는다. 사용자가 Ego Browser 제어권을 쥐고 있는 동안에는 몇 시간씩 같은 실패가 나는 게 정상이다
+const failing = new Map()
+const logFirst = (what, e) => { const key = String(e.message).replace(/\d+/g, 'N'); if (failing.get(what) !== key) log(what, e.message); failing.set(what, key) }
 const ownerToken = () => fs.readFileSync(path.join(HOME, 'owner.token'), 'utf8').trim()
 const sleep = (ms) => new Promise((k) => setTimeout(k, ms))
 async function api(method, p, { token = ownerToken(), body } = {}) {
@@ -175,7 +179,7 @@ async function ensure({ resume = false } = {}) {
 // 뮤즈 앱에서 정한 이름(창 제목 「Chat — 이름」)과 얼굴(아바타 영상의 한 장면)을 대화방 화면에 쓴다(12-01)
 const PROFILE = `const v = await mp.evaluate(() => { const b = document.querySelector('[aria-label="아바타 옵션"]'); let x = b, vid = null; for (let i = 0; i < 6 && x && !vid; i++) { x = x.parentElement; vid = x && x.querySelector('video') } vid = vid || document.querySelector('video'); if (!vid || !vid.videoWidth || vid.readyState < 2) return null; const s = Math.min(vid.videoWidth, vid.videoHeight), c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d'); g.drawImage(vid, (vid.videoWidth - s) / 2, (vid.videoHeight - s) / 2, s, s, 0, 0, 256, 256); const d = g.getImageData(0, 0, 256, 256).data; let n = 0, sum = 0, sq = 0; for (let i = 0; i < d.length; i += 64) { const y = (d[i] + d[i + 1] + d[i + 2]) / 3; n++; sum += y; sq += y * y } const m = sum / n, sd = Math.sqrt(sq / n - m * m); if (m < 12 || sd < 10) return null; return c.toDataURL('image/jpeg', 0.85) }); return { name: (await mp.title()).split('—')[1]?.trim() || '', img: v }`
 async function profile() {
-  try { const r = await browser.run(PROFILE); await api('POST', '/api/muse/profile', { body: { name: r.name, b64: r.img ? r.img.split(',')[1] : undefined, ext: 'jpg' } }); log('뮤즈 이름·얼굴 올림', r.name, r.img ? '얼굴 있음' : '얼굴 없음') } catch (e) { log('뮤즈 이름·얼굴 못 읽음', e.message) }
+  try { const r = await browser.run(PROFILE); await api('POST', '/api/muse/profile', { body: { name: r.name, b64: r.img ? r.img.split(',')[1] : undefined, ext: 'jpg' } }); log('뮤즈 이름·얼굴 올림', r.name, r.img ? '얼굴 있음' : '얼굴 없음'); failing.delete('뮤즈 이름·얼굴 못 읽음') } catch (e) { logFirst('뮤즈 이름·얼굴 못 읽음', e) }
 }
 const seen = new Set()   // 이미 본(올렸거나 차례가 가져간) 메시지 id
 let busyTurn = false, lastTurnAt = 0, focus = null
@@ -282,9 +286,11 @@ const target = () => (focus && rooms.has(focus) ? focus : [...rooms.entries()].s
 
 // 차례 밖 혼잣말: 차례가 끝난 뒤 15분 안에 뮤즈가 이어서 한 말(맡긴 일의 결과)만 일하는 방에 올린다
 async function watchFree() {
-  if (busyTurn || !rooms.size || ready !== true) return
+  // 그 시간이 지나면 읽어도 올리지 않으므로 화면을 보러 가지 않는다(다음 차례가 시작될 때 이미 있던 글은 askMuse가 본 것으로 친다)
+  if (busyTurn || !rooms.size || ready !== true || Date.now() - lastTurnAt > FREE_MS) return
   try {
     const all = await browser.run(READ)
+    failing.delete('혼잣말 읽기 실패')
     const fresh = all.filter((m) => !seen.has(m.id) && m.role !== 'user' && !m.busy && (m.text || m.caps || m.media?.length))
     for (const m of all) if (m.role === 'user') seen.add(m.id)
     if (!fresh.length) return
@@ -294,7 +300,7 @@ async function watchFree() {
     const rs = []; for (const m of fresh) rs.push(await render(m)); const out = rs.filter(Boolean).join('\n\n'), src = fresh.filter((m, i) => rs[i]).map((m) => ({ id: m.id, n: m.acts?.length || 0 }))
     await api('POST', `/api/rooms/${room}/aside`, { token: r.tok, body: { text: out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '…' : out, src } })
     log('뮤즈 혼잣말 올림', room, `${fresh.length}건`)
-  } catch (e) { log('혼잣말 읽기 실패', e.message) }
+  } catch (e) { logFirst('혼잣말 읽기 실패', e) }
 }
 
 async function run() {
@@ -305,7 +311,7 @@ async function run() {
   for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => { try { browser.stop() } catch {}; process.exit(0) })
   log('뮤즈 다리 시작')
   try { if (await ensure()) for (const m of await browser.run(READ)) seen.add(m.id) } catch (e) { log('처음 화면 열기 실패', e.message) }
-  setInterval(() => { if (!busyTurn) watchFree() }, 20000)
+  setInterval(() => { if (!busyTurn) watchFree() }, FREE_POLL_MS)
   setInterval(() => { if (!busyTurn) ensure().catch(() => {}) }, 5 * 60e3)
   setInterval(() => { if (!busyTurn && ready === true) profile() }, 30 * 60e3)
   for (;;) {
