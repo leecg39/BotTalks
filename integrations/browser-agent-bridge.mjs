@@ -11,7 +11,8 @@ const agent = Object.hasOwn(BROWSER_AGENTS, machine) && BROWSER_AGENTS[machine]
 if (!agent) throw new Error('브라우저 참가자는 dots-ego 또는 duet-ego를 골라 주세요.')
 const browser = new EgoBrowser({
   bin: process.env.EGO_BROWSER_BIN || 'ego-browser', home: HOME, service: machine,
-  origin: agent.origin, route: agent.route,
+  origin: agent.origin, route: agent.route, entry: agent.origin + agent.route, composer: agent.composer,
+  onReopen: () => console.log(`${machine}: 닫힌 채팅 탭을 다시 엽니다`),
 })
 const base = `http://127.0.0.1:${PORT}`
 const checkComposer = `return await mp.evaluate(selector => !!document.querySelector(selector), ${JSON.stringify(agent.composer)});`
