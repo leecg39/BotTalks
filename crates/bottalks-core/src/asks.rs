@@ -1,7 +1,7 @@
 //! What became of a question. A message that wakes agents carries one [`Ask`] per agent, and its
 //! number is the number of the question.
 
-use crate::models::{Message, Room, now_ms};
+use crate::models::{Message, Person, Room, now_ms};
 use crate::room_logic::{called, short_name};
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,9 @@ pub struct Ask {
     pub to: String,
     /// When the state last changed (ms).
     pub at: i64,
+    /// The outside bot (guest id) that is behind the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     #[serde(flatten)]
     pub state: AskState,
 }
@@ -44,6 +47,7 @@ impl Ask {
         Self {
             to,
             at: now_ms(),
+            via: None,
             state,
         }
     }
@@ -76,6 +80,46 @@ impl Ask {
             _ => None,
         }
     }
+}
+
+/// Whom an outside bot can wake.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", content = "to", rename_all = "camelCase")]
+pub enum WakePolicy {
+    /// Also for a bot that was added before there was a choice.
+    #[default]
+    All,
+    None,
+    /// The agents with one of these [`wake_keys`](Person::wake_keys).
+    Only(Vec<String>),
+}
+
+impl WakePolicy {
+    pub(crate) fn allows(&self, person: &Person) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::Only(keys) => person.wake_keys().iter().any(|key| keys.contains(key)),
+        }
+    }
+}
+
+/// The outside bots whose questions `pid` answers in this turn. There are none when the owner or
+/// an agent asked too, because that question alone allows the answer to call anyone.
+pub(crate) fn asking_guests(room: &Room, pid: &str) -> Vec<String> {
+    let via = |state: AskState| -> Vec<Option<String>> {
+        let asks = room.messages.iter().flat_map(|m| &m.asks);
+        asks.filter(|a| a.to == pid && a.state == state)
+            .map(|a| a.via.clone())
+            .collect()
+    };
+    let mut guests = via(AskState::Working);
+    if guests.is_empty() {
+        // The agent did not fetch the turn, but these questions started it.
+        guests = via(AskState::Accepted);
+    }
+    let guests: Option<Vec<String>> = guests.into_iter().collect();
+    guests.unwrap_or_default()
 }
 
 /// Gives the asks that `pick` chooses a new state, and tells whether there were any.
@@ -206,7 +250,8 @@ pub fn answers(room: &Room, root: usize) -> impl Iterator<Item = &Message> {
 mod tests {
     use super::AskState::*;
     use super::*;
-    use crate::models::parse_room_json;
+    use crate::error::CoreResult;
+    use crate::models::{RemoteRef, parse_room_json};
     use crate::room_logic::*;
 
     /// 그록 and 뮤즈 take turns; 봇 is an outside AI that only asks.
@@ -233,6 +278,11 @@ mod tests {
         let id = |i: usize| room.people[i].id.clone();
         let (a, b, bot) = (id(0), id(1), id(2));
         (room, a, b, bot)
+    }
+
+    /// An answer in a room where no outside bot asks.
+    fn chat_say(room: &mut Room, pid: &str, text: &str) -> CoreResult<()> {
+        crate::room_logic::chat_say(room, pid, text, |gid| panic!("{gid} did not ask"))
     }
 
     fn states(room: &Room, n: usize) -> Vec<AskState> {
@@ -349,7 +399,8 @@ mod tests {
         let last = HOPS as usize + 2;
         assert_eq!(states(&room, last - 1), [Answered { n: last }]);
         assert_eq!(states(&room, last), std::slice::from_ref(&over));
-        chat_post(&mut room, &bot, "@그록 @뮤즈 너희도", WakeMode::Hops).unwrap();
+        let all = guest("pickle", WakePolicy::All);
+        chat_post(&mut room, &bot, "@그록 @뮤즈 너희도", all).unwrap();
         assert_eq!(
             states(&room, room.messages.len()),
             [over.clone(), over],
@@ -669,6 +720,180 @@ mod tests {
             question_lines(&room, me, 2),
             ["질문 #1: 그록 답 도착(#3) · 뮤즈 답 없음"]
         );
+    }
+
+    fn guest(gid: &str, may: WakePolicy) -> WakeMode {
+        let gid = gid.to_string();
+        WakeMode::Guest { gid, may }
+    }
+
+    fn only(key: &str) -> WakePolicy {
+        WakePolicy::Only(vec![key.to_string()])
+    }
+
+    fn refused() -> AskState {
+        failed(
+            None,
+            "외부 봇이 부를 수 없는 상대입니다. 설정에서 바꿀 수 있습니다",
+        )
+    }
+
+    /// 그록 and 뮤즈 can be told apart by their session.
+    fn chat_with_sessions() -> (Room, String, String, String) {
+        let (mut room, a, b, bot) = chat();
+        room.people[0].session_id = Some("s-grok".to_string());
+        room.people[1].session_id = Some("s-muse".to_string());
+        (room, a, b, bot)
+    }
+
+    fn via(room: &Room, n: usize) -> Vec<Option<&str>> {
+        let asks = &room.messages[n - 1].asks;
+        asks.iter().map(|a| a.via.as_deref()).collect()
+    }
+
+    #[test]
+    fn an_outside_bot_wakes_only_whom_it_may_call() {
+        let (mut room, a, b, bot) = chat_with_sessions();
+        let mut say = |text: &str, may: WakePolicy| {
+            chat_post(&mut room, &bot, text, guest("dots", may)).unwrap();
+            let n = room.messages.len();
+            assert_eq!(room.messages[n - 1].text, text, "the message is posted");
+            assert!(via(&room, n).iter().all(|via| *via == Some("dots")));
+            (states(&room, n), room.hops)
+        };
+        assert_eq!(say("@그록 하나", WakePolicy::All), (vec![Accepted], 1));
+        assert_eq!(say("@그록 둘", WakePolicy::None), (vec![refused()], 1));
+        assert_eq!(say("@그록 셋", only("s-muse")), (vec![refused()], 1));
+        assert_eq!(say("@그록 넷", only("s-grok")), (vec![Accepted], 2));
+        let everyone = say("@모두 의견", only("s-muse"));
+        assert_eq!(everyone, (vec![refused(), Accepted], 3));
+        assert_eq!(say("그냥 하는 말", WakePolicy::None), (vec![], 3));
+        assert_eq!(room.messages[4].asks[1].to, b);
+        assert_eq!(
+            read(&mut room, &a),
+            ["@그록 하나", "@그록 넷", "그냥 하는 말"],
+            "what was refused is never handed over"
+        );
+    }
+
+    #[test]
+    fn an_agent_without_a_session_is_named_by_its_computer() {
+        let (mut room, ..) = chat();
+        let p = &mut room.people[0];
+        p.harness = Some("codex".to_string());
+        assert!(only("toolrun:codex").allows(p));
+        assert!(!only("toolrun:claude").allows(p) && !only("toolrun").allows(p));
+        p.machine = "server".to_string();
+        let agent_id = Some("a1".to_string());
+        p.remote = Some(RemoteRef {
+            kind: "openbot".to_string(),
+            agent_id,
+            tool: None,
+        });
+        assert!(only("server:a1").allows(p) && !only("server:codex").allows(p));
+        p.session_id = Some("s1".to_string());
+        p.app_id = Some("local_1".to_string());
+        assert!(only("s1").allows(p) && only("local_1").allows(p));
+        assert!(!only("server:a1").allows(p));
+    }
+
+    #[test]
+    fn an_answer_to_an_outside_bot_has_the_limit_that_the_bot_has_now() {
+        let (mut room, a, b, bot) = chat_with_sessions();
+        let mut answer = |may: WakePolicy| {
+            let first = guest("dots", only("s-grok"));
+            chat_post(&mut room, &bot, "@그록 뮤즈에게 물어봐", first).unwrap();
+            read(&mut room, &a);
+            crate::room_logic::chat_say(&mut room, &a, "@뮤즈 해 줘", |gid| {
+                assert_eq!(gid, "dots");
+                may.clone()
+            })
+            .unwrap();
+            let n = room.messages.len();
+            assert_eq!(via(&room, n), [Some("dots")]);
+            states(&room, n)
+        };
+        assert_eq!(answer(only("s-grok")), [refused()]);
+        assert_eq!(answer(WakePolicy::None), [refused()]);
+        assert_eq!(answer(only("s-muse")), [Accepted]);
+
+        // The limit goes on to the next answer.
+        read(&mut room, &b);
+        let text = "@그록 네가 해";
+        crate::room_logic::chat_say(&mut room, &b, text, |_| WakePolicy::None).unwrap();
+        let n = room.messages.len();
+        assert_eq!(
+            (states(&room, n), via(&room, n)),
+            (vec![refused()], vec![Some("dots")])
+        );
+
+        // Also when the agent answers without fetching its turn.
+        let first = guest("dots", WakePolicy::All);
+        chat_post(&mut room, &bot, "@그록 또", first).unwrap();
+        let text = "@뮤즈 해 줘";
+        crate::room_logic::chat_say(&mut room, &a, text, |_| WakePolicy::None).unwrap();
+        assert_eq!(states(&room, room.messages.len()), [refused()]);
+    }
+
+    #[test]
+    fn whoever_may_call_an_agent_counts_when_one_answer_goes_to_many() {
+        let (mut room, a, _, bot) = chat_with_sessions();
+        let may = |gid: &str| match gid {
+            "grok" => only("s-muse"),
+            _ => WakePolicy::None,
+        };
+        let mut answer = |before: &dyn Fn(&mut Room)| {
+            for gid in ["dots", "grok"] {
+                chat_post(&mut room, &bot, "@그록 질문", guest(gid, WakePolicy::All)).unwrap();
+            }
+            before(&mut room);
+            read(&mut room, &a);
+            crate::room_logic::chat_say(&mut room, &a, "@뮤즈 봐줘", may).unwrap();
+            let n = room.messages.len();
+            room.hops = 0;
+            let ask = room.messages[n - 1].asks[0].clone();
+            (ask.state, ask.via)
+        };
+        assert_eq!(answer(&|_| {}), (Accepted, Some("grok".to_string())));
+        let owner = |room: &mut Room| chat_tell(room, "@그록 나도", None, None).unwrap();
+        assert_eq!(answer(&owner), (Accepted, None));
+    }
+
+    #[test]
+    fn holding_cancelling_and_a_late_answer_keep_the_outside_bot() {
+        let (mut room, a, _, bot) = chat_with_sessions();
+        for text in ["@그록 하나", "@그록 둘"] {
+            chat_post(&mut room, &bot, text, guest("dots", WakePolicy::All)).unwrap();
+        }
+        read(&mut room, &a);
+        hold(&mut room, &a);
+        chat_cancel_held(&mut room, 1, &a).unwrap();
+        assert!(chat_release(&mut room, &a));
+        read(&mut room, &a);
+        expire(&mut room);
+        chat_late(&mut room, &a, "늦은 답").unwrap();
+        let n = room.messages.len();
+        assert_eq!(states(&room, 2), [Answered { n }]);
+        assert_eq!([via(&room, 1), via(&room, 2)], [[Some("dots")]; 2]);
+
+        let saved = serde_json::to_value(&room).unwrap();
+        assert_eq!(saved["messages"][1]["asks"][0]["via"], "dots");
+        chat_tell(&mut room, "@그록 주인의 질문", None, None).unwrap();
+        let ask = &room.messages.last().unwrap().asks[0];
+        assert!(serde_json::to_value(ask).unwrap().get("via").is_none());
+    }
+
+    #[test]
+    fn a_policy_is_saved_as_its_mode_and_the_agents() {
+        use serde_json::json;
+        for (policy, saved) in [
+            (WakePolicy::All, json!({ "mode": "all" })),
+            (WakePolicy::None, json!({ "mode": "none" })),
+            (only("s1"), json!({ "mode": "only", "to": ["s1"] })),
+        ] {
+            assert_eq!(serde_json::to_value(&policy).unwrap(), saved);
+            assert_eq!(serde_json::from_value::<WakePolicy>(saved).unwrap(), policy);
+        }
     }
 
     #[test]

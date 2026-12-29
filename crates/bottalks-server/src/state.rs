@@ -1735,7 +1735,7 @@ impl AppState {
         raw_name: Option<&str>,
         img: Option<&[u8]>,
     ) -> Result<(String, bool), CoreError> {
-        let mut cfg = self.web_store.read();
+        let cfg = self.web_store.read();
         let existing_name = cfg
             .guests
             .iter()
@@ -1824,11 +1824,13 @@ impl AppState {
             .insert(key.clone(), entry.clone());
         let _ = self.store.save_profile(&key, &entry);
 
-        if let Some(g) = cfg.guests.iter_mut().find(|g| g.id == gid) {
-            g.name = name.clone();
-        }
         self.web_store
-            .write(&cfg)
+            .change(|cfg| {
+                if let Some(g) = cfg.guests.iter_mut().find(|g| g.id == gid) {
+                    g.name = name.clone();
+                }
+                Ok(())
+            })
             .map_err(|_| CoreError::internal("웹 설정을 저장하지 못했습니다"))?;
 
         let mut changed_rooms = Vec::new();
@@ -2045,7 +2047,9 @@ impl AppState {
             if mine(room) {
                 match end {
                     TurnEnd::Answer(text) => {
-                        chat_say(room, &pid, &text).or_else(|e| chat_fail(room, &pid, &e.message))
+                        let may = |gid: &str| self.web_store.wake_policy(gid);
+                        chat_say(room, &pid, &text, may)
+                            .or_else(|e| chat_fail(room, &pid, &e.message))
                     }
                     TurnEnd::Silent => chat_pass(room, &pid),
                     TurnEnd::Failed(why) => chat_fail(room, &pid, &why),

@@ -2901,6 +2901,49 @@ async fn adversarial_auth_card_isolation_and_guest_origin_defenses() {
     );
 }
 
+/// Adds an outside bot. Returns its MCP token and its password for the web page.
+fn outside_bot(h: &TestHarness, gid: &str) -> (String, String) {
+    h.state.web_store.add_guest(gid).unwrap();
+    let (_, pass) = h.state.web_store.new_pass(gid).unwrap();
+    let mut web = h.state.web_store.read();
+    web.on = true;
+    h.state.web_store.write(&web).unwrap();
+    let guest = web.guests.iter().find(|g| g.id == gid).unwrap();
+    let salt = guest.salt.clone().unwrap();
+    let (verifier, cb) = ("v".repeat(43), "http://127.0.0.1:1/cb");
+    let code = h.state.guest_mcp.issue_auth_code(
+        gid.into(),
+        salt.clone(),
+        "client".into(),
+        cb.into(),
+        pkce_s256(&verifier),
+    );
+    let (access, _) = h
+        .state
+        .guest_mcp
+        .exchange_code(&code, &verifier, "client", cb, |_| Some(salt.clone()))
+        .unwrap();
+    (access, pass)
+}
+
+fn guest_tool(
+    h: &TestHarness,
+    access: &str,
+    tool: &str,
+    args: Value,
+) -> impl Future<Output = Value> + use<> {
+    let call = h
+        .client
+        .post(format!("http://127.0.0.1:{}/mcp", h.guest_port))
+        .bearer_auth(access)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": args } }));
+    async move {
+        let answer: Value = call.send().await.unwrap().json().await.unwrap();
+        answer["result"]["structuredContent"].clone()
+    }
+}
+
 #[tokio::test]
 async fn a_question_is_followed_from_a_waiting_guest_through_a_bridge_program() {
     let h = spawn_test_servers().await;
@@ -2912,36 +2955,12 @@ async fn a_question_is_followed_from_a_waiting_guest_through_a_bridge_program() 
         (answer.status().as_u16(), answer.json().await.unwrap())
     };
 
-    h.state.web_store.add_guest("openbot").unwrap();
-    h.state.web_store.new_pass("openbot").unwrap();
-    let mut web = h.state.web_store.read();
-    web.on = true;
-    h.state.web_store.write(&web).unwrap();
-    let salt = web.guests[0].salt.clone().unwrap();
-    let (verifier, cb) = ("v".repeat(43), "http://127.0.0.1:1/cb");
-    let code = h.state.guest_mcp.issue_auth_code(
-        "openbot".into(),
-        salt.clone(),
-        "client".into(),
-        cb.into(),
-        pkce_s256(&verifier),
-    );
-    let (access, _) = h
-        .state
-        .guest_mcp
-        .exchange_code(&code, &verifier, "client", cb, |_| Some(salt.clone()))
-        .unwrap();
+    let (access, _) = outside_bot(&h, "openbot");
+    let everyone = bottalks_core::asks::WakePolicy::All;
+    h.state.web_store.set_wake("openbot", everyone).unwrap();
     let guest = |tool: &str, args: Value| {
-        let call = h
-            .client
-            .post(format!("http://127.0.0.1:{}/mcp", h.guest_port))
-            .bearer_auth(&access)
-            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": tool, "arguments": args } }));
-        tokio::spawn(async move {
-            let answer: Value = call.send().await.unwrap().json().await.unwrap();
-            answer["result"]["structuredContent"].clone()
-        })
+        let answer = guest_tool(&h, &access, tool, args);
+        tokio::spawn(answer)
     };
 
     // The server invites a program only while it runs.
@@ -3049,4 +3068,241 @@ async fn a_question_is_followed_from_a_waiting_guest_through_a_bridge_program() 
     assert_eq!(posted["question"], "질문 #9: 피클 접수");
     let (_, posted) = send(&tool, &path("post"), json!({ "text": "혼잣말" })).await;
     assert_eq!(posted["question"], Value::Null);
+}
+
+const REFUSED: &str = "외부 봇이 부를 수 없는 상대입니다. 설정에서 바꿀 수 있습니다";
+
+#[tokio::test]
+async fn an_outside_bot_wakes_only_whom_the_owner_allows() {
+    let h = spawn_test_servers().await;
+    let owner = format!("http://127.0.0.1:{}/api", h.owner_port);
+    let site = format!("http://127.0.0.1:{}", h.guest_port);
+    let call = async |token: &str, path: &str, body: Value| -> Value {
+        let request = h.client.post(format!("{owner}/{path}"));
+        let answer = request.header("x-agenttalk", token).json(&body).send();
+        let answer = answer.await.unwrap();
+        assert_eq!(answer.status(), 200, "{path}");
+        answer.json().await.unwrap()
+    };
+    let allow = async |wake: Value| {
+        let body = json!({ "id": "openbot", "wake": wake });
+        call(&h.owner_token, "setup/web/wake", body).await;
+    };
+    // The server invites a program only while it runs.
+    let running = async |program: &str| {
+        let seen = h.client.get(format!("{owner}/{program}"));
+        let seen = seen.header("x-agenttalk", &h.owner_token).send().await;
+        assert_eq!(seen.unwrap().status(), 200);
+    };
+    running("pickle").await;
+    running("muse").await;
+
+    let (access, pass) = outside_bot(&h, "openbot");
+    outside_bot(&h, "grok");
+    let who = json!([
+        { "machine": "pickle", "key": "pickle:피클 - 피클" },
+        { "machine": "muse", "key": "muse:뮤즈 - 뮤즈" },
+        { "machine": "web", "key": "web:openbot" },
+        { "machine": "web", "key": "web:grok" },
+    ]);
+    let room = json!({ "kind": "chat", "who": who });
+    let room = call(&h.owner_token, "rooms", room).await;
+    let id = room["id"].as_str().unwrap().to_string();
+    let path = |act: &str| format!("rooms/{id}/{act}");
+    let people = h.state.rooms.read().await[&id].people.clone();
+    let person = |machine: &str| people.iter().find(|p| p.machine == machine).unwrap();
+    let (pickle, muse) = (person("pickle"), person("muse"));
+
+    let login = h.client.post(format!("{site}/login"));
+    let login = login.header("origin", &site);
+    let login = login.form(&[("user", "openbot"), ("pass", &pass)]).send();
+    let cookie = login.await.unwrap().headers()["set-cookie"].clone();
+    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    // The bot has a tool, and its owner has a web page. The same limit is on both.
+    let mcp = async |text: &str| {
+        let args = json!({ "room": id, "text": text });
+        guest_tool(&h, &access, "aigit_read", json!({ "room": id })).await;
+        guest_tool(&h, &access, "aigit_say", args).await
+    };
+    let page = async |text: &str| {
+        let say = h.client.post(format!("{site}/r/{id}/say"));
+        let say = say.header("origin", &site).header("cookie", cookie);
+        let req = uuid::Uuid::new_v4().to_string();
+        let say = say.form(&[("text", text), ("req", &req)]).send().await;
+        assert_eq!(say.unwrap().status(), 303);
+    };
+    // Who was asked by the last message, and how that stands.
+    let asked = async || -> Vec<(String, String, Option<String>)> {
+        let room = h.state.rooms.read().await[&id].clone();
+        let last = room.messages.last().unwrap();
+        let ask = |ask: &bottalks_core::asks::Ask| {
+            let to = people.iter().find(|p| p.id == ask.to).unwrap();
+            let state = serde_json::to_value(&ask.state).unwrap();
+            let state = state["why"].as_str().or(state["state"].as_str());
+            let state = state.unwrap().to_string();
+            (to.machine.clone(), state, ask.via.clone())
+        };
+        last.asks.iter().map(ask).collect()
+    };
+    let one = |to: &str, state: &str, via: Option<&str>| {
+        let via = via.map(str::to_string);
+        (to.to_string(), state.to_string(), via)
+    };
+    let bot = Some("openbot");
+
+    // A bot that was just added can wake nobody, but it can talk.
+    let nobody = [one("pickle", REFUSED, bot), one("muse", REFUSED, bot)];
+    let everybody = [one("pickle", "accepted", bot), one("muse", "accepted", bot)];
+    let pickle_only = [one("pickle", "accepted", bot), one("muse", REFUSED, bot)];
+    let only_pickle = json!({ "mode": "only", "to": ["pickle:pickle", "s-gone"] });
+    let sorted = async || {
+        let mut asked = asked().await;
+        asked.sort_by_key(|(to, ..)| to != "pickle");
+        asked
+    };
+    for (wake, expected) in [
+        (Value::Null, &nobody),
+        (only_pickle.clone(), &pickle_only),
+        (json!({ "mode": "all" }), &everybody),
+        (json!({ "mode": "none" }), &nobody),
+    ] {
+        if !wake.is_null() {
+            allow(wake).await;
+        }
+        let said = mcp("@모두 봐 주세요").await;
+        assert_eq!(sorted().await, expected);
+        if expected == &nobody {
+            assert!(said["question"].as_str().unwrap().contains(REFUSED));
+        }
+        page("@피클 @뮤즈 하나 더").await;
+        assert_eq!(sorted().await, expected);
+        let text = |r: &bottalks_core::models::Room| r.messages.last().unwrap().text.clone();
+        assert_eq!(
+            text(&h.state.rooms.read().await[&id]),
+            "@피클 @뮤즈 하나 더"
+        );
+        call(&h.owner_token, &path("tell"), json!({ "text": "고마워요" })).await;
+    }
+
+    // An agent that the bot may call is no way around the limit.
+    let answers = async |token: &str, text: &str| {
+        let wait = h.client.get(format!("{owner}/{}", path("wait")));
+        let turn = wait.header("x-agenttalk", token).send().await.unwrap();
+        assert_eq!(turn.json::<Value>().await.unwrap()["state"], "turn");
+        call(token, &path("say"), json!({ "text": text })).await;
+        asked().await
+    };
+    let token = pickle.token.clone().unwrap();
+    let muse_token = muse.token.clone().unwrap();
+    answers(&token, "밀린 답").await;
+    answers(&muse_token, "밀린 답").await;
+    allow(only_pickle.clone()).await;
+    mcp("@피클 뮤즈에게 물어봐").await;
+    let refused = [one("muse", REFUSED, bot)];
+    assert_eq!(answers(&token, "@뮤즈 도와줘").await, refused);
+
+    // What counts is the choice at the time of the answer.
+    mcp("@피클 한 번 더").await;
+    allow(json!({ "mode": "all" })).await;
+    let accepted = [one("muse", "accepted", bot)];
+    assert_eq!(answers(&token, "@뮤즈 도와줘").await, accepted);
+    answers(&muse_token, "도왔습니다").await;
+
+    // The owner asked too, so the answer can call anyone.
+    allow(only_pickle).await;
+    mcp("@피클 봇의 질문").await;
+    call(
+        &h.owner_token,
+        &path("tell"),
+        json!({ "text": "@피클 주인의 질문" }),
+    )
+    .await;
+    let accepted = [one("muse", "accepted", None)];
+    assert_eq!(answers(&token, "@뮤즈 도와줘").await, accepted);
+    answers(&muse_token, "도왔습니다").await;
+
+    // Nobody is left who could allow it.
+    allow(json!({ "mode": "all" })).await;
+    mcp("@피클 마지막 질문").await;
+    call(
+        &h.owner_token,
+        "setup/web/remove",
+        json!({ "id": "openbot" }),
+    )
+    .await;
+    assert_eq!(answers(&token, "@뮤즈 도와줘").await, refused);
+}
+
+#[tokio::test]
+async fn whom_an_outside_bot_can_wake_is_a_choice_of_the_owner() {
+    let h = spawn_test_servers().await;
+    let owner = format!("http://127.0.0.1:{}/api", h.owner_port);
+    let get = async |path: &str| -> Value {
+        let request = h.client.get(format!("{owner}/{path}"));
+        let answer = request.header("x-agenttalk", &h.owner_token).send();
+        answer.await.unwrap().json().await.unwrap()
+    };
+    let set = async |base: &str, token: &str, body: &Value| {
+        let request = h.client.post(format!("{base}/setup/web/wake"));
+        let request = request.header("x-agenttalk", token).json(body);
+        request.send().await.unwrap().status().as_u16()
+    };
+    let saved = async || get("setup/web").await["guests"][0]["wake"].clone();
+    let choose = |wake: Value| json!({ "id": "openbot", "wake": wake });
+    outside_bot(&h, "openbot");
+    assert_eq!(saved().await, json!({ "mode": "none" }));
+
+    let all = choose(json!({ "mode": "all" }));
+    for token in ["", "wrong", &h.plugin_token] {
+        assert_eq!(set(&owner, token, &all).await, 403, "only the owner");
+    }
+    let guest = format!("http://127.0.0.1:{}/api", h.guest_port);
+    assert_eq!(set(&guest, &h.owner_token, &all).await, 404);
+    let many: Vec<String> = (0..201).map(|i| format!("s{i}")).collect();
+    for wrong in [
+        json!({ "id": "dots", "wake": { "mode": "all" } }),
+        json!({ "wake": { "mode": "all" } }),
+        json!({ "id": "openbot" }),
+        choose(json!("all")),
+        choose(json!({ "mode": "some" })),
+        choose(json!({ "mode": "only" })),
+        choose(json!({ "mode": "only", "to": "s1" })),
+        choose(json!({ "mode": "only", "to": [""] })),
+        choose(json!({ "mode": "only", "to": ["s".repeat(201)] })),
+        choose(json!({ "mode": "only", "to": many })),
+    ] {
+        assert_eq!(set(&owner, &h.owner_token, &wrong).await, 400, "{wrong}");
+    }
+    assert_eq!(saved().await, json!({ "mode": "none" }));
+
+    // Someone who is not here now stays on the list. The screen finds the others by their key.
+    get("muse").await;
+    let who = json!([{ "machine": "muse", "key": "muse:뮤즈 - 뮤즈" }]);
+    let room = h.client.post(format!("{owner}/rooms"));
+    let room = room.header("x-agenttalk", &h.owner_token);
+    let room = room.json(&json!({ "kind": "chat", "who": who }));
+    assert_eq!(room.send().await.unwrap().status(), 200);
+    let picked = choose(json!({ "mode": "only", "to": ["s-off", "muse:muse", "s-off"] }));
+    assert_eq!(set(&owner, &h.owner_token, &picked).await, 200);
+    let kept = json!({ "mode": "only", "to": ["muse:muse", "s-off"] });
+    assert_eq!(saved().await, kept);
+    let names = json!({ "muse:muse": "뮤즈 - 뮤즈" });
+    assert_eq!(get("setup/web").await["names"], names);
+    let machines = get("peers?v=2").await["machines"].clone();
+    let sessions = machines.as_array().unwrap().iter();
+    let sessions: Vec<&Value> = sessions
+        .flat_map(|m| m["sessions"].as_array().unwrap())
+        .collect();
+    let key = |machine: &str| {
+        let session = sessions.iter().find(|s| s["machine"] == machine).unwrap();
+        session["wakeKey"].clone()
+    };
+    assert_eq!(key("muse"), "muse:muse");
+    assert_eq!(key("web"), Value::Null, "outside bots are not woken");
+
+    // Other settings of the bot do not undo the choice.
+    h.state.web_store.new_pass("openbot").unwrap();
+    assert_eq!(saved().await, kept);
+    assert_eq!(set(&owner, &h.owner_token, &all).await, 200);
+    assert_eq!(saved().await, json!({ "mode": "all" }));
 }

@@ -91,9 +91,15 @@ html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: 0px min
 .bottalks .set .srow .on { flex-wrap: wrap; max-width: 100%; white-space: normal; }
 .bottalks .set .srow .btn { max-width: 100%; min-height: 30px; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .bottalks .set .ctr { flex-wrap: nowrap; }
+.set .wake { padding-left: 34px; }
+.set .wake + .srow { border-top: 1px solid var(--line); border-radius: 0; }
+.wakes { max-height: 280px; overflow-y: auto; margin: 0 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.wakes fieldset { min-width: 0; border: 0; padding: 0 0 4px; }
+.wakes legend { padding: 4px 8px; font-size: 12px; font-weight: 600; }
 .bottalks .set .ctr input { min-width: 0; }
 @media (max-width: 680px) {
   .language-row select, .set .srow select { min-height: 44px; font-size: 16px; }
+  .wakes .row { min-height: 44px; }
   .bottalks .draft-actions { flex-wrap: wrap; }
 }
 .bottalks .side { background: var(--bg); min-width: 0; }
@@ -269,7 +275,9 @@ html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: 0px min
 .bottalks .wrap > .asks { margin: -9px 0 15px; text-align: end; }
 .asks button { color: var(--link); text-align: start; }
 .asks button:hover { text-decoration: underline; }
-.asks .failed { color: var(--bad); cursor: help; }
+.asks .failed { color: var(--bad); }
+.asks .failed[title] { cursor: help; }
+.asks .why { display: block; color: var(--bad); }
 .asks .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .cf-item .asks { grid-column: 2; }
 @media (max-width: 680px) {

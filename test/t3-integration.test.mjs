@@ -504,7 +504,7 @@ const conversation = [
   by(2,'talk','a plain answer'),
   by(3,'note','↳ #1 still busy'),
   by(4,'owner','another question',{asks:[{to:'a',at:1,state:'answered',n:5}]}),
-  by(5,'talk','its answer'),
+  by(5,'talk','its answer',{t3Sent:{thread:'two',at:99}}),
   by(6,'talk','↳ #4 its reply'),
   by(7,'owner','↳ #1 nobody hears this',{asks:[failed]}),
   by(8,'talk','↳ #1 from T3',{t3Share:'1:one'}),
@@ -574,6 +574,33 @@ test('an answer of the room goes to the linked T3 thread once', built, async t =
   assert.doesNotMatch(stored+log(),/letter|secret|plain answer|fixture/)
   assert.equal((await ok(run('unlink',{threadId:'one'}))).link,null)
   assert.equal((await send({n:2})).status,400,'the link is gone')
+})
+
+test('a result of T3 is shared once, and again after an answer went back', built, async t => {
+  const {state,request,run,ok,send} = await linked(t)
+  const shares = async()=>(await ok(request('rooms/demo'))).messages.filter(m=>m.t3Share).map(m=>m.text)
+  const share = async text=>(await ok(run('share',{threadId:'one',text}))).link.shared
+  const before = ['↳ #1 from T3']
+  assert.ok((await ok(run('refresh',{threadId:'one'}))).link.shared,'an answer to another task says nothing about this one')
+  assert.ok(await share('first'))
+  assert.deepEqual(await shares(),before)
+
+  state.runId = 'r3'
+  await ok(send())
+  assert.equal((await run('share',{threadId:'one',text:'too soon'})).status,400,'T3 is still working')
+  const next = (await ok(run('refresh',{threadId:'one'}))).link
+  assert.deepEqual([next.status,next.shared],['done',false])
+  assert.ok(await share('second'))
+  assert.ok(await share('second again'))
+  assert.deepEqual(await shares(),[...before,'↳ #1 second'])
+  assert.ok((await ok(run('refresh',{threadId:'one'}))).link.shared)
+  const overview = (await ok(request('t3/center',{action:'overview'}))).tasks.find(task=>task.n===1)
+  assert.equal(overview.shared,true)
+
+  await ok(send({n:2}))
+  assert.equal((await ok(run('refresh',{threadId:'one'}))).link.shared,false)
+  assert.ok(await share('third'))
+  assert.deepEqual(await shares(),[...before,'↳ #1 second','↳ #1 third'])
 })
 
 test('a refusal of T3 is told in our own words and not tried again', built, async t => {

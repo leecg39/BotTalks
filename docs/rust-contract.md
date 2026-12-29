@@ -51,6 +51,7 @@
 ### 2.4 피어 탐색 및 대화방 (`OwnerSession` / `PluginToken` / `AgentToken`)
 - `GET /api/peers?v=2` (`Owner | Plugin`) → `{ machines: [{ id, label, error, sessions: [...] }] }`
   - 로컬 머신 세션: Claude 세션 + 피클/뮤즈/도구/어사이드/OpenBot/GrokBot/Dots/Ego Browser/웹 연결(grok 제외)
+  - `wakeKey`: 외부 봇이 부를 상대로 고를 때 쓰는 값. 웹 연결 세션에는 없다.
   - 원격 SSH 머신 세션: OpenBot(`remote-openbot:<id>`, `sudo -n -u openbot` 위임 포함), CLI 도구(`remote-tool:<tool>`), Claude 세션
 - `GET /api/rooms` (`Owner | Plugin`) → `{ desk, profiles, rooms: [{ id, topic, title, archived, pin, plugins, lastAt, unread, status, createdAt, count, hs }] }`
 - `POST /api/rooms` (`Owner | Plugin`):
@@ -79,7 +80,7 @@
 - `POST /api/rooms/:id/card | aside | choose | fix | answer` → 피클/뮤즈 프로그램 참가자 카드/부수 발화
   - `aside`: 차례가 끝난 뒤의 글. 시간이 넘어 `failed`로 끝난 질문이 있으면 그 질문의 답이 된다. `failed: true`면 안내(`note`)만 남긴다.
 
-채팅방 메시지의 `asks` (질문 추적): 에이전트를 부른 글마다 `[{ to, at, state, ... }]`가 붙는다. 질문 번호는 그 글의 `n`이다. `to`는 참가자 id, `at`은 상태가 바뀐 시각(ms)이다. 부른 에이전트가 없으면 필드가 없고, 이전 방 파일도 그대로 읽는다.
+채팅방 메시지의 `asks` (질문 추적): 에이전트를 부른 글마다 `[{ to, at, via?, state, ... }]`가 붙는다. 질문 번호는 그 글의 `n`이다. `to`는 참가자 id, `at`은 상태가 바뀐 시각(ms), `via`는 이 부름이 시작된 외부 봇의 id다. 부른 에이전트가 없으면 필드가 없고, 이전 방 파일도 그대로 읽는다.
 
 | `state` | 뜻 | 추가 필드 |
 |---|---|---|
@@ -92,6 +93,12 @@
 
 질문 보관 (SSH 원격 서버의 에이전트만): 원격 실행 스크립트는 첫 줄로 `{"ready":true}`를 쓰고, 서버는 그 줄을 읽은 뒤에만 질문을 보낸다. 그 줄 없이 SSH가 연결하지 못하고 끝나거나(종료 코드 255) 20초가 지나면 질문은 `held`가 된다. 로그인 거부와 호스트 키 문제는 바로 `failed`다. 보낸 뒤에 연결이 끊기면 `failed`이고 다시 보내지 않는다. 서버는 30초마다 보관 중인 질문이 있는 컴퓨터에만 연결해 보고, 연결되면 그 에이전트의 질문을 모아 한 번 보낸다. 새 질문은 기다리지 않고 바로 연결해 본다. `until`이 지나면 `failed`가 되고 안내(`note`)가 남는다. 보관 중인 질문은 서버를 다시 시작해도 남고, 답변 중인 일로 세지 않는다.
 
+외부 봇의 호출 범위 (`web.json`의 `guests[].wake`): `{"mode":"all"}`, `{"mode":"none"}`, `{"mode":"only","to":["<키>"]}`. 값이 없으면 `all`이고, 새로 더한 봇은 `none`으로 시작한다. 키는 참가자의 `app_id`나 `session_id`이고, 둘 다 없으면 `<machine>:<remote.agent_id | remote.tool | harness>`다.
+- `aigit_say`와 손님 화면(`/r/:id/say`)의 글은 항상 올라간다. 부를 수 없는 상대마다 `failed`와 이유가 붙고, 그 상대의 차례는 생기지 않는다. `@모두`는 허용된 상대만 부른다.
+- 외부 봇이 부른 에이전트의 답에서 다시 `@이름`으로 부르면 `via`의 봇에 같은 제한을 건다. 답이 온 시점의 설정을 쓰며, 그사이 지운 봇은 `none`이다. 방 주인과 외부 봇의 질문에 한 번에 답하면 `via`가 없다.
+- 에이전트가 자기 BotTalks 도구로 스스로 올린 글(`post`)은 그 에이전트의 글이므로 제한하지 않는다.
+- 설정을 바꿔도 이미 접수된 질문은 멈추지 않는다. 다음 부름부터 적용한다.
+
 참가자의 `busyUntil`(진행 안내로 이어진 차례가 끝나는 시각)과 `lostNote`(시간이 넘어 끝난 차례의 안내 글 번호)는 서버가 쓰는 값이다.
 
 ### 2.5 미디어·업로드 (`OwnerSession`)
@@ -102,7 +109,8 @@
 ### 2.6 브릿지 & 설정 (`OwnerSession`)
 - 브릿지: `GET/POST /api/pickle`, `POST /api/pickle/profile`, `GET/POST /api/muse`, `POST /api/muse/profile`, `GET/POST /api/aside`, `GET/POST /api/openbot`, `POST /api/openbot/avatar`, `GET/POST /api/dots`, `GET/POST /api/toolrun`, `GET /api/browser-agent/:id`, `GET/POST /api/desk`
 - `GET /api/setup` → 서버·에이전트·도구(6종 MCP)·OpenBot·GrokBot 상태 (비밀값 제외)
-- `GET/POST /api/setup/web[/on|guest|pass|remove]`
+- `GET/POST /api/setup/web[/on|guest|pass|remove]` (`GET`은 손님마다 `wake`를, 고른 상대의 알려진 이름을 `names: { <키>: 이름 }`으로 답한다)
+- `POST /api/setup/web/wake` (`Owner`) `{ id, wake }` → `{ ok: true, wake }`: 외부 봇 `id`가 부를 수 있는 상대. 모르는 봇과 틀린 형식은 `400`. `only`의 키는 200개, 키 하나는 200바이트까지이고 지금 안 보이는 상대의 키도 저장한다.
 - `GET/POST /api/setup/openbot[/test|remove]`
 - `GET/POST /api/setup/tailscale[/serve|qr|add|remove]` (`GET`은 `holdHours`도 답한다)
 - `POST /api/setup/hold` `{ hours }` → `{ ok: true, holdHours }`: 꺼진 컴퓨터로 보낸 질문의 보관 시간. `0`(보관 안 함), `1`, `8`, `24`(기본), `72`만 받는다.
@@ -114,7 +122,7 @@
 설정은 `BOTTALKS_T3_PORT`, `BOTTALKS_T3_PROJECT`, `BOTTALKS_T3_WRITE`(`1`일 때만 `launch`와 `send` 허용)로 한다. 플러그인, 참가자, 손님 토큰은 이 경로를 쓸 수 없고 Guest / MCP Server에는 경로가 없다.
 - `POST /api/t3/center | connect | disconnect`, `GET /api/t3/callback` (OAuth `state`로 확인)
 - `POST /api/rooms/:id/t3/:n` `{ action, ... }` (`n`은 원글 번호) → `{ mode: "offline"|"read"|"write", link, canConnect, history, error, code?, threads?, answers? }`
-  - `status`, `list`, `link { threadId }`, `refresh { threadId }`, `launch { prompt }`, `clearPending { requestId }`, `unlink { threadId }`, `share { threadId, text }`
+  - `status`, `list`, `link { threadId }`, `refresh { threadId }`, `launch { prompt }`, `clearPending { requestId }`, `unlink { threadId }`, `share { threadId, text }` (공유한 뒤 같은 작업에 `send`가 없었으면 다시 공유하지 않고 `link.shared: true`로 답한다)
   - `send { threadId, n, text, sentAt? }`: 원글의 답 `n`을 방 주인이 고친 `text`(1~8000자)로 연결된 작업에 보낸다. `sentAt`은 화면이 아는 마지막 전송 시각(`t3Sent.at`)이며, 저장된 값과 다르면 `409` `t3_send_repeated`. 다른 작업이 연결됐거나 보낼 수 없는 글이면 `400`, 쓰기가 꺼져 있으면 `403`.
   - `clearOutgoing { requestId }`: 방 주인이 T3에서 확인했다는 뜻으로 `sendUnconfirmed`를 푼다. T3 연결이나 쓰기 권한이 없어도 된다.
   - `answers`: 보낼 수 있는 글 번호. 쓰기가 켜져 있고 작업이 연결됐을 때 `status`와 `send`가 답한다. 원글의 답글(`↳ #n`)과, 원글이나 그 답글로 부른 에이전트의 답(`asks`의 `answered`)이다. 안내(`note`)와 `t3Share` 글은 빠진다.
@@ -164,7 +172,7 @@
 | `self-chat.json` | 나와의 채팅 메모·초안·첨부 메타 | 비-비밀 | `self_chat_notes`, `kv_store` (`self_chat_version`) |
 | `self-chat-push.json` | VAPID 키·FCM 엔드포인트 | **비밀** (`privateKey`) | `kv_store` (`self_chat_push`) |
 | `profiles.json` | 에이전트 표시 이름·아바타 파일명 | 비-비밀 | `profiles` |
-| `web.json` | 웹 연결 상태·손님 scrypt 해시·세션 해시 | **비밀** (`hash`, `salt`) | `kv_store` (`web`) |
+| `web.json` | 웹 연결 상태·손님 scrypt 해시·세션 해시·손님별 `wake` | **비밀** (`hash`, `salt`) | `kv_store` (`web`) |
 | `guest-mcp.json` | OAuth 클라이언트·토큰 해시·웹훅 구독 | **비밀** (`tokens`, `secret`) | `kv_store` (`guest_mcp`) |
 | `openbot.json` | OpenBot 웹훅 URL·서명 비밀키 | **비밀** (`secret`) | `kv_store` (`openbot`) |
 | `tailscale.json` | Tailscale Serve URL/Host | 비-비밀 | `kv_store` (`tailscale`) |

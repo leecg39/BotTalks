@@ -351,7 +351,7 @@ fn report(state: &AppState, mode: &str, unit_cost: Option<u32>) -> Result<Value,
                 }) => {
                     item["status"] = json!(thread.status);
                     item["checkedAt"] = json!(checked);
-                    item["shared"] = json!(shared(root, &format!("{n}:{}", thread.id)));
+                    item["shared"] = json!(shared(root, n, &thread.id));
                     item["revision"] = json!(review.revision);
                     item["decision"] = json!(review.decision);
                     item["decidedAt"] = json!(review.at);

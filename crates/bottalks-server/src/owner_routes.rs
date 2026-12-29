@@ -14,8 +14,8 @@ use bottalks_connectors::grok_bot::{grok_bot_data_dir, read_grok_bot_info};
 use bottalks_connectors::openbot::{
     read_local_openbot_connection, test_openbot_webhook, validate_webhook_input,
 };
-use bottalks_connectors::webguest::{PRESETS, guest_of};
-use bottalks_core::asks::question_line;
+use bottalks_connectors::webguest::{PRESETS, WebGuestRecord, guest_of};
+use bottalks_core::asks::{WakePolicy, question_line};
 use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::config::{DEFAULT_HOLD_HOURS, save_hold_hours};
 use bottalks_core::error::CoreError;
@@ -163,6 +163,7 @@ pub fn build_owner_router(state: Arc<AppState>) -> Router {
         .route("/api/setup/web/guest", post(post_setup_web_guest))
         .route("/api/setup/web/pass", post(post_setup_web_pass))
         .route("/api/setup/web/remove", post(post_setup_web_remove))
+        .route("/api/setup/web/wake", post(post_setup_web_wake))
         .route(
             "/api/setup/openbot",
             get(get_setup_openbot).post(post_setup_openbot),
@@ -528,7 +529,18 @@ async fn get_peers(
 ) -> Result<Response, ApiError> {
     let machines = state.peer_list_v2().await;
     if q.v.as_deref() == Some("2") {
-        Ok(json_no_store(json!({ "machines": machines })))
+        let mut list = json!(machines);
+        for (i, m) in machines.iter().enumerate() {
+            for (j, s) in m
+                .sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.machine != WEB)
+            {
+                list[i]["sessions"][j]["wakeKey"] = json!(s.wake_keys()[0]);
+            }
+        }
+        Ok(json_no_store(json!({ "machines": list })))
     } else {
         let peers: Vec<_> = machines
             .iter()
@@ -2078,7 +2090,7 @@ async fn post_room_say(
         if room.is_chat() && failed {
             chat_fail(room, &pid, text)?;
         } else if room.is_chat() {
-            chat_say(room, &pid, text)?;
+            chat_say(room, &pid, text, |gid| state.web_store.wake_policy(gid))?;
         } else {
             meeting_say(room, &pid, text)?;
         }
@@ -3468,9 +3480,22 @@ async fn get_setup_web(
                 "user": g.user,
                 "hasPass": g.is_ready(),
                 "loggedIn": g.has_live_session(now),
+                "wake": g.wake,
             })
         })
         .collect();
+    // A picked agent can be out of sight now, for example on a PC that is off. A room still knows
+    // its name.
+    let mut names = BTreeMap::new();
+    for p in state.rooms.read().await.values().flat_map(|r| &r.people) {
+        for key in p.wake_keys() {
+            let picked =
+                |g: &WebGuestRecord| matches!(&g.wake, WakePolicy::Only(to) if to.contains(&key));
+            if c.guests.iter().any(picked) {
+                names.insert(key, p.name.clone());
+            }
+        }
+    }
     let presets: Vec<Value> = PRESETS
         .iter()
         .map(|(pid, name, _)| json!({ "id": pid, "name": name }))
@@ -3480,6 +3505,7 @@ async fn get_setup_web(
         "url": c.url,
         "funnel": funnel,
         "guests": guests,
+        "names": names,
         "presets": presets,
     })))
 }
@@ -3495,23 +3521,25 @@ async fn post_setup_web_on(
         let url = tailscale::funnel_on(&state.paths.home, state.guest_port, &cfg_app)
             .await
             .map_err(ApiError::bad)?;
-        let mut c = state.web_store.read();
-        c.on = true;
-        c.url = Some(url.clone());
         state
             .web_store
-            .write(&c)
+            .change(|c| {
+                c.on = true;
+                c.url = Some(url.clone());
+                Ok(())
+            })
             .map_err(|e| ApiError::bad(e.to_string()))?;
         state.peer_cache.lock().await.at = 0;
         Ok(json_no_store(json!({ "ok": true, "url": url })))
     } else {
         tailscale::funnel_off().await;
-        let mut c = state.web_store.read();
-        c.on = false;
-        c.url = None;
         state
             .web_store
-            .write(&c)
+            .change(|c| {
+                c.on = false;
+                c.url = None;
+                Ok(())
+            })
             .map_err(|e| ApiError::bad(e.to_string()))?;
         let _ = state.web_store.end_all_sessions();
         state.peer_cache.lock().await.at = 0;
@@ -3556,6 +3584,29 @@ async fn post_setup_web_remove(
     state.guest_mcp.revoke_guest(gid);
     state.peer_cache.lock().await.at = 0;
     Ok(json_no_store(json!({ "ok": true })))
+}
+
+/// Chooses whom an outside bot can wake. An agent that is out of sight now can stay on the list.
+async fn post_setup_web_wake(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let gid = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let mut wake = WakePolicy::deserialize(&body["wake"]).map_err(|_| {
+        ApiError::bad("부를 수 있는 상대를 모두, 아무도, 고른 상대에서 골라 주세요")
+    })?;
+    if let WakePolicy::Only(to) = &mut wake {
+        to.sort();
+        to.dedup();
+        if to.len() > 200 || to.iter().any(|key| key.is_empty() || key.len() > 200) {
+            return Err(ApiError::bad(
+                "고른 상대가 너무 많거나 이름이 올바르지 않습니다",
+            ));
+        }
+    }
+    state.web_store.set_wake(gid, wake.clone())?;
+    Ok(json_no_store(json!({ "ok": true, "wake": wake })))
 }
 
 async fn get_setup_openbot(

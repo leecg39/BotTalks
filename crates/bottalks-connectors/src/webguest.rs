@@ -1,6 +1,7 @@
 //! Web Guest store (`web.json`) compatible with Node.js `webguest.mjs` scrypt hashes and sessions.
 
 use base64::Engine;
+use bottalks_core::asks::WakePolicy;
 use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::error::{CoreError, CoreResult};
 use bottalks_core::models::{deserialize_null_default, now_ms};
@@ -55,6 +56,8 @@ pub struct WebGuestRecord {
     pub hash: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub sessions: Vec<GuestSessionRecord>,
+    #[serde(default)]
+    pub wake: WakePolicy,
 }
 
 impl WebGuestRecord {
@@ -126,6 +129,7 @@ impl LegacyWebConfigRaw {
                 salt: self.salt,
                 hash: self.hash,
                 sessions: self.sessions,
+                wake: WakePolicy::All,
             });
         }
         WebConfig {
@@ -190,6 +194,14 @@ impl WebStore {
         self.write_unlocked(cfg)
     }
 
+    /// Changes the file in one step, so that no other change gets lost.
+    pub fn change(&self, edit: impl FnOnce(&mut WebConfig) -> CoreResult<()>) -> CoreResult<()> {
+        let _guard = self.io_lock.lock().unwrap();
+        let mut cfg = self.read_unlocked();
+        edit(&mut cfg)?;
+        self.write_unlocked(&cfg)
+    }
+
     pub fn ready_guests(&self) -> Vec<WebGuestRecord> {
         self.read()
             .guests
@@ -211,10 +223,29 @@ impl WebStore {
                 salt: None,
                 hash: None,
                 sessions: Vec::new(),
+                wake: WakePolicy::None,
             });
             self.write_unlocked(&cfg)?;
         }
         Ok(())
+    }
+
+    /// Whom the guest can wake now. One that was removed can wake nobody.
+    pub fn wake_policy(&self, id: &str) -> WakePolicy {
+        let guests = self.read().guests.into_iter();
+        guests
+            .filter(|g| g.id == id)
+            .map(|g| g.wake)
+            .next()
+            .unwrap_or(WakePolicy::None)
+    }
+
+    pub fn set_wake(&self, id: &str, wake: WakePolicy) -> CoreResult<()> {
+        self.change(|cfg| {
+            let g = cfg.guests.iter_mut().find(|g| g.id == id);
+            g.ok_or_else(|| CoreError::bad("없는 손님입니다"))?.wake = wake;
+            Ok(())
+        })
     }
 
     pub fn remove_guest(&self, id: &str) -> CoreResult<()> {
@@ -349,6 +380,34 @@ mod tests {
     }
 
     #[test]
+    fn a_new_guest_wakes_nobody_and_an_older_one_keeps_what_it_could() {
+        let dir = std::env::temp_dir().join(format!("bottalks-web-wake-{}", rand::random::<u64>()));
+        fs::create_dir_all(&dir).unwrap();
+        let older = serde_json::json!({
+            "on": true,
+            "guests": [{ "id": "grok", "name": "그록", "user": "grok" }],
+        });
+        fs::write(dir.join("web.json"), older.to_string()).unwrap();
+        let store = WebStore::new(&dir);
+        store.add_guest("openbot").unwrap();
+        assert_eq!(store.wake_policy("grok"), WakePolicy::All);
+        assert_eq!(store.wake_policy("openbot"), WakePolicy::None);
+
+        let picked = WakePolicy::Only(vec!["s1".to_string()]);
+        store.set_wake("openbot", picked.clone()).unwrap();
+        assert!(store.set_wake("dots", WakePolicy::All).is_err());
+        store.new_pass("openbot").unwrap();
+        let again = WebStore::new(&dir);
+        assert_eq!(again.wake_policy("openbot"), picked);
+        assert_eq!(again.wake_policy("grok"), WakePolicy::All);
+        assert_eq!(again.read().guests.len(), 2);
+
+        store.remove_guest("grok").unwrap();
+        assert_eq!(store.wake_policy("grok"), WakePolicy::None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn legacy_single_guest_web_json_migrates_to_pickle_guest() {
         let dir = std::env::temp_dir().join(format!("bottalks-web-leg-{}", rand::random::<u64>()));
         fs::create_dir_all(&dir).unwrap();
@@ -369,6 +428,7 @@ mod tests {
         assert!(cfg.on);
         assert_eq!(cfg.guests.len(), 1);
         assert_eq!(cfg.guests[0].id, "pickle");
+        assert_eq!(cfg.guests[0].wake, WakePolicy::All, "as it was before");
         assert_eq!(
             store.check_credentials("aigit", "secret-pass").as_deref(),
             Some("pickle")

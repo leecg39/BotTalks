@@ -1599,7 +1599,7 @@ async fn handle_mcp_tool_call(
                 } else {
                     slots[0].clone()
                 };
-                if let Err(e) = chat_post(room, &chosen_pid, &text, WakeMode::Hops) {
+                if let Err(e) = chat_post(room, &chosen_pid, &text, wake_mode(app, gid)) {
                     return Ok(tool_error_result(e.message));
                 }
                 let new_len = room.messages.len();
@@ -1682,6 +1682,14 @@ async fn handle_mcp_tool_call(
             }
         }
         _ => Err((-32601, format!("Unknown tool: {tool_name}"), None)),
+    }
+}
+
+/// Read with the room locked, so a change in the settings counts from the next message.
+fn wake_mode(app: &AppState, gid: &str) -> WakeMode {
+    WakeMode::Guest {
+        gid: gid.to_string(),
+        may: app.web_store.wake_policy(gid),
     }
 }
 
@@ -2051,7 +2059,7 @@ async fn portal_room_say(
             return redirect_resp(&format!("/r/{id}#end"), None);
         }
         let pid = room.people[p_idx].id.clone();
-        if chat_post(room, &pid, &text, WakeMode::Hops).is_err() {
+        if chat_post(room, &pid, &text, wake_mode(&gs.app, &gid)).is_err() {
             return redirect_resp(&format!("/r/{id}"), None);
         }
         if let Some(p) = room.people.iter_mut().find(|x| x.id == pid) {

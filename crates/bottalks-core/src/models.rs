@@ -120,6 +120,17 @@ impl Person {
         self.state == "joined" || self.state == "invited"
     }
 
+    /// What the call list of an outside bot can name this agent by.
+    pub fn wake_keys(&self) -> Vec<String> {
+        let harness = self.harness.as_deref().unwrap_or_default();
+        wake_keys(
+            [&self.app_id, &self.session_id],
+            &self.machine,
+            self.remote.as_ref(),
+            harness,
+        )
+    }
+
     pub fn is_web_guest(&self) -> Option<&str> {
         if self.machine == "tool" && self.mux.as_deref() == Some(WEB_MUX) {
             Some(self.harness.as_deref().unwrap_or("pickle"))
@@ -321,6 +332,34 @@ pub struct PeerSession {
     pub program: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<i64>,
+}
+
+impl PeerSession {
+    /// The same as [`Person::wake_keys`] for the agent before it is in a room.
+    pub fn wake_keys(&self) -> Vec<String> {
+        wake_keys(
+            [&self.app_id, &self.session_id],
+            &self.machine,
+            self.remote.as_ref(),
+            &self.harness,
+        )
+    }
+}
+
+/// The ids of a session. An agent without one is the only one of its kind on its computer, so
+/// `muse:muse`, `toolrun:codex` or `server:<agent id>` stays the same in every room.
+fn wake_keys(
+    ids: [&Option<String>; 2],
+    machine: &str,
+    remote: Option<&RemoteRef>,
+    harness: &str,
+) -> Vec<String> {
+    let ids: Vec<String> = ids.into_iter().flatten().cloned().collect();
+    if !ids.is_empty() {
+        return ids;
+    }
+    let agent = remote.and_then(|r| r.agent_id.as_deref().or(r.tool.as_deref()));
+    vec![format!("{machine}:{}", agent.unwrap_or(harness))]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

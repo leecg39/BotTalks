@@ -1,4 +1,4 @@
-use crate::asks::{Ask, AskState, set_asks};
+use crate::asks::{Ask, AskState, WakePolicy, asking_guests, set_asks};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{HOST_NAME, Message, Person, RemoteRef, Room, now_ms};
 use rand::RngCore;
@@ -362,10 +362,26 @@ fn is_for(m: &Message, pid: &str) -> bool {
         && !m.asks.iter().any(|a| a.to == pid && !a.is_open())
 }
 
-/// Wakes `ids` for the message at `idx`. With `hops` only up to the limit.
-fn wake(room: &mut Room, idx: usize, ids: Vec<String>, hops: bool) {
+/// Wakes `ids` for the message at `idx`. With `hops` only up to the limit. A message of outside
+/// bots, or an answer to them, wakes only whom one of these `guests` may call.
+fn wake(
+    room: &mut Room,
+    idx: usize,
+    ids: Vec<String>,
+    hops: bool,
+    guests: &[(String, WakePolicy)],
+) {
     for id in ids {
-        let state = if hops && room.hops >= HOPS {
+        let person = room.people.iter().find(|p| p.id == id);
+        let may = guests
+            .iter()
+            .find(|(_, may)| person.is_some_and(|p| may.allows(p)));
+        let state = if may.is_none() && !guests.is_empty() {
+            AskState::Failed {
+                n: None,
+                why: "외부 봇이 부를 수 없는 상대입니다. 설정에서 바꿀 수 있습니다".to_string(),
+            }
+        } else if hops && room.hops >= HOPS {
             AskState::Failed {
                 n: None,
                 why: format!("봇끼리 이어 부르기 한도({HOPS}번)를 넘어 보내지 않았습니다"),
@@ -375,7 +391,11 @@ fn wake(room: &mut Room, idx: usize, ids: Vec<String>, hops: bool) {
             activate(room, &id);
             AskState::Accepted
         };
-        room.messages[idx].asks.push(Ask::new(id, state));
+        let via = may.or(guests.first()).map(|(gid, _)| gid.clone());
+        room.messages[idx].asks.push(Ask {
+            via,
+            ..Ask::new(id, state)
+        });
     }
 }
 
@@ -517,11 +537,17 @@ pub fn chat_tell(
             .collect()
     };
     room.hops = 0;
-    wake(room, room.messages.len() - 1, ids, false);
+    wake(room, room.messages.len() - 1, ids, false, &[]);
     Ok(())
 }
 
-pub fn chat_say(room: &mut Room, pid: &str, text: &str) -> CoreResult<()> {
+/// `may` tells whom an outside bot can call now. An answer to its question has the same limit.
+pub fn chat_say(
+    room: &mut Room,
+    pid: &str,
+    text: &str,
+    may: impl Fn(&str) -> WakePolicy,
+) -> CoreResult<()> {
     if !ensure_active(room).contains_key(pid) {
         return Err(CoreError::bad(
             "지금은 차례가 아닙니다. wait로 차례를 기다리세요",
@@ -540,13 +566,20 @@ pub fn chat_say(room: &mut Room, pid: &str, text: &str) -> CoreResult<()> {
         p.error = None;
     }
     let n = room.messages.len();
+    let guests: Vec<(String, WakePolicy)> = asking_guests(room, pid)
+        .into_iter()
+        .map(|gid| {
+            let may = may(&gid);
+            (gid, may)
+        })
+        .collect();
     set_asks(room, &AskState::Answered { n }, working(pid));
     done_turn(room, pid);
     let mentioned: Vec<String> = called(room, text)
         .into_iter()
         .filter(|id| id != pid && is_turnable(room, id))
         .collect();
-    wake(room, n - 1, mentioned, true);
+    wake(room, n - 1, mentioned, true, &guests);
     Ok(())
 }
 
@@ -674,7 +707,8 @@ pub fn chat_cancel_held(room: &mut Room, n: usize, pid: &str) -> CoreResult<()> 
         return Err(CoreError::conflict("보관 중인 질문만 취소할 수 있습니다"));
     }
     let why = "보관을 취소했습니다".to_string();
-    *ask = Ask::new(pid.to_string(), AskState::Failed { n: None, why });
+    ask.state = AskState::Failed { n: None, why };
+    ask.at = now_ms();
     Ok(())
 }
 
@@ -708,10 +742,14 @@ pub fn chat_late(room: &mut Room, pid: &str, text: &str) -> CoreResult<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WakeMode {
     None,
-    Hops,
+    /// The outside bot `gid`, which can call whom it `may`, up to the hop limit.
+    Guest {
+        gid: String,
+        may: WakePolicy,
+    },
     Full,
 }
 
@@ -751,10 +789,10 @@ pub fn chat_post(room: &mut Room, pid: &str, text: &str, mode: WakeMode) -> Core
     let idx = room.messages.len() - 1;
     match mode {
         WakeMode::None => {}
-        WakeMode::Hops => wake(room, idx, mentioned, true),
+        WakeMode::Guest { gid, may } => wake(room, idx, mentioned, true, &[(gid, may)]),
         WakeMode::Full => {
             room.hops = 0;
-            wake(room, idx, mentioned, false);
+            wake(room, idx, mentioned, false, &[]);
         }
     }
     Ok(())
@@ -1812,7 +1850,13 @@ mod tests {
         assert_eq!(r.turn.as_deref(), Some(p0.as_str()));
         let w0 = chat_wait_for(&mut r, &p0, "방 주인");
         assert_eq!(w0.state, "turn");
-        chat_say(&mut r, &p0, "확인했습니다. @Codex 이어서 봐줘").unwrap();
+        chat_say(
+            &mut r,
+            &p0,
+            "확인했습니다. @Codex 이어서 봐줘",
+            |_| WakePolicy::None,
+        )
+        .unwrap();
         assert_eq!(r.turn.as_deref(), Some(p1.as_str()));
         assert_eq!(r.hops, 1);
     }

@@ -1,5 +1,5 @@
 // The line under a question: one state for each asked agent, and the way to the answer. And the
-// setting for how long a question waits for a computer that is off.
+// settings for how long a question waits for a computer that is off, and whom an outside bot can call.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
@@ -27,6 +27,7 @@ class Node {
     if (text != null) this.childNodes = [String(text)]
   }
   get children() { return this.childNodes.filter(n => n instanceof Node) }
+  get childElementCount() { return this.children.length }
   get firstElementChild() { return this.children[0] }
   get nextElementSibling() { const all = this.parent.children; return all[all.indexOf(this) + 1] }
   get textContent() { return this.childNodes.map(n => n instanceof Node ? n.textContent : n).join('') }
@@ -115,6 +116,17 @@ test('a failure gives its reason on hover and to a screen reader', () => {
   assert.equal(failed.querySelector('.spoken').textContent, ': 로그인이 필요합니다')
   assert.equal(failed.textContent, '그록 실패: 로그인이 필요합니다')
   assert.equal(ui.log.querySelector('.note').textContent, '그록: 로그인이 필요합니다')
+})
+
+test('a call that an outside bot may not make gives its reason in the room, once', () => {
+  const why = '외부 봇이 부를 수 없는 상대입니다. 설정에서 바꿀 수 있습니다'
+  for (const lang of Object.keys(names)) {
+    const {asks, wakeNo} = strings[lang], ui = setup({lang})
+    ui.renderRoom(room([ask('g', 'failed', {why}), ask('m', 'failed', {why})]))
+    assert.equal(line(ui.log).textContent, `#1 · 그록 ${asks.failed} · 뮤즈 ${asks.failed}${wakeNo}`)
+    assert.equal(line(ui.log).querySelector('.why').textContent, wakeNo)
+    assert.equal(line(ui.log).querySelector('.spoken'), null)
+  }
 })
 
 test('the screen is drawn again when only a state changes', () => {
@@ -251,5 +263,69 @@ test('the hold time is chosen in the settings, and a refused choice goes back', 
     select.value = '0'
     await select.onchange()
     assert.deepEqual([calls.at(-1), TS.holdHours, message().t], ['drawn', 72, '안 됩니다'])
+  }
+})
+
+test('whom an outside bot can call is chosen in the settings', async () => {
+  for (const lang of Object.keys(names)) {
+    const S = strings[lang], calls = []
+    const bot = {id: 'grok', name: '그록봇', wake: {mode: 'none'}}
+    const P = [
+      {label: '내 PC', sessions: [{name: '<b>케이시</b> - 코어', wakeKey: 's1'}, {name: '외부', machine: 'web'}, {name: '뮤즈', wakeKey: 'muse:muse'}]},
+      {label: '꺼진 PC', error: '연결 안 됨', sessions: []},
+    ]
+    const page = {S, P, SMSG: null, WEB: {names: {'s-off': '카맥 - 코어'}},
+      E: (...args) => new Node(...args), smsgEl: (cls, text) => new Node('div', cls, text),
+      drawSet: () => calls.push('drawn'), loadWeb: async () => calls.push('loaded'),
+      api: async (path, body) => { calls.push([path, body]); if (page.refuse) throw new Error('안 됩니다') }}
+    const {wakeRow, idle} = runInNewContext(between('let WAKES =', 'function webSec(busy)') + '\n;({wakeRow, idle: () => WAKES})', page)
+    const took = async () => {
+      await idle()
+      return JSON.parse(JSON.stringify(calls.splice(0))).map(call => call[1]?.wake || call)
+    }
+    let row = wakeRow(bot)
+    const at = name => row.querySelectorAll('label').find(l => l.textContent === name).querySelector('input')
+    const list = () => row.querySelector('.wakes'), hint = () => row.querySelector('small').textContent
+    const tick = (name, on) => { at(name).checked = on; at(name).onchange() }
+    let select = row.querySelector('select')
+    assert.deepEqual([select.value, hint(), list().hidden], ['none', S.wakeSub.none, true])
+    assert.deepEqual(select.children.map(o => o.textContent), [S.wakeM.all, S.wakeM.none, S.wakeM.only])
+    assert.ok(select.ariaLabel.includes('그록봇'))
+
+    select.value = 'only'
+    select.onchange()
+    assert.deepEqual([hint(), list().hidden], [S.wakeSub.only, false])
+    assert.deepEqual(row.querySelectorAll('legend').map(l => l.textContent), ['내 PC'])
+    assert.equal(row.querySelectorAll('label').length, 2, 'an outside bot cannot be called')
+    // Quick clicks arrive in their order, and a name is only text.
+    tick('뮤즈', true)
+    tick('<b>케이시</b> - 코어', true)
+    tick('뮤즈', false)
+    const only = to => ({mode: 'only', to})
+    assert.deepEqual(await took(), [only([]), only(['muse:muse']), only(['muse:muse', 's1']), only(['s1'])])
+    select.value = 'all'
+    select.onchange()
+    assert.deepEqual([await took(), list().hidden], [[{mode: 'all'}], true])
+
+    // Agents that are not there now have a heading of their own, and can be taken out.
+    bot.wake = only(['s-off', 'muse:muse', 's-new'])
+    row = wakeRow(bot)
+    assert.deepEqual(row.querySelectorAll('legend').map(l => l.textContent), ['내 PC', S.wakeGone])
+    assert.deepEqual(row.querySelectorAll('label').map(l => [l.textContent, l.querySelector('input').checked]),
+      [['뮤즈', true], ['<b>케이시</b> - 코어', false], ['카맥 - 코어', true], ['s-new', true]])
+    tick('카맥 - 코어', false)
+    assert.deepEqual(await took(), [only(['muse:muse', 's-new'])])
+
+    page.refuse = true
+    tick('뮤즈', false)
+    assert.deepEqual((await took()).at(-1), 'loaded', 'the screen shows again what the server has')
+    assert.equal(wakeRow(bot).querySelector('.bad').textContent, '안 됩니다')
+    page.refuse = false
+    tick('뮤즈', true)
+    assert.deepEqual([(await took()).at(-1), page.SMSG], ['drawn', null])
+
+    page.P = null
+    row = wakeRow(bot)
+    assert.equal(list().textContent, S.loading, 'nobody is out of sight before the list is here')
   }
 })

@@ -373,10 +373,24 @@ async fn mark_sent(
     state.bump_room(room).await;
     Ok(())
 }
-fn shared(room: &Room, tag: &str) -> bool {
-    room.messages
+fn share_tag(n: usize, thread: &str) -> String {
+    format!("{n}:{thread}")
+}
+/// One result is shared once. An answer that went to T3 after that asks for a new result.
+fn shared(room: &Room, n: usize, thread: &str) -> bool {
+    let tag = share_tag(n, thread);
+    let share = room
+        .messages
         .iter()
-        .any(|m| m.extra.get("t3Share").and_then(Value::as_str) == Some(tag))
+        .rfind(|m| m.extra.get("t3Share").and_then(Value::as_str) == Some(&tag));
+    share.is_some_and(|share| {
+        !room.messages.iter().any(|m| {
+            m.extra
+                .get("t3Sent")
+                .is_some_and(|sent| sent["thread"] == thread)
+                && sent_at(m) > Some(share.at)
+        })
+    })
 }
 async fn record(
     state: &AppState,
@@ -646,9 +660,8 @@ async fn execute(
             }
             let mut rooms = state.rooms.write().await;
             let mut copy = validate(rooms.get(room), n)?.clone();
-            let tag = format!("{n}:{thread_id}");
             let mut posted = false;
-            if !shared(&copy, &tag) {
+            if !shared(&copy, n, &thread_id) {
                 post_message(
                     &mut copy,
                     "T3 Code",
@@ -660,7 +673,7 @@ async fn execute(
                     .last_mut()
                     .unwrap()
                     .extra
-                    .insert("t3Share".into(), json!(tag));
+                    .insert("t3Share".into(), json!(share_tag(n, &thread_id)));
                 state.store.save_room(&copy)?;
                 rooms.insert(room.to_owned(), copy);
                 posted = true;
@@ -786,7 +799,7 @@ async fn execute(
             thread.run_id = None;
             let mut row = json!(thread);
             row["checkedAt"] = json!(checked);
-            row["shared"] = json!(shared(r, &format!("{n}:{}", thread.id)));
+            row["shared"] = json!(shared(r, n, &thread.id));
             if let Some(open) = outgoing {
                 row["status"] = json!("sendUnconfirmed");
                 row["requestId"] = json!(open.request);
