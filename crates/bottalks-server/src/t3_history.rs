@@ -15,6 +15,8 @@ pub(crate) enum Operation {
     Share,
     Unlink,
     ClearPending,
+    Send,
+    ClearOutgoing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -140,6 +142,10 @@ impl History {
             (Refresh, Running | NeedsInput) if matches!(self.clock, Some(Clock::Finished(_))) => {
                 self.clock = Some(Clock::Started(at));
             }
+            // T3 works on the thread again.
+            (Send, Ok) if matches!(self.clock, Some(Clock::Finished(_))) => {
+                self.clock = Some(Clock::Started(at));
+            }
             (Unlink | ClearPending, Ok) => self.clock = None,
             _ => {}
         }
@@ -201,7 +207,10 @@ impl History {
                     Verdict::Inconclusive
                 }
                 Ok | Running | NeedsInput | Done => {
-                    if matches!(e.action, Launch | Link | Refresh | Unlink | ClearPending) {
+                    if matches!(
+                        e.action,
+                        Launch | Link | Refresh | Unlink | ClearPending | Send
+                    ) {
                         task_failed = false;
                     }
                     Verdict::Success
@@ -249,7 +258,9 @@ impl History {
     }
 
     pub(crate) fn blocked(&self) -> bool {
-        self.registered().any(|c| !c.recovered)
+        // T3 may never take a message for this thread. That says nothing about its result.
+        self.registered()
+            .any(|c| !c.recovered && c.action != Operation::Send)
     }
 
     pub(crate) fn checks(&self) -> Value {
@@ -318,6 +329,8 @@ fn operation_name(op: Operation) -> &'static str {
         Operation::Share => "결과 공유",
         Operation::Unlink => "연결 해제",
         Operation::ClearPending => "시작 대기 해제",
+        Operation::Send => "답 보내기",
+        Operation::ClearOutgoing => "전송 확인",
     }
 }
 
@@ -587,6 +600,22 @@ mod tests {
         h.record(90, Refresh, Running, 2);
         h.record(100, Refresh, Done, 2);
         assert_eq!(h.report()["events"][0]["elapsedMs"], 20);
+    }
+
+    #[test]
+    fn a_message_starts_the_task_again_and_its_refusals_do_not_block_a_review() {
+        let mut h = History::default();
+        h.record(10, Link, Running, 2);
+        h.record(20, Refresh, Failed, 2);
+        h.record(50, Send, Ok, 2);
+        h.record(60, Refresh, Failed, 2);
+        assert_eq!(h.report()["events"][0]["elapsedMs"], 10);
+        assert_eq!(h.report()["alerts"][0]["count"], 2, "two failed runs");
+        h.record(70, Refresh, Done, 2);
+        h.record(80, Send, Rejected, 2);
+        h.record(90, Send, Rejected, 2);
+        assert_eq!(h.checks()[1]["action"], "send");
+        assert!(!h.blocked());
     }
 
     #[test]

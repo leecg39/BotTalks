@@ -15,13 +15,13 @@
 
 - **빌드 대상**은 이 저장소의 `crates/bottalks-t3`입니다. 서버가 경로와 정확한 버전을 지정하고, `Cargo.lock`이 실제 의존성을 기록합니다. 로컬 패키지의 소스 변경은 Git에서 추적합니다.
 - **연결 기준**은 [compatibility.json](../integrations/t3/compatibility.json)의 [T3 Code](https://github.com/pingdotgg/t3code) 태그와 npm 버전입니다. 이 파일은 사용자가 실행 중인 T3 서버 버전을 강제하거나 바꾸지 않습니다.
-- **통신 범위**는 [외부 앱 연결 문서](https://t3.codes/docs/outside-agents)의 작업 목록, 조회, 시작입니다. 파일 검사는 도구 이름을 대조합니다. 실제 권한과 응답 형식은 별도 시험 환경에서 확인합니다.
+- **통신 범위**는 [외부 앱 연결 문서](https://t3.codes/docs/outside-agents)의 작업 목록, 조회, 시작, 메시지 전송입니다. 파일 검사는 도구 이름을 대조합니다. 실제 권한과 응답 형식은 별도 시험 환경에서 확인합니다.
 
 ## 점검과 업데이트
 
 1. 저장소 루트에서 Node.js 22로 `node scripts/check-t3.mjs`를 실행합니다. 인터넷 연결 없이 버전, 패키지 경로, 잠금 파일, 도구 이름을 대조합니다.
 2. 필요할 때만 `node scripts/check-t3.mjs --latest`를 실행합니다. npm의 최신 버전 정보만 읽습니다. 버전 차이는 검토 대상으로 표시하며 통신 오류는 실패로 처리합니다. GitHub에서는 **Actions → T3 compatibility → Run workflow**에서 `latest`를 선택해 같은 검사를 실행합니다.
-3. 새 T3 버전은 별도 환경에서 시험합니다. 읽기 권한으로 허용된 프로젝트의 목록과 결과를 확인합니다. 쓰기를 지원한다면 시험 저장소에서 승인 요청, 작업 폴더 분리, 중복 실행 방지를 확인합니다.
+3. 새 T3 버전은 별도 환경에서 시험합니다. 읽기 권한으로 허용된 프로젝트의 목록과 결과를 확인합니다. 쓰기를 지원한다면 시험 저장소에서 승인 요청, 작업 폴더 분리, 중복 실행 방지를 확인합니다. 메시지 전송은 같은 `clientRequestId`로 두 번 보내도 한 번만 들어가는지, 거부할 때의 코드가 그대로인지 확인합니다.
 4. 검증한 T3 버전과 태그를 기준 파일에 함께 반영합니다. 연결 패키지를 변경할 때는 패키지 버전, 서버의 정확한 버전 조건, 기준 파일의 `adapterVersion`을 맞춥니다. `cargo check -p bottalks-server`로 잠금 파일을 갱신하고 관련 없는 변경이 없는지 검토합니다.
 5. `node --test test/t3-compatibility.test.mjs`, `node scripts/check-t3.mjs`, `cargo test --workspace --locked`를 실행합니다. 변경 사항과 시험 결과를 한 묶음으로 검토합니다.
 

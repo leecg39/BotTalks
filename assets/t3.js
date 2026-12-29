@@ -1,5 +1,5 @@
 // A development view lives only as long as its parent thread. No prompt or result is persisted here.
-window.setupT3 = function setupT3({ api, E, button, history, form, region, source, refresh }) {
+window.setupT3 = function setupT3({ api, E, button, history, form, region, source, answer, refresh }) {
   const tabs = E('div', 'cf-filters t3-tabs')
   const chat = button('', '', () => select(false))
   const dev = button('', '', () => select(true))
@@ -10,6 +10,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   const connection = E('div', 't3-scope')
   const message = E('small', 't3-note')
   message.setAttribute('role', 'status')
+  message.tabIndex = -1
   const card = E('div', 't3-card')
   const picker = E('div', 't3-actions')
   const log = E('details', 't3-history')
@@ -59,9 +60,46 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   const note = E('small', 't3-note')
   const disconnect = button('t3-text', '', () => { if (confirm(t().disconnectAll)) request('disconnect') })
   manual.append(copy, home, draft)
-  pane.append(connection, message, card, actions, picker, log, preview, share, promptLabel, launch, manual, note, disconnect)
+  const outbox = E('section', 't3-send')
+  outbox.hidden = true
+  const outboxTitle = E('b')
+  outboxTitle.tabIndex = -1
+  const receiver = E('small')
+  const caution = E('small', 't3-caution')
+  const answers = E('div', 't3-answers')
+  const letterLabel = E('label', 't3-field')
+  const letterField = E('textarea')
+  letterField.rows = 8
+  const letterCount = E('small')
+  letterLabel.append(letterField, letterCount)
+  const exact = E('div', 't3-exact')
+  exact.tabIndex = 0
+  const review = button('t3-primary', '', () => {
+    const {letter} = session
+    letter.text = exact.textContent = letterField.value.trim()
+    letter.sentAt = answer(letter.n)?.sentAt
+    step('check')
+  })
+  const dispatch = button('t3-primary', '', event => {
+    // The second click of a double click on the button before is not a yes.
+    if (event?.detail > 1) return
+    const {n, text, sentAt} = session.letter
+    request('send', {n, text, sentAt})
+  })
+  const back = button('', '', () => step(session.letter.step === 'check' ? 'edit' : 'pick'))
+  const cancel = button('t3-text', '', () => {
+    session.texts.clear()
+    session.letter = null
+    render()
+    schedule()
+    opener?.focus()
+  })
+  const outboxActions = E('div', 't3-actions')
+  outboxActions.append(back, cancel)
+  outbox.append(outboxTitle, receiver, caution, answers, letterLabel, exact, review, dispatch, outboxActions)
+  pane.append(connection, message, card, actions, outbox, picker, log, preview, share, promptLabel, launch, manual, note, disconnect)
   const pollMs = 7000
-  let session = null, timer
+  let session = null, timer, opener, listed
   const t = () => words[region().slice(0,2)] || words.en
   function external(href) {
     const a = E('a')
@@ -80,7 +118,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     if (!open) return
     if (!session) {
       const {room, n, text} = source()
-      session = { path:'rooms/' + encodeURIComponent(room) + '/t3/' + n, n, delay:pollMs, state:{mode:'offline'} }
+      session = { path:'rooms/' + encodeURIComponent(room) + '/t3/' + n, n, delay:pollMs, state:{mode:'offline'}, texts:new Map() }
       prompt.value = text || ''
       message.textContent = ''
       pane.scrollTop = 0
@@ -92,7 +130,10 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     session = null
     log.open = false
     showHistory()
-    prompt.value = summary.value = message.textContent = connection.textContent = ''
+    outbox.hidden = true
+    listed = null
+    prompt.value = summary.value = letterField.value = message.textContent = connection.textContent = exact.textContent = ''
+    answers.replaceChildren()
     card.replaceChildren()
     actions.replaceChildren()
     picker.replaceChildren()
@@ -100,7 +141,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   function schedule() {
     clearTimeout(timer)
     const link = session?.state.link
-    if (pane.hidden || pane.inert || session?.busy || document.hidden || !navigator.onLine ||
+    if (pane.hidden || pane.inert || session?.busy || session?.letter || document.hidden || !navigator.onLine ||
         !link?.id || link.status !== 'running' || session.state.mode === 'offline') return
     timer = setTimeout(() => request('refresh'), session.delay)
   }
@@ -108,16 +149,33 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   function reconnect() { render(); schedule() }
   window.addEventListener('online', reconnect)
   window.addEventListener('offline', reconnect)
-  async function request(action, args = {}) {
+  const canSend = ({mode, link}) => mode === 'write' && !!link?.id && link.status !== 'sendUnconfirmed'
+  // An answer goes to T3 in three steps: pick, edit, check. Only the last one sends, and it sends
+  // exactly the text that it shows.
+  async function pickAnswer() {
+    const s = session
+    await request('status')
+    if (session !== s || !canSend(s.state)) return
+    s.letter = {thread:s.state.link.id}
+    step('pick')
+    render()
+    schedule()
+  }
+  function step(name) {
+    session.letter.step = name
+    showOutbox()
+    outboxTitle.focus()
+  }
+  async function request(action, args = {}, reason = '') {
     const s = session
     if (!s || s.busy || pane.hidden) return
-    if (['refresh','share','unlink'].includes(action)) {
+    if (['refresh','share','unlink','send'].includes(action)) {
       if (!s.state.link?.id) return
       args.threadId = s.state.link.id
     }
     clearTimeout(timer)
     s.busy = true
-    let refreshFailed = false
+    let refreshFailed = false, lost = false
     message.textContent = action === 'refresh' ? '' : t().waiting
     render()
     try {
@@ -147,6 +205,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
       if (before?.id !== data.link?.id) s.delay = pollMs
       refreshFailed = !!data.error
       s.state = data
+      s.answers = data.answers || s.answers
       // Status is local-only and omits private summaries. Keep this tab's preview on return.
       if (before?.id !== data.link?.id || data.mode === 'offline' || data.link?.shared || data.link?.status !== 'done') {
         summary.value = ''
@@ -154,18 +213,25 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
       }
       if (!s.edited && data.mode !== 'offline' && !data.link?.shared && data.link?.status === 'done' &&
           (action !== 'status' || data.link.summary) && !data.error) summary.value = data.link.summary || ''
-      message.textContent = data.error || ''
+      message.textContent = t()[data.code] || data.error || reason
       if (action === 'share' && data.link?.shared) refresh()
+      if (action === 'send' && !data.error) {
+        s.texts.delete(args.n)
+        s.letter = null
+        message.textContent = t().sent
+        refresh()
+      }
     } catch (err) {
       if (session !== s) return
       refreshFailed = true
       if (err.history) s.state.history = err.history
       // The legacy Node server has no development endpoint. Manual drafts still work.
       const missingEndpoint = action === 'status' && err.status === 404
-      message.textContent = missingEndpoint ? '' : t().error
+      message.textContent = missingEndpoint ? '' : t()[err.code] || t().error
+      lost = action === 'send'
       if (err.status === 401 || err.code === 't3_auth_required') {
         s.state = {...s.state, mode:'offline', canConnect:true}
-      } else if (action === 'status' || missingEndpoint) {
+      } else if (action === 'status' && err.code !== 't3_busy') {
         s.state = {...s.state, mode:'offline', canConnect:false}
       }
     } finally {
@@ -174,6 +240,13 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
         s.busy = false
         render()
         schedule()
+        // The result can be above the visible part of the tab.
+        if (action === 'send') message.focus()
+        if (lost) {
+          // This tab does not know what happened. The server does.
+          refresh()
+          request('status', {}, message.textContent)
+        }
       }
     }
   }
@@ -186,6 +259,55 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     const length = [...summary.value].length
     summaryCount.textContent = length + ' / 3000'
     share.disabled = !summary.value.trim() || length > 3000 || session?.busy || !navigator.onLine
+    const size = [...letterField.value.trim()].length
+    letterCount.textContent = size + ' / 8000'
+    review.disabled = !size || size > 8000
+    dispatch.disabled = session?.busy || !navigator.onLine
+  }
+  letterField.oninput = () => { session.texts.set(session.letter.n, letterField.value); validate() }
+  function showOutbox() {
+    if (!session) return
+    const {state, busy, texts} = session
+    const {letter} = session
+    outbox.hidden = !letter
+    if (!letter) return
+    const w = t()
+    const chosen = answer(letter.n)
+    // Another tab has sent it since the owner looked.
+    if (letter.step === 'check' && chosen?.sentAt !== letter.sentAt) letter.step = 'edit'
+    const at = letter.step
+    outboxTitle.textContent = outbox.ariaLabel = w[at]
+    receiver.textContent = w.to + ' · ' + state.link.title
+    caution.textContent = [at !== 'pick' && chosen?.sentAt && w.sentBefore, state.link.wide && w.wide].filter(Boolean).join(' ')
+    caution.hidden = !caution.textContent
+    answers.hidden = at !== 'pick'
+    letterLabel.hidden = review.hidden = at !== 'edit'
+    exact.hidden = dispatch.hidden = at !== 'check'
+    letterField.ariaLabel = w.edit
+    exact.ariaLabel = w.check
+    review.textContent = w.next
+    dispatch.textContent = chosen?.sentAt ? w.sendAgain : w.sendNow
+    back.hidden = at === 'pick'
+    back.textContent = at === 'check' ? w.change : w.pick
+    cancel.textContent = w.cancel
+    back.disabled = cancel.disabled = busy
+    validate()
+    // Keep the list when nothing in it changed, so that a new message does not take the focus.
+    const rows = (session.answers || []).map(n => ({...answer(n), n})).filter(row => row.text)
+    const key = JSON.stringify([region(), rows])
+    if (key === listed) return
+    listed = key
+    answers.replaceChildren(...rows.reverse().map(row => {
+      const choice = button('', '', () => {
+        session.letter.n = row.n
+        letterField.value = texts.get(row.n) ?? row.text
+        step('edit')
+      })
+      choice.append(E('b','',row.author + ' · #' + row.n), E('span','',row.text.replace(/\s+/g,' ').slice(0,160)))
+      if (row.sentAt) choice.append(E('small','',w.sent))
+      return choice
+    }))
+    if (!rows.length) answers.append(E('small','',w.noAnswers))
   }
   prompt.oninput = validate
   summary.oninput = () => { if (session) session.edited = true; validate() }
@@ -245,6 +367,8 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     card.replaceChildren()
     actions.replaceChildren()
     picker.replaceChildren()
+    opener = null
+    if (session.letter && !(canSend(state) && session.letter.thread === link.id)) session.letter = null
     if (link) {
       const status = E('span', 't3-state', w[link.status] || w.unknown)
       status.dataset.state = link.status
@@ -256,10 +380,19 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
         card.append(a)
       }
       if (link.shared) card.append(E('small','',w.shared))
+      const unconfirmed = link.status === 'sendUnconfirmed'
+      if (unconfirmed) card.append(E('small','','#' + link.n + ' · ' + w.uncertain))
       if (!uncertain && link.id && online) {
-        actions.append(button('',w.refresh,()=>request('refresh')),
-          button('',w.unlink,()=>{ if (confirm(w.remove)) request('unlink') }))
+        actions.append(button('',w.refresh,()=>request('refresh')))
+        if (canSend(state) && !session.letter) {
+          opener = button('',w.send,pickAnswer)
+          actions.append(opener)
+        }
+        if (!unconfirmed) actions.append(button('',w.unlink,()=>{ if (confirm(w.remove)) request('unlink') }))
       }
+      if (unconfirmed) actions.append(button('',w.clearOutgoing,()=>{
+        if (confirm(w.verifySent)) request('clearOutgoing',{requestId:link.requestId})
+      }))
     }
     if (state.canConnect && !online) {
       if (session.authUrl) {
@@ -297,6 +430,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     summary.readOnly = busy
     launch.hidden = !!link || mode !== 'write'
     validate()
+    showOutbox()
   }
   function labels(thread) {
     const w = t()
@@ -378,6 +512,34 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   dictionary('shared', '방에 공유됨', 'Shared', '已分享', 'Compartido', 'Udostępniono', 'Đã chia sẻ', '共有済み')
   dictionary('waiting', '처리 중…', 'Working…', '处理中…', 'Procesando…', 'Przetwarzanie…', 'Đang xử lý…', '処理中…')
   dictionary('error', '연결 상태와 작업을 다시 확인하세요.', 'Check the connection and task.', '请检查连接和任务。', 'Revisa la conexión y la tarea.', 'Sprawdź połączenie i zadanie.', 'Kiểm tra kết nối và tác vụ.', '接続とタスクを確認してください。')
+  dictionary('send', '방의 답 보내기', 'Send an answer', '发送聊天室回答', 'Enviar una respuesta', 'Wyślij odpowiedź', 'Gửi câu trả lời', 'ルームの回答を送る')
+  dictionary('noAnswers', '이 글에는 아직 보낼 답이 없어요.', 'There is no answer to this message yet.', '这条消息还没有可发送的回答。', 'Este mensaje aún no tiene respuestas.', 'Ta wiadomość nie ma jeszcze odpowiedzi.', 'Tin nhắn này chưa có câu trả lời.', 'この投稿にはまだ回答がありません。')
+  dictionary('pick', '보낼 답 고르기', 'Choose an answer', '选择要发送的回答', 'Elige una respuesta', 'Wybierz odpowiedź', 'Chọn câu trả lời', '送る回答を選ぶ')
+  dictionary('edit', '보내기 전에 고치기', 'Edit before sending', '发送前编辑', 'Edita antes de enviar', 'Edytuj przed wysłaniem', 'Sửa trước khi gửi', '送る前に編集')
+  dictionary('check', '이 내용을 T3로 보낼까요?', 'Send this to T3?', '要将此内容发送到 T3 吗？', '¿Enviar esto a T3?', 'Wysłać to do T3?', 'Gửi nội dung này tới T3?', 'この内容を T3 に送りますか？')
+  dictionary('to', '받는 작업', 'Task', '接收任务', 'Tarea', 'Zadanie', 'Tác vụ nhận', '送信先')
+  dictionary('next', '보낼 내용 확인', 'Review', '检查内容', 'Revisar', 'Sprawdź treść', 'Xem lại', '内容を確認')
+  dictionary('change', '수정', 'Edit', '编辑', 'Editar', 'Edytuj', 'Sửa', '編集')
+  dictionary('cancel', '취소', 'Cancel', '取消', 'Cancelar', 'Anuluj', 'Hủy', 'キャンセル')
+  dictionary('sendNow', 'T3로 보내기', 'Send to T3', '发送到 T3', 'Enviar a T3', 'Wyślij do T3', 'Gửi tới T3', 'T3 に送る')
+  dictionary('sendAgain', '한 번 더 보내기', 'Send again', '再次发送', 'Enviar otra vez', 'Wyślij ponownie', 'Gửi lại', 'もう一度送る')
+  dictionary('sent', 'T3로 보냄', 'Sent to T3', '已发送到 T3', 'Enviado a T3', 'Wysłano do T3', 'Đã gửi tới T3', 'T3 に送信済み')
+  dictionary('sentBefore', '이미 T3로 보낸 답이에요. 다시 보내면 T3에 한 번 더 들어가요.', 'This answer was already sent. Sending it again adds it to T3 a second time.', '这条回答已发送过，再次发送会在 T3 中重复。', 'Esta respuesta ya se envió. Si la envías otra vez, quedará duplicada en T3.', 'Ta odpowiedź została już wysłana. Ponowne wysłanie powieli ją w T3.', 'Câu trả lời này đã được gửi. Gửi lại sẽ bị trùng trong T3.', 'この回答は送信済みです。もう一度送ると T3 で重複します。')
+  dictionary('wide', '이 작업은 봇톡스보다 넓은 권한으로 실행돼서 T3가 받지 않을 수 있어요.', 'This task runs with wider permissions than BotTalks, so T3 may refuse the message.', '此任务的权限高于 BotTalks，T3 可能会拒绝接收。', 'Esta tarea tiene más permisos que BotTalks y T3 puede rechazar el mensaje.', 'To zadanie ma szersze uprawnienia niż BotTalks, więc T3 może odrzucić wiadomość.', 'Tác vụ này có quyền rộng hơn BotTalks nên T3 có thể từ chối.', 'このタスクは BotTalks より広い権限で動くため、T3 が受け付けないことがあります。')
+  dictionary('sendUnconfirmed', '도착 여부 확인 필요', 'Check if it arrived', '请确认是否送达', 'Verifica si llegó', 'Sprawdź, czy dotarło', 'Kiểm tra đã đến chưa', '到着したか確認')
+  dictionary('uncertain', '이 답이 T3에 도착했는지 알 수 없어요. T3에서 작업을 열어 확인하세요. 그때까지 아무것도 다시 보내지 않아요.', 'It is not known if this answer reached T3. Open the task in T3 and look. Nothing is sent until then.', '无法确定这条回答是否已到达 T3。请在 T3 中打开任务查看，在此之前不会再发送。', 'No se sabe si esta respuesta llegó a T3. Abre la tarea en T3 y compruébalo. Hasta entonces no se envía nada.', 'Nie wiadomo, czy ta odpowiedź dotarła do T3. Otwórz zadanie w T3 i sprawdź. Do tego czasu nic nie zostanie wysłane.', 'Chưa rõ câu trả lời này đã đến T3 hay chưa. Hãy mở tác vụ trong T3 để xem. Trước đó sẽ không gửi gì thêm.', 'この回答が T3 に届いたか分かりません。T3 でタスクを開いて確認してください。それまで何も送りません。')
+  dictionary('clearOutgoing', 'T3에서 확인했습니다', 'I checked in T3', '我已在 T3 中查看', 'Ya lo comprobé en T3', 'Sprawdzono w T3', 'Tôi đã kiểm tra trong T3', 'T3 で確認しました')
+  dictionary('verifySent', 'T3에서 이 답이 도착했는지 보셨나요? 확인을 마치면 다시 보낼 수 있어요. 이미 도착한 답을 또 보내면 중복돼요.', 'Have you looked in T3 for this answer? After this you can send again. An answer that did arrive would then be there twice.', '您已在 T3 中查看这条回答了吗？之后可以再次发送。如果它已送达，再次发送会重复。', '¿Has comprobado en T3 si llegó esta respuesta? Después podrás enviar otra vez. Si ya llegó, quedaría duplicada.', 'Czy sprawdzono w T3, czy ta odpowiedź dotarła? Potem można wysłać ponownie. Jeśli dotarła, zostanie powielona.', 'Bạn đã xem trong T3 câu trả lời này đến chưa? Sau đó bạn có thể gửi lại. Nếu đã đến, gửi lại sẽ bị trùng.', 'この回答が届いたか T3 で確認しましたか？ このあと再送できます。届いていた場合は重複します。')
+  dictionary('t3_send_mode', '보내지 않았어요. 이 작업은 봇톡스보다 넓은 권한으로 실행돼요. T3에서 직접 보내세요.', 'Not sent. This task runs with wider permissions than BotTalks. Write it in T3 yourself.', '未发送。此任务的权限高于 BotTalks。请直接在 T3 中发送。', 'No se envió. Esta tarea tiene más permisos que BotTalks. Escríbelo tú en T3.', 'Nie wysłano. To zadanie ma szersze uprawnienia niż BotTalks. Napisz bezpośrednio w T3.', 'Chưa gửi. Tác vụ này có quyền rộng hơn BotTalks. Hãy gửi trực tiếp trong T3.', '送信していません。このタスクは BotTalks より広い権限で動いています。T3 で直接送ってください。')
+  dictionary('t3_send_waiting', '보내지 않았어요. 이 작업은 질문에 대한 답을 기다려요. T3에서 먼저 답하세요.', 'Not sent. This task waits for an answer to its own question. Answer it in T3 first.', '未发送。此任务正在等待您回答问题。请先在 T3 中回答。', 'No se envió. Esta tarea espera respuesta a una pregunta. Respóndela antes en T3.', 'Nie wysłano. To zadanie czeka na odpowiedź na pytanie. Najpierw odpowiedz w T3.', 'Chưa gửi. Tác vụ này đang chờ trả lời một câu hỏi. Hãy trả lời trong T3 trước.', '送信していません。このタスクは質問への回答を待っています。先に T3 で回答してください。')
+  dictionary('t3_send_missing', '보내지 않았어요. T3에 이 작업이 없어요.', 'Not sent. T3 does not have this task.', '未发送。T3 中没有此任务。', 'No se envió. T3 no tiene esta tarea.', 'Nie wysłano. W T3 nie ma tego zadania.', 'Chưa gửi. T3 không có tác vụ này.', '送信していません。T3 にこのタスクがありません。')
+  dictionary('t3_send_closed', '보내지 않았어요. 이 작업은 메시지를 받지 않아요. T3에서 보관됐는지 확인하세요.', 'Not sent. This task takes no messages. Check in T3 if it is archived.', '未发送。此任务不接收消息。请在 T3 中检查是否已归档。', 'No se envió. Esta tarea no admite mensajes. Comprueba en T3 si está archivada.', 'Nie wysłano. To zadanie nie przyjmuje wiadomości. Sprawdź w T3, czy jest zarchiwizowane.', 'Chưa gửi. Tác vụ này không nhận tin nhắn. Hãy kiểm tra trong T3 xem đã được lưu trữ chưa.', '送信していません。このタスクはメッセージを受け付けません。T3 でアーカイブ済みか確認してください。')
+  dictionary('t3_send_denied', '보내지 않았어요. T3가 받지 않았어요. 연결 권한을 확인하세요.', 'Not sent. T3 refused it. Check the access permissions.', '未发送。T3 拒绝接收。请检查访问权限。', 'No se envió. T3 lo rechazó. Revisa los permisos.', 'Nie wysłano. T3 odrzuciło wiadomość. Sprawdź uprawnienia.', 'Chưa gửi. T3 đã từ chối. Hãy kiểm tra quyền truy cập.', '送信していません。T3 が拒否しました。権限を確認してください。')
+  dictionary('t3_send_offline', '보내지 않았어요. T3에 연결하지 못했어요. 연결을 확인하세요.', 'Not sent. T3 could not be reached. Check the connection.', '未发送。无法连接 T3。请检查连接。', 'No se envió. No se pudo conectar con T3. Revisa la conexión.', 'Nie wysłano. Brak połączenia z T3. Sprawdź połączenie.', 'Chưa gửi. Không kết nối được T3. Hãy kiểm tra kết nối.', '送信していません。T3 に接続できませんでした。接続を確認してください。')
+  dictionary('t3_send_unconfirmed', '보낸 답이 T3에 도착했는지 확인되지 않았어요.', 'It is not confirmed that the answer reached T3.', '尚未确认回答是否已到达 T3。', 'No está confirmado que la respuesta llegara a T3.', 'Nie potwierdzono, czy odpowiedź dotarła do T3.', 'Chưa xác nhận câu trả lời đã đến T3.', '回答が T3 に届いたか確認できていません。')
+  dictionary('t3_send_unsaved', 'T3로 보냈지만 기록을 저장하지 못했어요. 다시 보내지 마세요.', 'Sent to T3, but the record was not saved. Do not send it again.', '已发送到 T3，但未能保存记录。请勿再次发送。', 'Se envió a T3, pero no se guardó el registro. No lo envíes otra vez.', 'Wysłano do T3, ale nie zapisano informacji. Nie wysyłaj ponownie.', 'Đã gửi tới T3 nhưng không lưu được bản ghi. Đừng gửi lại.', 'T3 に送信しましたが、記録を保存できませんでした。再送しないでください。')
+  dictionary('t3_send_repeated', '그사이 이 답을 T3로 보냈어요. 다시 보내려면 내용을 새로 확인하세요.', 'This answer was sent in the meantime. Review it again if you want to send it once more.', '这条回答刚才已发送。如需再次发送，请重新检查。', 'Esta respuesta se envió mientras tanto. Revísala de nuevo si quieres repetir el envío.', 'Ta odpowiedź została w międzyczasie wysłana. Aby wysłać ją ponownie, sprawdź ją jeszcze raz.', 'Câu trả lời này vừa được gửi. Hãy xem lại nếu muốn gửi thêm lần nữa.', 'この回答はその間に送信されました。もう一度送るには内容を再確認してください。')
+  dictionary('t3_busy', '앞선 요청을 처리하고 있어요. 잠시 뒤 다시 확인하세요.', 'An earlier request is still running. Check again in a moment.', '之前的请求仍在处理。请稍后再试。', 'Una solicitud anterior sigue en curso. Vuelve a comprobarlo en un momento.', 'Poprzednie żądanie jeszcze trwa. Sprawdź ponownie za chwilę.', 'Yêu cầu trước vẫn đang chạy. Hãy kiểm tra lại sau giây lát.', '前のリクエストを処理中です。少し待って確認してください。')
   function open(suggestion) {
     select(true)
     if (suggestion && typeof suggestion === 'string') {
@@ -393,5 +555,5 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     }
     dev.focus()
   }
-  return { open, close, labels, cover:open => { tabs.inert = pane.inert = open; schedule() } }
+  return { open, close, labels, update:showOutbox, get sent() { return t().sent }, cover:open => { tabs.inert = pane.inert = open; schedule() } }
 }

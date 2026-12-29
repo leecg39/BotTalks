@@ -86,7 +86,8 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
       approved:tr('승인됨','Approved'), rejected:tr('거절됨','Rejected'),
       refresh:tr('새로고침','Refresh'), launch:tr('작업 시작','Launch'), list:tr('목록 조회','List'),
       link:tr('연결','Link'), unlink:tr('연결 해제','Unlink'), share:tr('공유','Share'),
-      clearPending:tr('대기 해제','Clear pending'), network:tr('통신 오류','Network error'),
+      clearPending:tr('대기 해제','Clear pending'), send:tr('답 보내기','Send answer'),
+      clearOutgoing:tr('전송 확인','Confirm delivery'), network:tr('통신 오류','Network error'),
       auth:tr('인증 오류','Authentication error'), invalid:tr('형식 오류','Invalid data'),
       read:tr('읽기 전용','Read only'), write:tr('승인형 실행','Supervised'), offline:tr('연결 안 됨','Offline'),
     }

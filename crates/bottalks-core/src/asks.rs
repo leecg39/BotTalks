@@ -166,6 +166,42 @@ pub fn question_line(room: &Room, question: &Message) -> Option<String> {
     (!states.is_empty()).then(|| format!("질문 #{}: {}", question.n, states.join(" · ")))
 }
 
+/// The root that a message says it replies to: `↳ #12 …`.
+fn reply_to(m: &Message) -> Option<usize> {
+    let (n, _) = m
+        .text
+        .strip_prefix("↳ #")?
+        .split_once(char::is_whitespace)?;
+    n.parse().ok()
+}
+
+/// What can be passed on as an answer to message `root`: its replies, and what the agents answered
+/// to it or to one of its replies. A question that everyone failed is no answer.
+pub fn answers(room: &Room, root: usize) -> impl Iterator<Item = &Message> {
+    let answered: Vec<usize> = room
+        .messages
+        .iter()
+        .filter(|m| m.n == root || reply_to(m) == Some(root))
+        .flat_map(|m| &m.asks)
+        .filter_map(|ask| match ask.state {
+            AskState::Answered { n } => Some(n),
+            _ => None,
+        })
+        .collect();
+    let failed = |m: &Message| {
+        let failed = |ask: &Ask| matches!(ask.state, AskState::Failed { .. });
+        !m.asks.is_empty() && m.asks.iter().all(failed)
+    };
+    room.messages.iter().filter(move |m| {
+        let answer = answered.contains(&m.n);
+        m.kind != "note"
+            && match reply_to(m) {
+                Some(n) => n == root && (answer || !failed(m)),
+                None => answer,
+            }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::AskState::*;
@@ -633,6 +669,42 @@ mod tests {
             question_lines(&room, me, 2),
             ["질문 #1: 그록 답 도착(#3) · 뮤즈 답 없음"]
         );
+    }
+
+    #[test]
+    fn answers_are_the_replies_and_what_agents_answered_in_the_thread() {
+        let (mut room, a, b, bot) = chat();
+        let numbers =
+            |room: &Room, root: usize| -> Vec<usize> { answers(room, root).map(|m| m.n).collect() };
+        chat_tell(&mut room, "@그록 설계해 줘", None, None).unwrap();
+        ask(&mut room, &bot, "@뮤즈 다른 이야기");
+        read(&mut room, &a);
+        chat_progress(&mut room, &a, "그록이 아직 생각 중입니다").unwrap();
+        assert!(numbers(&room, 1).is_empty(), "nobody answered yet");
+        chat_say(&mut room, &a, "A안이 좋습니다. @뮤즈 봐줘").unwrap();
+        read(&mut room, &b);
+        chat_fail(&mut room, &b, "오류").unwrap();
+        assert_eq!(numbers(&room, 1), [4], "its own question failed later");
+        assert!(numbers(&room, 2).is_empty(), "a failure is no answer");
+
+        chat_tell(&mut room, "↳ #1 @그록 자세히", None, None).unwrap();
+        read(&mut room, &a);
+        chat_say(&mut room, &a, "자세한 답").unwrap();
+        chat_tell(&mut room, "↳ #1 @뮤즈 너는?", None, None).unwrap();
+        read(&mut room, &b);
+        chat_fail(&mut room, &b, "오류").unwrap();
+        chat_post(&mut room, &bot, "↳ #1 결정: A안", WakeMode::None).unwrap();
+        chat_post(&mut room, &bot, "↳ #12 다른 글의 답", WakeMode::None).unwrap();
+        chat_post(&mut room, &bot, "그냥 하는 말", WakeMode::None).unwrap();
+        assert_eq!(numbers(&room, 1), [4, 6, 7, 10]);
+
+        // One turn answers two threads, and says which one it is about.
+        chat_tell(&mut room, "↳ #1 @그록 하나", None, None).unwrap();
+        chat_tell(&mut room, "↳ #2 @그록 둘", None, None).unwrap();
+        read(&mut room, &a);
+        chat_say(&mut room, &a, "↳ #2 둘째의 답").unwrap();
+        assert_eq!(numbers(&room, 1), [4, 6, 7, 10, 13]);
+        assert_eq!(numbers(&room, 2), [14, 15]);
     }
 
     #[test]

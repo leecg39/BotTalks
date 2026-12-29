@@ -272,6 +272,9 @@ html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: 0px min
 .asks .failed { color: var(--bad); cursor: help; }
 .asks .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .cf-item .asks { grid-column: 2; }
+@media (max-width: 680px) {
+  .asks .cancel { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+}
 .bottalks #log [data-n]:focus { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 .bottalks .msg {
@@ -1463,7 +1466,15 @@ html.bottalks[data-edition="christmas"][data-theme="night"] .xmas-titlebar-sleig
 .t3-card { padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--card); box-shadow:var(--shadow); justify-items:start; font-weight:400 }
 .t3-card b { font-size:14px; line-height:1.5 }
 .t3-state { border-radius:6px; padding:2px 7px; color:var(--link); background:var(--tag); font-size:12px; font-weight:600 }
-.t3-state[data-state="failed"] { color:var(--err); background:var(--sec) }
+.t3-state:is([data-state="failed"],[data-state="sendUnconfirmed"]) { color:var(--err); background:var(--sec) }
+.t3-send { display:grid; gap:8px; margin-top:12px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--card) }
+.t3-send > b { font-size:14px; line-height:1.5; outline:none }
+.t3-send .t3-field,.t3-send .t3-primary,.t3-send .t3-actions { margin-top:0 }
+.t3-send .t3-caution { color:var(--err) }
+.t3-answers,.t3-exact { max-height:40vh; overflow:auto; line-height:1.55 }
+.t3-answers { display:grid; gap:6px }
+.t3-pane .t3-answers button { display:grid; justify-content:stretch; gap:2px; font-weight:400; text-align:start }
+.t3-exact { white-space:pre-wrap; padding:9px; border:1px solid var(--input); border-radius:8px; background:var(--bg) }
 @media (max-width:680px) {
   .t3-pane button,.t3-pane a { min-height:44px }
   .t3-field textarea,.t3-pane select { font-size:16px }

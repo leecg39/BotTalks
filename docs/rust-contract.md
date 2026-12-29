@@ -110,6 +110,33 @@
 - `GET /api/setup/pickle/passkey/status`, `POST /api/setup/pickle/passkey/start`, `POST /api/setup/pickle/passkey/cancel`
 - `GET/POST /api/setup/update` (`GET`은 `{manual, pinned, available, current, latest, failed}`, GitHub에 닿지 못하면 HTTP `502` `upd_check`. `POST`는 내려받아 검증한 뒤 `{ok, from, to, pid}`로 답하고 같은 pid에서 새 버전으로 바뀌며, 새 버전이 켜지지 않으면 프로그램과 데이터를 이전으로 되돌리고 `failed`에 남깁니다. 새 버전은 먼저 `serve --trial`로 켜 보며, 이때 서버는 `/api/hello`에만 답하고 예약과 에이전트를 시작하지 않습니다. 이전 버전이 이 옵션으로 새 버전을 부르므로 앞으로도 유지해야 합니다. 거절은 HTTP `409` `upd_pinned`·`upd_manual`·`upd_busy`·`upd_answering`·`upd_latest`, 실패는 HTTP `502` `upd_check`·`upd_download`·`upd_checksum`·`upd_start`), `GET/POST /api/setup/star`, `POST /api/setup/autostart`, `POST /api/setup/connect`, `POST /api/setup/disconnect`
 
+### 2.7 T3 개발 탭 (`OwnerSession`)
+설정은 `BOTTALKS_T3_PORT`, `BOTTALKS_T3_PROJECT`, `BOTTALKS_T3_WRITE`(`1`일 때만 `launch`와 `send` 허용)로 한다. 플러그인, 참가자, 손님 토큰은 이 경로를 쓸 수 없고 Guest / MCP Server에는 경로가 없다.
+- `POST /api/t3/center | connect | disconnect`, `GET /api/t3/callback` (OAuth `state`로 확인)
+- `POST /api/rooms/:id/t3/:n` `{ action, ... }` (`n`은 원글 번호) → `{ mode: "offline"|"read"|"write", link, canConnect, history, error, code?, threads?, answers? }`
+  - `status`, `list`, `link { threadId }`, `refresh { threadId }`, `launch { prompt }`, `clearPending { requestId }`, `unlink { threadId }`, `share { threadId, text }`
+  - `send { threadId, n, text, sentAt? }`: 원글의 답 `n`을 방 주인이 고친 `text`(1~8000자)로 연결된 작업에 보낸다. `sentAt`은 화면이 아는 마지막 전송 시각(`t3Sent.at`)이며, 저장된 값과 다르면 `409` `t3_send_repeated`. 다른 작업이 연결됐거나 보낼 수 없는 글이면 `400`, 쓰기가 꺼져 있으면 `403`.
+  - `clearOutgoing { requestId }`: 방 주인이 T3에서 확인했다는 뜻으로 `sendUnconfirmed`를 푼다. T3 연결이나 쓰기 권한이 없어도 된다.
+  - `answers`: 보낼 수 있는 글 번호. 쓰기가 켜져 있고 작업이 연결됐을 때 `status`와 `send`가 답한다. 원글의 답글(`↳ #n`)과, 원글이나 그 답글로 부른 에이전트의 답(`asks`의 `answered`)이다. 안내(`note`)와 `t3Share` 글은 빠진다.
+  - `link.wide: true`: 작업의 권한이 봇톡스보다 넓어 T3가 메시지를 거부한다.
+
+`send`는 T3를 부르기 전에 `{ request, n, at }`을 연결 기록에 저장하고, T3가 받았거나 거부한 것이 확실할 때 지운다. 통신이 끊기면 같은 `clientRequestId`로 모두 세 번까지 보낸다. 그래도 모르면 기록이 남아 `link.status`가 `sendUnconfirmed`가 되고 `link.requestId`와 `link.n`이 붙는다. 서버를 다시 시작해도 남으며 스스로 다시 보내지 않는다. 이때 `send`와 `unlink`는 `409` `t3_send_unconfirmed`. T3가 받으면 답 글에 `t3Sent: { thread, at }`이 붙는다. 보낸 글과 T3의 오류 원문은 연결 기록, 작업 이력, 로그에 남기지 않는다.
+
+`send`가 T3까지 간 뒤의 실패는 HTTP `200`에 `error`(문장)와 `code`로 답한다.
+
+| `code` | 뜻 | T3에 도착 |
+|---|---|---|
+| `t3_send_mode` | 작업의 권한이 봇톡스보다 넓다 | 아니요 |
+| `t3_send_waiting` | 작업이 질문의 답을 기다린다 | 아니요 |
+| `t3_send_missing` | 작업이 없다 | 아니요 |
+| `t3_send_closed` | 작업이 메시지를 받지 않는다 | 아니요 |
+| `t3_send_denied` | 그 밖의 거부 | 아니요 |
+| `t3_send_offline` | T3에 연결하지 못했다 | 아니요 |
+| `t3_send_unconfirmed` | 도착했는지 모른다 | 모름 |
+| `t3_send_unsaved` | 도착했지만 기록을 저장하지 못했다 | 예 |
+
+같은 원글의 다른 요청을 처리하는 중이면 `400` `t3_busy`.
+
 ## 3. Guest / MCP Server HTTP API 계약 (`127.0.0.1:PORT+20`)
 
 - 웹 손님 화면: `GET/POST /login`, `POST /logout`, `GET /`, `GET /r/:id`, `POST /r/:id/say` (`ag_s` HttpOnly+Secure+SameSite=Strict 쿠키)

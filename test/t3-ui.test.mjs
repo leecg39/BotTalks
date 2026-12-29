@@ -7,7 +7,7 @@ const script = readFileSync(new URL('../assets/t3.js', import.meta.url), 'utf8')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
 function mount(reply) {
-  const host = {room:'test:a', n:7, text:'한글 & #7\n<code>'}
+  const host = {room:'test:a', n:7, text:'한글 & #7\n<code>', answers:{}, refreshed:0}
   const calls = [], opened = [], mounted = [], timers = new Set()
   const E = (tag, cls, textContent) => ({
     tag, cls, textContent, hidden:false, value:'', children:[], dataset:{},
@@ -16,21 +16,23 @@ function mount(reply) {
     replaceChildren(...nodes) { this.children = nodes },
     setAttribute(name,value) { this[name] = value },
     querySelectorAll(tag) { return this.children.filter(node => node.tag === tag) },
+    focus() { host.focused = this },
   })
   const button = (cls, text, click) => ({...E('button', cls, text),click})
   const window = {open:url => opened.push(url), addEventListener(){}}
   vm.runInNewContext(script, {
     window, document:{ addEventListener(){} }, navigator:{onLine:true}, URL,
-    confirm:() => host.confirm, clearTimeout:fn => timers.delete(fn),
+    confirm:text => { host.asked = text; return host.confirm }, clearTimeout:fn => timers.delete(fn),
     setTimeout:(fn,ms) => { fn.delay = ms; timers.add(fn); return fn },
   })
   const dev = window.setupT3({
     api:async (path,body) => {
-      calls.push([path, {...body}])
+      calls.push([path, JSON.parse(JSON.stringify(body))])
       return reply(body,path)
     },
     E, button, history:{before:(...args) => mounted.push(...args)}, form:{},
-    source:() => host, region:() => host.lang || 'en-US', refresh(){},
+    source:() => host, region:() => host.lang || 'en-US', refresh() { host.refreshed++ },
+    answer:n => host.answers[n],
   })
   dev.labels('Chat')
   const flat = node => typeof node === 'string' || node.hidden ? [] : [node, ...node.children.flatMap(flat)]
@@ -291,4 +293,176 @@ test('an expired session retains server diagnostics without scheduling another a
     assert.ok(ui.all().some(n => n.tag === 'summary' && n.textContent && !n.textContent.includes('undefined')))
     assert.ok(ui.all().some(n => n.textContent?.includes(' ×2')))
   }
+})
+
+const task = {id:'t1', title:'Build <b>it</b>', status:'done', url:'https://app.t3.codes/threads/e/t1'}
+const linked = (more = {}) => ({mode:'write', link:{...task}, answers:[8,9], ...more})
+const answers = () => ({8:{author:'Grok', text:'Use a queue'}, 9:{author:'Muse', text:'First line\nSecond line'}})
+const field = ui => ui.all().find(n => n.tag === 'textarea' && n.ariaLabel === 'Edit before sending')
+const sends = ui => ui.calls.filter(([,body]) => body.action === 'send').map(([,body]) => body)
+const text = ui => ui.all().map(n => n.textContent).join('\n')
+async function choose(ui, n) {
+  await ui.click('Send an answer')
+  const choice = ui.all().find(row => row.tag === 'button' && row.children.some(c => c.textContent?.endsWith('#' + n)))
+  choice.click()
+  await tick()
+}
+
+test('an answer goes to T3 only after the owner has seen the task and the exact text', async () => {
+  const ui = mount(({action}) => linked(action === 'send' ? {link:{...task,status:'running'}} : {}))
+  ui.host.answers = answers()
+  await ui.click('Develop')
+  await choose(ui, 9)
+  assert.equal(field(ui).value, 'First line\nSecond line')
+  field(ui).value = '  First\n<img src=x>  '
+  field(ui).oninput()
+  await ui.click('Review')
+  assert.ok(ui.find('Send this to T3?') && ui.find('Task · Build <b>it</b>') && ui.find('First\n<img src=x>'))
+  await ui.click('Edit')
+  assert.ok(!ui.find('Send to T3'), 'an edited text is checked again')
+  field(ui).value += ' second'
+  field(ui).oninput()
+  await ui.click('Review')
+  ui.find('Send to T3').click({detail:2})
+  await tick()
+  assert.deepEqual(sends(ui), [], 'nothing leaves before the last click, and a double click is not that click')
+  ui.host.answers[9].sentAt = 5
+  await ui.click('Send to T3')
+  assert.deepEqual(sends(ui), [{action:'send', n:9, text:'First\n<img src=x>   second', threadId:'t1'}])
+  assert.equal(ui.host.focused, ui.find('Sent to T3'))
+  assert.equal(ui.host.refreshed, 1, 'the room shows its new mark')
+  assert.ok(!ui.find('Send again') && !field(ui))
+  assert.equal(ui.timers.size, 1, 'the task is followed again')
+})
+test('sending an answer again needs its own yes, also when another tab has just sent it', async () => {
+  const ui = mount(({action}) => {
+    if (action === 'send' && sends(ui).length === 1) throw Object.assign(new Error('서버 글'), {status:409, code:'t3_send_repeated'})
+    return linked()
+  })
+  ui.host.answers = answers()
+  await ui.click('Develop')
+  await choose(ui, 8)
+  await ui.click('Review')
+  await ui.click('Send to T3')
+  assert.ok(ui.find('This answer was sent in the meantime. Review it again if you want to send it once more.'))
+  assert.equal(ui.calls.at(-1)[1].action, 'status', 'the tab asks for the state of now')
+  ui.host.answers[8].sentAt = 1234
+  ui.dev.update()
+  const warning = 'This answer was already sent. Sending it again adds it to T3 a second time.'
+  assert.ok(ui.find(warning) && !ui.find('Send to T3') && !ui.find('Send again'))
+  await ui.click('Review')
+  assert.ok(ui.find(warning))
+  await ui.click('Send again')
+  assert.deepEqual(sends(ui).at(-1), {action:'send', n:8, text:'Use a queue', sentAt:1234, threadId:'t1'})
+  await ui.click('Send an answer')
+  assert.equal(ui.all().filter(n => n.textContent === 'Sent to T3').length, 1, 'the list marks this answer')
+})
+test('the send control exists only for a linked task, with write access', async () => {
+  let state
+  const ui = mount(() => state)
+  ui.host.answers = answers()
+  for (const other of [linked({mode:'read',answers:undefined}), linked({mode:'offline',canConnect:true}), linked({link:null}),
+    linked({link:{id:'',requestId:'r',title:'T',status:'starting'}})]) {
+    state = other
+    await ui.click('Develop')
+    assert.ok(!ui.find('Send an answer'), JSON.stringify(other))
+    ui.dev.close()
+    ui.dev.labels('Chat')
+    await ui.click('Chat')
+  }
+  state = linked({link:{...task,wide:true}})
+  await ui.click('Develop')
+  await ui.click('Send an answer')
+  assert.ok(ui.find('This task runs with wider permissions than BotTalks, so T3 may refuse the message.'), 'before the owner writes')
+  state = linked({link:{...task,id:'t2'}})
+  await ui.click('Refresh')
+  assert.ok(!ui.find('Choose an answer') && ui.find('Send an answer'), 'another task needs a new choice')
+  state = linked({answers:[]})
+  await ui.click('Send an answer')
+  assert.ok(ui.find('There is no answer to this message yet.'))
+})
+test('a refused message keeps the text and says why, in every language', async () => {
+  const codes = ['mode','waiting','missing','closed','denied','offline','unconfirmed','unsaved','repeated'].map(c => 't3_send_' + c).concat('t3_busy')
+  let code
+  const ui = mount(({action}) => linked(action === 'send' ? {error:'서버 글', code} : {}))
+  ui.host.answers = answers()
+  await ui.click('Develop')
+  await choose(ui, 8)
+  field(ui).value = 'Mine'
+  field(ui).oninput()
+  await ui.click('Review')
+  const send = ui.find('Send to T3'), seen = new Set()
+  for (const lang of ['ko','en','zh','es','pl','vi','ja']) {
+    ui.host.lang = lang
+    ui.dev.labels('Chat')
+    for (code of codes) {
+      send.click()
+      await tick()
+      assert.ok(ui.host.focused.textContent && ui.host.focused.textContent !== '서버 글', lang + code)
+      seen.add(ui.host.focused.textContent)
+      assert.ok(ui.find('Mine'))
+    }
+    assert.ok(!text(ui).includes('undefined'), lang)
+  }
+  assert.equal(seen.size, 70)
+  assert.equal(ui.timers.size, 0, 'the reason stays until the owner is done')
+})
+test('an answer that may have arrived blocks the next one until the owner has looked in T3', async () => {
+  let open = false, mode = 'write'
+  const ui = mount(({action}) => {
+    if (action === 'send') { open = true; throw new Error('network') }
+    if (action === 'clearOutgoing') open = false
+    return linked({mode, ...(open && {link:{...task,status:'sendUnconfirmed',requestId:'r1',n:8}})})
+  })
+  ui.host.answers = answers()
+  await ui.click('Develop')
+  await choose(ui, 8)
+  field(ui).value = 'My version'
+  field(ui).oninput()
+  await ui.click('Review')
+  await ui.click('Send to T3')
+  await tick()
+  assert.ok(ui.find('Check if it arrived') && text(ui).includes('#8 · It is not known if this answer reached T3.'))
+  assert.ok(!ui.find('Send an answer') && !ui.find('Send to T3') && !ui.find('Unlink'))
+  assert.equal(ui.timers.size, 0)
+  mode = 'offline'
+  await ui.click('Refresh')
+  await ui.click('I checked in T3')
+  assert.match(ui.host.asked, /Have you looked in T3/)
+  assert.ok(!ui.calls.some(([,body]) => body.action === 'clearOutgoing'))
+  ui.host.confirm = true
+  await ui.click('I checked in T3')
+  assert.deepEqual(ui.calls.at(-1)[1], {action:'clearOutgoing', requestId:'r1'})
+  mode = 'write'
+  await ui.click('Check connection')
+  assert.equal(sends(ui).length, 1, 'nothing is sent by itself')
+  await choose(ui, 8)
+  assert.equal(field(ui).value, 'My version')
+})
+test('a tab that finds the server busy keeps its task', async () => {
+  let busy = false
+  const ui = mount(() => {
+    if (busy) throw Object.assign(new Error('요청을 처리 중입니다.'), {status:400, code:'t3_busy'})
+    return linked()
+  })
+  await ui.click('Develop')
+  busy = true
+  await ui.click('Send an answer')
+  assert.ok(ui.find('An earlier request is still running. Check again in a moment.') && ui.find('Refresh'))
+  assert.ok(!ui.find('Check connection'))
+})
+test('an answer over 8000 characters cannot be reviewed, and Cancel drops the edit', async () => {
+  const ui = mount(() => linked())
+  ui.host.answers = answers()
+  await ui.click('Develop')
+  await choose(ui, 8)
+  for (const [value, ok] of [['😀'.repeat(8000), true], ['가'.repeat(8001), false], [' \n ', false]]) {
+    field(ui).value = value
+    field(ui).oninput()
+    assert.equal(ui.find('Review').disabled, !ok)
+  }
+  await ui.click('Cancel')
+  assert.equal(ui.host.focused, ui.find('Send an answer'))
+  await choose(ui, 8)
+  assert.equal(field(ui).value, 'Use a queue')
 })

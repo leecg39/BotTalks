@@ -139,10 +139,15 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, askLin
   let repliesOnly = false
   let rows = new Map(), responses = new Map()
   const key = () => roomId + ':' + selected
+  const copy = m => m.text.replace(/^↳ #\d+\s/u, '')
   const mobile = matchMedia('(max-width: 999px)')
   const dev = enableDev ? window.setupT3?.({
     api, E, button, history, form, region, refresh,
     source: () => ({ room:roomId, n:selected, text:rows.get(selected)?.m.text }),
+    answer: n => {
+      const row = [...rows.values(), ...[...responses.values()].flat()].find(row => row.m.n === n)
+      return row && { author:row.author, text:copy(row.m), sentAt:row.m.t3Sent?.at }
+    },
   }) : null
   // A room can load on a later tick. Only the selected room may consume this jump.
   let pendingDev = null
@@ -354,9 +359,9 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, askLin
       item.dataset.n = row.m.n
       const h = E('div', 'msg-name', row.author)
       if (row.m.at) h.append(E('time', '', tm(row.m.at)))
+      if (row.m.t3Sent && dev) h.append(E('small', 'cf-role', dev.sent))
       const body = E('div', 'cf-copy')
-      const content = row.m.text.replace(/^↳ #\d+\s/u, '')
-      const parts = content.split(/\*\*([^*]+)\*\*/g)
+      const parts = copy(row.m).split(/\*\*([^*]+)\*\*/g)
       body.append(...parts.map((v,i) => i%2 ? E('strong','',v) : v))
       highlight(body)
       item.append(avatar(row.person, row.author), h, body)
@@ -368,6 +373,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, askLin
     notice.textContent = '↳ #' + selected + ' · ' + camp().notice
     send.disabled = sending.has(key()) || !draft.value.trim()
     renderChoices()
+    dev?.update()
   }
   draft.oninput = () => { send.disabled = sending.has(key()) || !draft.value.trim() }
   draft.onkeydown = e => {
@@ -489,6 +495,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, askLin
       const name = mine ? E('div','msg-name',author) : node.querySelector('.msg-name')
       name.append(E('small',mine?'cf-owner':'cf-role',mine?camp().owner:camp().agent))
       if (time) name.append(time)
+      if (m.t3Sent && dev) name.append(E('small', 'cf-role', dev.sent))
       const bubble = node.querySelector('.bubble')
       if (mine) {
         node.className = 'msg cf-mine'

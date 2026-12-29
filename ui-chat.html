@@ -301,8 +301,8 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 <script src="assets/roomscheduler.js?v=2"></script>
 <script src="assets/chatscroll.js?v=2"></script>
 <script src="assets/agentation.js?v=3"></script>
-<script src="assets/t3.js?v=4"></script>
-<script src="assets/dev-center.js?v=5"></script>
+<script src="assets/t3.js?v=5"></script>
+<script src="assets/dev-center.js?v=6"></script>
 <script src="assets/campfire.js?v=11"></script>
 <script>
 // ---- 언어: 오르카 설정(패널) 또는 브라우저 언어를 따른다 ----
@@ -720,7 +720,7 @@ function goToMessage(n) {
 }
 function renderRoom(r){R=r
 $('room-schedule').hidden = !roomScheduler
-const k=JSON.stringify([new Date().toDateString(),r.status,r.turn,r.typing,r.messages.length,r.messages.map(m=>m.chosen??'').join(','),r.messages.map(m=>m.asks),r.people.map(p=>[p.state,p.error]),r.messages.filter(m=>m.kind==='card').map(m=>[m.card.state,m.card.note,m.card.screenshot,!!m.card.live])]);if(k===last)return;last=k
+const k=JSON.stringify([new Date().toDateString(),r.status,r.turn,r.typing,r.messages.length,r.messages.map(m=>m.chosen??'').join(','),r.messages.map(m=>[m.asks,m.t3Sent]),r.people.map(p=>[p.state,p.error]),r.messages.filter(m=>m.kind==='card').map(m=>[m.card.state,m.card.note,m.card.screenshot,!!m.card.live])]);if(k===last)return;last=k
 const L=$('log'),stick=L.scrollHeight-L.scrollTop-L.clientHeight<80||!L.querySelector('.wrap')
 $('head').classList.remove('idle');$('head').hidden=$('say').hidden=false;$('who').hidden=false;$('title').textContent=$('title').title=nm(r)
 const ppl = r.people.filter(p => p.state !== 'left')

@@ -81,7 +81,7 @@ function setup({lang = 'ko', narrow = false, threads = true, more} = {}) {
   Node.shown = Node.focused = null
   const drawing = runInNewContext(`${source}\n${read('assets/campfire.js')}
     if (${threads}) window.campfire = setupCampfire({$, E, api, pn, tm, short, askLine, camp, region, current: () => cur,
-      toggleSet() {}, closeSet() {}, icon: participantIcon, refresh() {}})
+      toggleSet() {}, closeSet() {}, icon: participantIcon, refresh() {}, enableDev: true})
     ;({renderRoom})`, context)
   return {...drawing, log: $('log'), panel: root.querySelector('.cf-thread')}
 }
@@ -155,6 +155,27 @@ test('a question asked in a thread has its line in the thread, and the thread ma
   line(ui.panel).querySelector('button').onclick()
   assert.equal(ui.panel.hidden, true)
   assert.equal(Node.shown, ui.log.querySelector('[data-n="3"]'))
+})
+
+test('an answer that went to T3 is marked in the room and in its thread, and the T3 tab gets its text', () => {
+  let tab, updates = 0
+  const ui = setup({more: {setupT3: options => {
+    tab = options
+    return {labels() {}, close() {}, update: () => { updates++ }, sent: 'T3로 보냄'}
+  }}})
+  const sent = {t3Sent: {thread: 't', at: 9}}, folded = {...answer, n: 3, text: '↳ #1 **네**\n좋습니다'}
+  const marks = node => node.textContent.split('T3로 보냄').length - 1
+  ui.renderRoom(room([ask('g', 'answered', {n: 2})], [answer, folded]))
+  ui.log.querySelector('.cf-link').onclick()
+  assert.equal(marks(ui.log) + marks(ui.panel), 0)
+  const before = updates
+  ui.renderRoom(room([ask('g', 'answered', {n: 2})], [{...answer, ...sent}, {...folded, ...sent}]))
+  assert.equal(marks(ui.log.querySelector('[data-n="2"]')), 1)
+  assert.equal(marks(ui.panel.querySelector('[data-n="3"]')), 1)
+  assert.equal(updates, before + 1)
+  assert.deepEqual({...tab.answer(3)}, {author: '그록', text: '**네**\n좋습니다', sentAt: 9})
+  assert.equal(tab.answer(2).text, '좋습니다')
+  assert.equal(tab.answer(7), undefined)
 })
 
 const daysOn = (days, h, m) => { const t = new Date(); t.setDate(t.getDate() + days); return t.setHours(h, m, 0, 0) }

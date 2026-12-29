@@ -16,11 +16,12 @@ use axum::{
     routing::{get, post},
 };
 use bottalks_core::{
+    asks::answers,
     error::CoreError,
-    models::{Room, now_ms},
+    models::{Message, Room, now_ms},
     room_logic::post as post_message,
 };
-use bottalks_t3::{Connector, Status, Thread};
+use bottalks_t3::{Connector, Refusal, SendError, Status, Thread, valid_text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -66,7 +67,7 @@ impl Development {
         let slot = self.hashes.hash_one(key) as usize % self.stripes.len();
         self.stripes[slot]
             .try_lock()
-            .map_err(|_| ApiError::bad("요청을 처리 중입니다."))
+            .map_err(|_| coded(400, "t3_busy", "요청을 처리 중입니다."))
     }
     fn connector(&self) -> Result<&Connector, ApiError> {
         self.target
@@ -174,12 +175,37 @@ async fn callback(
 enum Action {
     Status,
     List,
-    Link { thread_id: String },
-    Refresh { thread_id: String },
-    Launch { prompt: String },
-    ClearPending { request_id: String },
-    Unlink { thread_id: String },
-    Share { thread_id: String, text: String },
+    Link {
+        thread_id: String,
+    },
+    Refresh {
+        thread_id: String,
+    },
+    Launch {
+        prompt: String,
+    },
+    ClearPending {
+        request_id: String,
+    },
+    Unlink {
+        thread_id: String,
+    },
+    Share {
+        thread_id: String,
+        text: String,
+    },
+    /// Sends `text`, the owner's version of message `n`, to the linked thread.
+    Send {
+        thread_id: String,
+        n: usize,
+        text: String,
+        /// The last time this answer was sent, as far as the owner saw it.
+        #[serde(default)]
+        sent_at: Option<i64>,
+    },
+    ClearOutgoing {
+        request_id: String,
+    },
 }
 impl Action {
     fn operation(&self) -> Option<Operation> {
@@ -192,8 +218,14 @@ impl Action {
             Self::Share { .. } => Operation::Share,
             Self::Unlink { .. } => Operation::Unlink,
             Self::ClearPending { .. } => Operation::ClearPending,
+            Self::Send { .. } => Operation::Send,
+            Self::ClearOutgoing { .. } => Operation::ClearOutgoing,
         })
     }
+}
+
+fn coded(status: u16, code: &str, message: &str) -> ApiError {
+    ApiError(CoreError::with_code(status, code, message))
 }
 
 fn failure(message: &str) -> Outcome {
@@ -216,7 +248,60 @@ enum Binding {
         checked: i64,
         #[serde(default)]
         review: Box<center::Review>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outgoing: Option<Outgoing>,
     },
+}
+
+/// A message to T3 whose result is not known. It is stored before the call, and nothing else is
+/// sent until T3 answers or the owner has looked.
+#[derive(Clone, Serialize, Deserialize)]
+struct Outgoing {
+    request: String,
+    n: usize,
+    at: i64,
+}
+
+const UNCONFIRMED: &str = "t3_send_unconfirmed";
+/// These errors are fixed texts, because those of T3 can quote the message.
+fn explain(error: SendError) -> (&'static str, &'static str, Outcome) {
+    let (code, text) = match error {
+        SendError::Uncertain => {
+            return (
+                UNCONFIRMED,
+                "T3에 도착했는지 확인하지 못했습니다. T3에서 확인하세요. 자동으로 다시 보내지 않습니다.",
+                Outcome::Unknown,
+            );
+        }
+        SendError::NotSent(reason) => {
+            return (
+                "t3_send_offline",
+                "T3에 연결하지 못해 보내지 않았습니다. 연결을 확인하세요.",
+                failure(reason),
+            );
+        }
+        SendError::Refused(Refusal::Mode) => (
+            "t3_send_mode",
+            "이 작업은 봇톡스보다 넓은 권한으로 실행됩니다. 보내지 않았습니다. T3에서 직접 보내세요.",
+        ),
+        SendError::Refused(Refusal::Waiting) => (
+            "t3_send_waiting",
+            "이 작업은 질문에 대한 답을 기다립니다. 보내지 않았습니다. T3에서 먼저 답하세요.",
+        ),
+        SendError::Refused(Refusal::NotFound) => (
+            "t3_send_missing",
+            "T3에 이 작업이 없습니다. 보내지 않았습니다.",
+        ),
+        SendError::Refused(Refusal::NotSendable) => (
+            "t3_send_closed",
+            "이 작업은 메시지를 받지 않습니다. 보내지 않았습니다. T3에서 보관됐는지 확인하세요.",
+        ),
+        SendError::Refused(Refusal::Denied) => (
+            "t3_send_denied",
+            "T3에서 메시지를 받지 않았습니다. 보내지 않았습니다. 연결 권한을 확인하세요.",
+        ),
+    };
+    (code, text, Outcome::Rejected)
 }
 
 fn validate_root(room: Option<&Room>, n: usize, allow_archived: bool) -> Result<&Room, ApiError> {
@@ -242,6 +327,51 @@ fn linked(id: &str, binding: &Option<Binding>) -> Result<(), ApiError> {
             "연결된 작업이 바뀌었습니다. 다시 확인하세요.",
         ))
     }
+}
+fn confirmed(binding: &Option<Binding>) -> Result<(), ApiError> {
+    if matches!(
+        binding,
+        Some(Binding::Linked {
+            outgoing: Some(_),
+            ..
+        })
+    ) {
+        return Err(coded(
+            409,
+            UNCONFIRMED,
+            "앞서 보낸 메시지가 도착했는지 T3에서 먼저 확인하세요.",
+        ));
+    }
+    Ok(())
+}
+/// T3 already knows what came from there.
+fn sendable(room: &Room, root: usize) -> impl Iterator<Item = &Message> {
+    answers(room, root).filter(|m| !m.extra.contains_key("t3Share"))
+}
+fn sent_at(message: &Message) -> Option<i64> {
+    message.extra.get("t3Sent")?["at"].as_i64()
+}
+/// The room may have changed during the call, so this marks the message in the room of now.
+async fn mark_sent(
+    state: &Arc<AppState>,
+    room: &str,
+    n: usize,
+    thread: &str,
+) -> Result<(), ApiError> {
+    let missing = || ApiError::not_found("보낸 답을 찾을 수 없습니다.");
+    let mut rooms = state.rooms.write().await;
+    let mut copy = rooms.get(room).ok_or_else(missing)?.clone();
+    copy.messages
+        .iter_mut()
+        .find(|m| m.n == n)
+        .ok_or_else(missing)?
+        .extra
+        .insert("t3Sent".into(), json!({"thread":thread,"at":now_ms()}));
+    state.store.save_room(&copy)?;
+    rooms.insert(room.to_owned(), copy);
+    drop(rooms);
+    state.bump_room(room).await;
+    Ok(())
 }
 fn shared(room: &Room, tag: &str) -> bool {
     room.messages
@@ -277,16 +407,32 @@ async fn record(
         }
         _ => Box::new(center::Review::new()),
     };
+    let outgoing = match previous {
+        Some(Binding::Linked { outgoing, .. }) => outgoing.clone(),
+        _ => None,
+    };
     let mut entry = Binding::Linked {
         review,
         thread,
         checked: now_ms(),
+        outgoing,
     };
     state.store.save_kv(key, &json!(entry))?;
     if let Binding::Linked { thread, .. } = &mut entry {
         thread.summary = summary;
     }
     Ok(entry)
+}
+fn keep_outgoing(
+    state: &AppState,
+    key: &str,
+    binding: &mut Option<Binding>,
+    message: Option<Outgoing>,
+) -> Result<(), ApiError> {
+    if let Some(Binding::Linked { outgoing, .. }) = binding {
+        *outgoing = message;
+    }
+    Ok(state.store.save_kv(key, &json!(binding))?)
 }
 fn binding_key(room: &str, n: usize, t: &Connector) -> String {
     format!(
@@ -380,7 +526,8 @@ async fn execute(
         .transpose()
         .map_err(|_| ApiError::bad("연결 기록을 읽지 못했습니다."))?;
     let mut data = json!({"project":t.project(),"environment":t.origin(),"link":null});
-    if !matches!(action, Action::Status) && !t.connected().await {
+    // An open message must be possible to close without T3 too.
+    if !matches!(action, Action::Status | Action::ClearOutgoing { .. }) && !t.connected().await {
         return Err(ApiError(CoreError::with_code(
             403,
             "t3_auth_required",
@@ -389,6 +536,7 @@ async fn execute(
     }
     let mut error = None;
     let mut failed = None;
+    let picks_answer = matches!(action, Action::Status | Action::Send { .. });
     let observes_thread = matches!(
         action,
         Action::Refresh { .. } | Action::Link { .. } | Action::Launch { .. }
@@ -484,6 +632,7 @@ async fn execute(
         }
         Action::Unlink { thread_id } => {
             linked(&thread_id, &binding)?;
+            confirmed(&binding)?;
             state.store.delete_kv(key)?;
             binding = None;
         }
@@ -523,6 +672,92 @@ async fn execute(
                 state.room_notifier(room).await.notify_waiters();
             }
         }
+        Action::Send {
+            thread_id,
+            n: answer,
+            text,
+            sent_at: seen,
+        } => {
+            if !t.writable() {
+                return Err(ApiError::forbidden("읽기 전용입니다."));
+            }
+            linked(&thread_id, &binding)?;
+            confirmed(&binding)?;
+            if !valid_text(&text) {
+                return Err(ApiError::bad("보낼 내용을 1~8000자로 입력하세요."));
+            }
+            let request = uuid::Uuid::new_v4().to_string();
+            {
+                let rooms = state.rooms.read().await;
+                let message = sendable(validate(rooms.get(room), n)?, n)
+                    .find(|m| m.n == answer)
+                    .ok_or_else(|| ApiError::bad("이 원글의 답만 보낼 수 있습니다."))?;
+                if sent_at(message) != seen {
+                    return Err(coded(
+                        409,
+                        "t3_send_repeated",
+                        "이미 T3로 보낸 답입니다. 다시 보내려면 새로 확인하세요.",
+                    ));
+                }
+                keep_outgoing(
+                    state,
+                    key,
+                    &mut binding,
+                    Some(Outgoing {
+                        request: request.clone(),
+                        n: answer,
+                        at: now_ms(),
+                    }),
+                )?;
+            }
+            match t.send(&thread_id, &text, &request).await {
+                Ok(sent) => {
+                    let saved = async {
+                        mark_sent(state, room, answer, &thread_id).await?;
+                        let Some(Binding::Linked { thread, .. }) = &binding else {
+                            unreachable!("linked() has checked it")
+                        };
+                        let thread = Thread {
+                            status: sent.status,
+                            run_id: sent.run_id,
+                            ..thread.clone()
+                        };
+                        record(state, room, n, key, None, thread).await
+                    };
+                    match saved.await {
+                        Ok(entry) => binding = Some(entry),
+                        Err(_) => {
+                            data["code"] = json!("t3_send_unsaved");
+                            error = Some(
+                                "T3로 보냈지만 기록을 저장하지 못했습니다. 다시 보내지 마세요."
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+                Err(reason) => {
+                    let (code, message, outcome) = explain(reason);
+                    if reason != SendError::Uncertain {
+                        let rooms = state.rooms.read().await;
+                        validate_root(rooms.get(room), n, true)?;
+                        keep_outgoing(state, key, &mut binding, None)?;
+                    }
+                    data["code"] = json!(code);
+                    error = Some(message.into());
+                    failed = Some(outcome);
+                }
+            }
+        }
+        // The owner has looked in T3. Only they can tell whether the message is there.
+        Action::ClearOutgoing { request_id } => {
+            if !matches!(
+                &binding,
+                Some(Binding::Linked { outgoing: Some(open), .. }) if open.request == request_id
+            ) {
+                return Err(ApiError::bad("보낸 메시지를 다시 확인하세요."));
+            }
+            keep_outgoing(state, key, &mut binding, None)?;
+        }
     }
     let rooms = state.rooms.read().await;
     let r = validate_root(rooms.get(room), n, true)?;
@@ -545,12 +780,21 @@ async fn execute(
         Some(Binding::Linked {
             mut thread,
             checked,
+            outgoing,
             ..
         }) => {
             thread.run_id = None;
             let mut row = json!(thread);
             row["checkedAt"] = json!(checked);
             row["shared"] = json!(shared(r, &format!("{n}:{}", thread.id)));
+            if let Some(open) = outgoing {
+                row["status"] = json!("sendUnconfirmed");
+                row["requestId"] = json!(open.request);
+                row["n"] = json!(open.n);
+            }
+            if picks_answer && t.writable() {
+                data["answers"] = json!(sendable(r, n).map(|m| m.n).collect::<Vec<_>>());
+            }
             row
         }
         None => Value::Null,

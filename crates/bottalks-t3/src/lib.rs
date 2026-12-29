@@ -19,6 +19,14 @@ const MAX_BODY: usize = 4 * 1024 * 1024;
 const LIST: &str = "t3_thread_list";
 const READ: &str = "t3_thread_read";
 const LAUNCH: &str = "t3_thread_launch";
+const SEND: &str = "t3_thread_send";
+const SUPERVISED: &str = "approval-required";
+const DENIED: &str = "T3에서 요청을 거부했습니다. 권한을 확인하세요.";
+const REJECTED: &str = "T3 작업 요청이 거절됐습니다. 프로젝트와 권한을 확인하세요.";
+const CHECK_INPUT: &str = "실행 권한과 요청 내용을 확인하세요.";
+const MAX_TEXT: usize = 8000;
+const SEND_TRIES: usize = 3;
+const SEND_PAUSE: Duration = Duration::from_millis(500);
 
 pub fn failure_code(message: &str) -> &'static str {
     match message {
@@ -27,6 +35,115 @@ pub fn failure_code(message: &str) -> &'static str {
         INVALID => "invalid",
         _ => "rejected",
     }
+}
+
+/// Why a request brought no usable answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    /// There was no connection, so T3 saw nothing.
+    Unreachable,
+    /// The connection or the server broke before the answer was complete.
+    Broken,
+    Auth,
+    Expired,
+    Invalid,
+    /// The HTTP layer of T3 turned the request away.
+    Denied,
+    Rejected,
+}
+impl Fault {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Unreachable | Self::Broken => NETWORK,
+            Self::Auth => AUTH,
+            Self::Expired => EXPIRED,
+            Self::Invalid => INVALID,
+            Self::Denied => DENIED,
+            Self::Rejected => REJECTED,
+        }
+    }
+}
+impl From<Fault> for String {
+    fn from(fault: Fault) -> Self {
+        fault.text().into()
+    }
+}
+fn broken(error: reqwest::Error) -> Fault {
+    if error.is_connect() {
+        Fault::Unreachable
+    } else {
+        Fault::Broken
+    }
+}
+
+/// What T3 says about a message that it took.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sent {
+    pub status: Status,
+    pub run_id: Option<String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SendError {
+    /// T3 answered that it did not take the message.
+    Refused(Refusal),
+    /// The message never reached T3. The text is one of the fixed ones of this module.
+    NotSent(&'static str),
+    /// It may have arrived.
+    Uncertain,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refusal {
+    /// The thread runs with more rights than BotTalks may use.
+    Mode,
+    /// The thread waits for the answer to a question of its own.
+    Waiting,
+    NotFound,
+    /// Archived, read-only or broken.
+    NotSendable,
+    /// T3 takes no such request from BotTalks.
+    Denied,
+}
+
+/// Any other code, such as `orchestration_error`, can come after T3 took the message.
+fn refusal(failure: &Value) -> Option<Refusal> {
+    Some(match failure["code"].as_str()? {
+        "runtime_mode_escalation_denied" | "interaction_mode_escalation_denied" => Refusal::Mode,
+        "thread_not_found" => Refusal::NotFound,
+        "thread_not_sendable" => Refusal::NotSendable,
+        // Only the message tells this one apart.
+        "invalid_request"
+            if failure["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("waiting on a question")) =>
+        {
+            Refusal::Waiting
+        }
+        "invalid_request" | "capability_denied" => Refusal::Denied,
+        _ => return None,
+    })
+}
+
+fn receipt(reply: Value, thread: &str) -> Result<Sent, SendError> {
+    let failed = reply["isError"] == true;
+    let result = content(reply).map_err(|_| SendError::Uncertain)?;
+    if failed {
+        return Err(refusal(&result).map_or(SendError::Uncertain, SendError::Refused));
+    }
+    if result["threadId"] != thread {
+        return Err(SendError::Uncertain);
+    }
+    Ok(Sent {
+        status: status(&result),
+        run_id: run_id(&result["runId"]),
+    })
+}
+
+fn content(mut reply: Value) -> Result<Value, Fault> {
+    if reply["structuredContent"].is_object() {
+        return Ok(reply["structuredContent"].take());
+    }
+    serde_json::from_str(reply["content"][0]["text"].as_str().ok_or(Fault::Invalid)?)
+        .map_err(|_| Fault::Invalid)
 }
 
 struct McpSession {
@@ -52,6 +169,9 @@ pub struct Thread {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// It runs with more rights than BotTalks may use, so T3 refuses messages from here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wide: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -71,6 +191,11 @@ fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
+/// A prompt or a message that T3 may get from here.
+pub fn valid_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= MAX_TEXT
+}
+
 fn thread_url(link: &str, id: &str) -> Option<String> {
     let u = Url::parse(link).ok()?;
     let p: Vec<_> = u.path_segments()?.collect();
@@ -82,15 +207,8 @@ fn thread_url(link: &str, id: &str) -> Option<String> {
     valid_id(env).then(|| format!("https://app.t3.codes/threads/{env}/{id}"))
 }
 
-fn parse_thread(v: &Value, project: &str) -> Result<Thread, String> {
-    let id = v["threadId"]
-        .as_str()
-        .filter(|x| valid_id(x))
-        .ok_or(INVALID)?;
-    if v["projectId"] != project {
-        return Err("허용된 T3 프로젝트가 아닙니다.".into());
-    }
-    let status = match v["status"].as_str().unwrap_or_default() {
+fn status(v: &Value) -> Status {
+    match v["status"].as_str().unwrap_or_default() {
         "running" | "waiting"
             if v["waitingForInput"] == true
                 || v["pendingRequestCount"].as_u64().unwrap_or_default() > 0 =>
@@ -102,7 +220,21 @@ fn parse_thread(v: &Value, project: &str) -> Result<Thread, String> {
         "completed" => Status::Done,
         "cancelled" | "failed" | "interrupted" | "rolled_back" => Status::Failed,
         _ => Status::Unknown,
-    };
+    }
+}
+
+fn run_id(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| valid_id(s)).map(str::to_owned)
+}
+
+fn parse_thread(v: &Value, project: &str) -> Result<Thread, String> {
+    let id = v["threadId"]
+        .as_str()
+        .filter(|x| valid_id(x))
+        .ok_or(INVALID)?;
+    if v["projectId"] != project {
+        return Err("허용된 T3 프로젝트가 아닙니다.".into());
+    }
     Ok(Thread {
         id: id.into(),
         title: v["title"]
@@ -111,13 +243,13 @@ fn parse_thread(v: &Value, project: &str) -> Result<Thread, String> {
             .chars()
             .take(160)
             .collect(),
-        status,
+        status: status(v),
         url: v["link"].as_str().and_then(|s| thread_url(s, id)),
         summary: None,
-        run_id: v["latestRunId"]
+        run_id: run_id(&v["latestRunId"]),
+        wide: v["runtimeMode"]
             .as_str()
-            .filter(|s| valid_id(s))
-            .map(str::to_owned),
+            .is_some_and(|mode| mode != SUPERVISED),
     })
 }
 
@@ -184,9 +316,9 @@ impl Connector {
         access: &Arc<Access>,
         session: &mut Option<String>,
         body: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Fault> {
         if !self.auth.current(access).await {
-            return Err(AUTH.into());
+            return Err(Fault::Auth);
         }
         let mut request = self
             .http
@@ -200,24 +332,24 @@ impl Connector {
         if let Some(id) = session.as_ref() {
             request = request.header("mcp-session-id", id);
         }
-        let mut response = request.json(&body).send().await.map_err(|_| NETWORK)?;
+        let mut response = request.json(&body).send().await.map_err(broken)?;
         if response.status() == StatusCode::UNAUTHORIZED {
             self.auth.revoke(access).await;
-            return Err(AUTH.into());
+            return Err(Fault::Auth);
         }
         if response.status() == StatusCode::NOT_FOUND && session.is_some() {
-            return Err(EXPIRED.into());
+            return Err(Fault::Expired);
         }
         if response.status().is_server_error() {
-            return Err(NETWORK.into());
+            return Err(Fault::Broken);
         }
         if !response.status().is_success() {
-            return Err("T3에서 요청을 거부했습니다. 권한을 확인하세요.".into());
+            return Err(Fault::Denied);
         }
         if body["method"] == "initialize"
             && let Some(s) = response.headers().get("mcp-session-id")
         {
-            *session = Some(s.to_str().map_err(|_| INVALID)?.into());
+            *session = Some(s.to_str().map_err(|_| Fault::Invalid)?.into());
         }
         if body["id"].is_null() {
             return Ok(Value::Null);
@@ -232,19 +364,19 @@ impl Connector {
                     .get(..17)
                     .is_some_and(|p| p.eq_ignore_ascii_case("text/event-stream"))
             });
-        while let Some(chunk) = response.chunk().await.map_err(|_| NETWORK)? {
+        while let Some(chunk) = response.chunk().await.map_err(broken)? {
             if buf.len() + chunk.len() > MAX_BODY {
-                return Err(INVALID.into());
+                return Err(Fault::Invalid);
             }
             buf.extend_from_slice(&chunk);
             if stream && let Some(reply) = stream_reply(&buf, &body["id"]) {
                 return reply;
             }
         }
-        let result: Value = serde_json::from_slice(&buf).map_err(|_| INVALID)?;
+        let result: Value = serde_json::from_slice(&buf).map_err(|_| Fault::Invalid)?;
         rpc_result(result, &body["id"])
     }
-    async fn session(&self, access: &Arc<Access>) -> Result<Arc<McpSession>, String> {
+    async fn session(&self, access: &Arc<Access>) -> Result<Arc<McpSession>, Fault> {
         // Only serialize the handshake. Separate rooms may use the session concurrently.
         let mut cached = access.transport.lock().await;
         if let Some(session) = cached.as_ref() {
@@ -274,39 +406,85 @@ impl Connector {
         Ok(session)
     }
 
+    async fn tool(
+        &self,
+        access: &Arc<Access>,
+        session: &Arc<McpSession>,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<Value, Fault> {
+        let id = session.next_id.fetch_add(1, Ordering::Relaxed);
+        let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments}});
+        let result = self.rpc(access, &mut session.id.clone(), body).await;
+        if matches!(result, Err(Fault::Expired)) {
+            // A late 404 must not remove a session another reader just renewed.
+            let mut cached = access.transport.lock().await;
+            if cached.as_ref().is_some_and(|s| Arc::ptr_eq(s, session)) {
+                *cached = None;
+            }
+        }
+        result
+    }
+
     async fn call(&self, name: &str, arguments: Value) -> Result<Value, String> {
         let access = self.auth.access().await.ok_or(AUTH)?;
         let mut retry = matches!(name, READ | LIST);
-        let mut reply = loop {
+        let reply = loop {
             let session = self.session(&access).await?;
-            let id = session.next_id.fetch_add(1, Ordering::Relaxed);
-            let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-                "params":{"name":name,"arguments":arguments}});
-            let result = self.rpc(&access, &mut session.id.clone(), body).await;
+            let result = self.tool(&access, &session, name, &arguments).await;
             if !self.auth.current(&access).await {
                 return Err(AUTH.into());
             }
-            if !matches!(&result, Err(error) if error == EXPIRED) {
+            if !retry || !matches!(result, Err(Fault::Expired)) {
                 break result?;
-            }
-            // A late 404 must not remove a session another reader just renewed.
-            let mut cached = access.transport.lock().await;
-            if cached.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) {
-                *cached = None;
-            }
-            if !retry {
-                return Err(EXPIRED.into());
             }
             retry = false;
         };
         if reply["isError"] == true {
-            return Err("T3 작업 요청이 거절됐습니다. 프로젝트와 권한을 확인하세요.".into());
+            return Err(REJECTED.into());
         }
-        if reply["structuredContent"].is_object() {
-            return Ok(reply["structuredContent"].take());
+        Ok(content(reply)?)
+    }
+    /// Gives a thread one more message without interrupting it. T3 keeps one message for all tries,
+    /// because they have the same `request` and text.
+    pub async fn send(&self, thread: &str, text: &str, request: &str) -> Result<Sent, SendError> {
+        if !self.write || !valid_id(thread) || !valid_text(text) {
+            return Err(SendError::NotSent(CHECK_INPUT));
         }
-        serde_json::from_str(reply["content"][0]["text"].as_str().ok_or(INVALID)?)
-            .map_err(|_| INVALID.into())
+        let access = self.auth.access().await.ok_or(SendError::NotSent(AUTH))?;
+        let message = json!({
+            "threadId": thread, "message": text, "mode": "queue", "clientRequestId": request
+        });
+        let mut arrived = false;
+        let mut tries = SEND_TRIES;
+        loop {
+            tries -= 1;
+            let result = match self.session(&access).await {
+                Ok(session) => {
+                    let result = self.tool(&access, &session, SEND, &message).await;
+                    arrived |= matches!(
+                        result,
+                        Err(Fault::Broken | Fault::Invalid | Fault::Rejected)
+                    );
+                    result
+                }
+                Err(fault) => Err(fault),
+            };
+            let error = match result {
+                Ok(reply) => match receipt(reply, thread) {
+                    Ok(sent) => return Ok(sent),
+                    Err(error) => error,
+                },
+                Err(Fault::Unreachable | Fault::Broken | Fault::Expired) if tries > 0 => {
+                    tokio::time::sleep(SEND_PAUSE).await;
+                    continue;
+                }
+                Err(fault) => SendError::NotSent(fault.text()),
+            };
+            // A failure now says nothing about an earlier try.
+            return Err(if arrived { SendError::Uncertain } else { error });
+        }
     }
     pub async fn list(&self, request: Option<&str>) -> Result<Vec<Thread>, String> {
         let mut args = json!({"projectId":self.project,"limit":100});
@@ -382,13 +560,13 @@ impl Connector {
         Ok(thread)
     }
     pub async fn launch(&self, prompt: &str, request: &str) -> Result<Thread, String> {
-        if !self.write || prompt.trim().is_empty() || prompt.chars().count() > 8000 {
-            return Err("실행 권한과 요청 내용을 확인하세요.".into());
+        if !self.write || !valid_text(prompt) {
+            return Err(CHECK_INPUT.into());
         }
         let title = format!("BotTalks · {}", request.chars().take(8).collect::<String>());
         let args = json!({
             "projectId": self.project, "clientRequestId": request, "title": title,
-            "runtimeMode": "approval-required", "workspaceStrategy": {"type":"worktree"},
+            "runtimeMode": SUPERVISED, "workspaceStrategy": {"type":"worktree"},
             "message": prompt
         });
         let res = self.call(LAUNCH, args).await?;
@@ -398,17 +576,17 @@ impl Connector {
     }
 }
 
-fn rpc_result(mut reply: Value, id: &Value) -> Result<Value, String> {
+fn rpc_result(mut reply: Value, id: &Value) -> Result<Value, Fault> {
     if reply.get("error").is_some() {
-        return Err("T3 작업 요청이 거절됐습니다. 프로젝트와 권한을 확인하세요.".into());
+        return Err(Fault::Rejected);
     }
     if reply["id"] != *id || !reply["result"].is_object() {
-        return Err(INVALID.into());
+        return Err(Fault::Invalid);
     }
     Ok(reply["result"].take())
 }
 
-fn stream_reply(data: &[u8], id: &Value) -> Option<Result<Value, String>> {
+fn stream_reply(data: &[u8], id: &Value) -> Option<Result<Value, Fault>> {
     let input = std::str::from_utf8(data).ok()?;
     let normalized = input.replace("\r\n", "\n");
     let end = normalized.rfind("\n\n")?;
@@ -459,6 +637,60 @@ mod tests {
         assert!(thread_url("https://evil.invalid/threads/env/th", "th").is_none());
         assert!(thread_url("t3-thread://v2/env/another", "th").is_none());
         assert!(Connector::new(9, "bad?a", true).is_err());
+    }
+    #[test]
+    fn a_thread_with_more_rights_than_ours_is_marked() {
+        for (mode, wide) in [
+            (json!("approval-required"), false),
+            (json!("auto-accept-edits"), true),
+            (json!("full-access"), true),
+            (Value::Null, false),
+        ] {
+            let row = json!({"projectId":"alpha","threadId":"th","runtimeMode":mode});
+            assert_eq!(parse_thread(&row, "alpha").unwrap().wide, wide, "{mode}");
+        }
+    }
+    #[test]
+    fn only_a_clear_refusal_counts_as_not_taken() {
+        use SendError::{Refused, Uncertain};
+        let refused = |code: &str, message: &str| {
+            let failure = json!({"_tag":"OrchestratorMcpFailure","code":code,"message":message});
+            let reply = json!({"isError":true,"content":[{"text":failure.to_string()}]});
+            receipt(reply, "th").unwrap_err()
+        };
+        for (code, message, expected) in [
+            ("runtime_mode_escalation_denied", "", Refused(Refusal::Mode)),
+            (
+                "interaction_mode_escalation_denied",
+                "",
+                Refused(Refusal::Mode),
+            ),
+            ("thread_not_found", "", Refused(Refusal::NotFound)),
+            ("thread_not_sendable", "", Refused(Refusal::NotSendable)),
+            (
+                "invalid_request",
+                "Nothing was sent: thread th is waiting on a question, and a message cannot reach it.",
+                Refused(Refusal::Waiting),
+            ),
+            ("invalid_request", "", Refused(Refusal::Denied)),
+            ("orchestration_error", "", Uncertain),
+            ("new_in_a_later_t3", "", Uncertain),
+        ] {
+            assert_eq!(refused(code, message), expected, "{code} {message}");
+        }
+        let unreadable = json!({"isError":true,"content":[{"text":"no JSON"}]});
+        assert_eq!(receipt(unreadable, "th"), Err(Uncertain));
+        let sent = json!({"structuredContent":{"threadId":"th","runId":"run-1","status":"queued"}});
+        assert_eq!(receipt(sent.clone(), "another"), Err(Uncertain));
+        let sent = receipt(sent, "th").unwrap();
+        assert_eq!(sent.status, Status::Running);
+        assert_eq!(sent.run_id.as_deref(), Some("run-1"));
+    }
+    #[test]
+    fn text_is_counted_in_characters() {
+        assert!(valid_text(&"가".repeat(8000)));
+        assert!(!valid_text(&"가".repeat(8001)));
+        assert!(!valid_text(" \n "));
     }
     #[test]
     fn event_stream_matches_id() {

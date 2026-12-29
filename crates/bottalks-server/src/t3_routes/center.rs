@@ -347,6 +347,7 @@ fn report(state: &AppState, mode: &str, unit_cost: Option<u32>) -> Result<Value,
                     thread,
                     checked,
                     review,
+                    ..
                 }) => {
                     item["status"] = json!(thread.status);
                     item["checkedAt"] = json!(checked);

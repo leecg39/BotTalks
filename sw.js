@@ -2,7 +2,7 @@
 importScripts('/assets/selfchatoutbox.js', '/assets/selfchatmedia.js')
 
 const C = 'bottalks-v34'
-const shell = ['/', '/assets/locales.js?v=6', '/assets/bottalks.css?v=22', '/assets/bottalkslogo.svg', '/assets/santareindeer.png?v=1', '/assets/selfchatoutbox.js', '/assets/selfchatpush.js?v=2', '/assets/selfchatmedia.js', '/assets/selfchatcomposer.js?v=2', '/assets/selfchatpreview.js', '/assets/selfchat.js?v=2', '/assets/bottalksiconsmall.png?v=4', '/assets/roomscheduler.js?v=2', '/assets/chatscroll.js?v=2', '/assets/agentation.js?v=3', '/assets/t3.js?v=4', '/assets/dev-center.js?v=5', '/assets/dev-center.css?v=5', '/assets/campfire.js?v=11']
+const shell = ['/', '/assets/locales.js?v=6', '/assets/bottalks.css?v=22', '/assets/bottalkslogo.svg', '/assets/santareindeer.png?v=1', '/assets/selfchatoutbox.js', '/assets/selfchatpush.js?v=2', '/assets/selfchatmedia.js', '/assets/selfchatcomposer.js?v=2', '/assets/selfchatpreview.js', '/assets/selfchat.js?v=2', '/assets/bottalksiconsmall.png?v=4', '/assets/roomscheduler.js?v=2', '/assets/chatscroll.js?v=2', '/assets/agentation.js?v=3', '/assets/t3.js?v=5', '/assets/dev-center.js?v=6', '/assets/dev-center.css?v=5', '/assets/campfire.js?v=11']
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(C).then(cache => cache.addAll(shell)).then(() => self.skipWaiting()))
 })

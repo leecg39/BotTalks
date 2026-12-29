@@ -385,6 +385,30 @@ async fn owner_plugin_guest_security_boundaries() {
             .unwrap();
         assert_eq!(resp.status(), 404, "guest server must never expose {path}");
     }
+
+    // An answer goes to T3 only at the owner's own click.
+    let agent_token = h.state.rooms.read().await[&room_id].people[0]
+        .token
+        .clone()
+        .unwrap();
+    for (base, token, status) in [
+        (&owner_base, "", 403),
+        (&owner_base, h.plugin_token.as_str(), 403),
+        (&owner_base, agent_token.as_str(), 403),
+        (&guest_base, h.owner_token.as_str(), 404),
+        // Past the guard: this server has no T3.
+        (&owner_base, h.owner_token.as_str(), 400),
+    ] {
+        let resp = h
+            .client
+            .post(format!("{base}/api/rooms/{room_id}/t3/1"))
+            .header("x-agenttalk", token)
+            .json(&json!({"action":"send","threadId":"one","n":2,"text":"x"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), status);
+    }
 }
 
 #[tokio::test]
