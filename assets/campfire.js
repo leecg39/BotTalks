@@ -1,6 +1,6 @@
 // Default channel layout. The ordinary message stream stays authoritative.
 // A reply starts with a visible ↳ #N reference, also readable by older clients.
-window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, region, current, toggleSet, closeSet, icon, refresh, enableDev, goToRoom }) {
+window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, askLine, camp, region, current, toggleSet, closeSet, icon, refresh, enableDev, goToRoom }) {
   const root = document.documentElement
   const active = () => root.classList.contains('campfire')
   const side = document.querySelector('.side')
@@ -314,6 +314,17 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
     window.botPanels?.sync()
     if (focus) choose.focus()
   }
+  // A folded reply is only visible in its thread.
+  function openReply(n) {
+    const thread = [...responses].find(([, replies]) => replies.some(({ m, node }) => m.n === n && node.hidden))
+    if (!thread) {
+      if (mobile.matches) closeThread()
+      return false
+    }
+    showThread(thread[0], threadButton)
+    history.querySelector(`[data-n="${n}"]`).scrollIntoView({ block:'nearest' })
+    return true
+  }
   function leave() {
     pendingDev = null
     closeThread()
@@ -340,6 +351,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
     const pos = history.scrollTop
     function line(row) {
       const item = E('article', 'cf-item')
+      item.dataset.n = row.m.n
       const h = E('div', 'msg-name', row.author)
       if (row.m.at) h.append(E('time', '', tm(row.m.at)))
       const body = E('div', 'cf-copy')
@@ -348,6 +360,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
       body.append(...parts.map((v,i) => i%2 ? E('strong','',v) : v))
       highlight(body)
       item.append(avatar(row.person, row.author), h, body)
+      if (row.m.asks?.length) item.append(askLine(row.m))
       return item
     }
     history.replaceChildren(line(entry), E('small','cf-divider', camp().replies(replies.length)), ...replies.map(line))
@@ -586,5 +599,5 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
   })
   document.addEventListener('click',e=>{if(!faces.hidden && !emoji.contains(e.target) && !faces.contains(e.target))hideEmoji()})
   labels()
-  return {get active(){return active()}, labels, leave, filterRooms, timeline, closeThread}
+  return {get active(){return active()}, labels, leave, filterRooms, timeline, closeThread, openReply}
 }

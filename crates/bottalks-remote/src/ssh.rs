@@ -98,7 +98,7 @@ def ob_req(conn, method, api_path, body=None, timeout=30):
         conn.update(fresh)
         return ob_req_once(conn, method, api_path, body, timeout)
 
-def run_openbot(agent_id, agent_name, prompt, call_ms, payload=None):
+def run_openbot(agent_id, prompt, call_ms, payload=None):
     conn = read_ob_conn()
     if not conn:
         if (
@@ -161,7 +161,7 @@ def run_openbot(agent_id, agent_name, prompt, call_ms, payload=None):
                     return
                 parts = [str(x).strip() for x in (st.get("error"), st.get("answer")) if x]
                 detail = "\n".join(p for p in parts if p)
-                emit({"text": detail or f"({agent_name}: {status})", "status": status, "isError": True})
+                emit({"text": detail or f"OpenBot 작업이 끝나지 못했습니다({status})", "status": status, "isError": True})
                 return
             if not noted_waiting and status in ("running", "queued"):
                 try:
@@ -177,9 +177,9 @@ def run_openbot(agent_id, agent_name, prompt, call_ms, payload=None):
                     if waiting > 0:
                         noted_waiting = True
                         emit({
-                            "text": f"({agent_name}이(가) OpenBot 앱에서 사람의 확인·승인을 기다리고 있습니다. OpenBot 앱에서 확인해 주세요.)",
+                            "text": "OpenBot 앱에서 사람의 확인·승인을 기다리고 있습니다. OpenBot 앱에서 확인해 주세요.",
                             "status": "needs-person",
-                            "isError": False,
+                            "isError": True,
                         })
                         return
         except Exception as e:
@@ -187,7 +187,7 @@ def run_openbot(agent_id, agent_name, prompt, call_ms, payload=None):
                 raise
         if time.monotonic() >= deadline:
             emit({
-                "text": f"({agent_name} 응답 시간이 초과되었습니다. OpenBot 앱에서 작업이 계속 진행 중일 수 있습니다.)",
+                "text": "응답 시간이 초과되었습니다. OpenBot 앱에서 작업이 계속 진행 중일 수 있습니다.",
                 "status": "timed-out",
                 "isError": True,
             })
@@ -217,6 +217,10 @@ def find_tool(tool_id):
             except Exception:
                 pass
     return None
+
+def exit_error(res):
+    lines = (res.stderr or "").strip().splitlines()
+    return lines[-1][:200] if lines else f"답 없이 끝났습니다(종료 코드 {res.returncode})"
 
 def run_tool(tool_id, prompt, call_ms):
     if tool_id not in ("claude", "codex", "gemini"):
@@ -253,8 +257,8 @@ def run_tool(tool_id, prompt, call_ms):
                     os.unlink(out_file)
             except Exception:
                 pass
-        if not text and res.returncode != 0 and (res.stderr or "").strip():
-            emit({"error": (res.stderr or "").strip().splitlines()[-1][:200]})
+        if not text and res.returncode != 0:
+            emit({"error": exit_error(res)})
             return
         emit({"text": text})
         return
@@ -272,8 +276,8 @@ def run_tool(tool_id, prompt, call_ms):
         emit({"error": "시간 초과"})
         return
     text = (res.stdout or "").strip()
-    if not text and res.returncode != 0 and (res.stderr or "").strip():
-        emit({"error": (res.stderr or "").strip().splitlines()[-1][:200]})
+    if not text and res.returncode != 0:
+        emit({"error": exit_error(res)})
         return
     emit({"text": text})
 
@@ -283,7 +287,7 @@ try:
     prompt = str(payload.get("prompt") or "")
     call_ms = int(payload.get("callMs") or 900000)
     if kind == "openbot":
-        run_openbot(str(payload.get("agentId") or ""), str(payload.get("agentName") or "OpenBot"), prompt, call_ms, payload)
+        run_openbot(str(payload.get("agentId") or ""), prompt, call_ms, payload)
     elif kind == "tool":
         run_tool(str(payload.get("tool") or ""), prompt, call_ms)
     else:
@@ -820,7 +824,6 @@ impl RemoteAgentRunner {
         &self,
         machine: &MachineConfig,
         remote: &RemoteRef,
-        agent_name: &str,
         prompt: &str,
         call_ms: u64,
     ) -> Result<RemoteTurnOutput, String> {
@@ -852,7 +855,6 @@ impl RemoteAgentRunner {
             let payload = serde_json::json!({
                 "kind": remote.kind,
                 "agentId": remote.agent_id,
-                "agentName": agent_name,
                 "tool": remote.tool,
                 "prompt": prompt,
                 "callMs": call_ms,

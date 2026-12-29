@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process'
 import { PickleConnection } from './pickle-connection.mjs'
 import { startPickleControl } from './pickle-control.mjs'
 import { ownerName, PORT, HOME } from './settings.mjs'
+import { finishTurn } from './bridge-turn.mjs'
 
 const SESSION = path.join(HOME, 'pickle-session.json')   // {login_session_token}. 0600. 데스크톱 앱 세션 파일을 가리키지 않는다
 const LOCK = path.join(HOME, 'pickle-bridge.pid')
@@ -113,10 +114,10 @@ function askPickle(pc, text, h = {}) {   // 차례를 줄 세워 하나씩. h: �
     turn = text == null ? { sentId: null, sentSeq: lastSeq, texts: [], notes: [], lastAt: 0 } : { sentId: crypto.randomUUID(), sentSeq: null, texts: [], notes: [], lastAt: 0 }
     const t = turn; h.t = t
     t.finish = (how = 'other') => { if (t.done) return; t.done = true; t.ended = how; clearInterval(t.idle); clearTimeout(t.timer); if (turn === t) turn = null; resolve(t) }
-    t.timer = setTimeout(() => { if (text == null) return t.finish(); t.notes.push(`(피클 답이 ${REPLY_MS / 1000}초 안에 끝나지 않아 여기까지 올립니다${t.tool ? `, 하던 일: ${t.tool}` : ''})`); t.finish('timeout') }, text == null ? 60000 : REPLY_MS)
+    t.timer = setTimeout(() => { if (text == null) return t.finish(); t.notes.push(`(피클 답이 ${REPLY_MS / 1000}초 안에 끝나지 않아 여기까지 올립니다${t.tool ? `, 하던 일: ${t.tool}` : ''})`); t.why = `${REPLY_MS / 1000}초 안에 답하지 않았습니다`; t.finish('timeout') }, text == null ? 60000 : REPLY_MS)
     t.idle = setInterval(() => { if (t.texts.length && Date.now() - t.lastAt > 25000) t.finish('idle') }, 2000)   // 끝 신호를 놓쳤을 때
     if (text == null) return   // 듣기만
-    try { if (h.att?.length || h.ctx) await pc.request('POST', `/api/rooms/${encodeURIComponent(ROOM)}/messages`, { body: { text, client_msg_id: t.sentId, in_call: false, ...(h.att?.length ? { attachments: h.att } : {}), ...(h.ctx ? { context: h.ctx } : {}) } }); else await pc.sendMessage(ROOM, text, { clientMsgId: t.sentId }) } catch (e) { t.notes.push(`(피클에 보내지 못함: ${e.message})`); t.finish() }
+    try { if (h.att?.length || h.ctx) await pc.request('POST', `/api/rooms/${encodeURIComponent(ROOM)}/messages`, { body: { text, client_msg_id: t.sentId, in_call: false, ...(h.att?.length ? { attachments: h.att } : {}), ...(h.ctx ? { context: h.ctx } : {}) } }); else await pc.sendMessage(ROOM, text, { clientMsgId: t.sentId }) } catch (e) { t.notes.push(`(피클에 보내지 못함: ${e.message})`); t.why = `피클에 보내지 못했습니다: ${e.message}`; t.finish() }
   }))
   asking++; job.finally(() => asking--).catch(() => {})
   chain = job.catch(() => {})
@@ -146,17 +147,17 @@ async function seat(pc, s) {
     const tag = rooms.size > 1 ? `[${s.topic || '대화방'}] ` : ''
     const { att, clean } = await pushFiles(pc, natural(x))
     const one = Array.isArray(x.msgs) && x.msgs.length === 1 && x.msgs[0].from === 'owner' ? x.msgs[0].ctx : null   // 방에서 피클 단추를 누른 글 하나면 피클 앱과 같은 context
-    const t = await askPickle(pc, one ? clean : tag + clean, { att, ctx: one })
-    const its = await itemsFor(pc, t.seqs || [])
-    let out = [await enrich(pc, t.texts.join('\n\n'), its), ...t.notes].filter(Boolean).join('\n\n').trim()
-    const req = crypto.randomUUID()
-    try {
-      if (!t.texts.length) await api('POST', `${base}/pass`, { token: tok, body: { req } })
-      else await api('POST', `${base}/say`, { token: tok, body: { text: out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '…' : out, req, src: srcOf(its) } })
-      if (rooms.get(s.room)) rooms.get(s.room).act = Date.now()
-      log('차례 처리', s.room, t.texts.length ? `말함 ${out.length}자` : '넘김', t.notes.join(' '))
-    } catch (e) { log('올리기 실패', s.room, e.message) }
-    goHome(s.room, t)
+    const job = askPickle(pc, one ? clean : tag + clean, { att, ctx: one })
+    await finishTurn({ room: s.room, token: tok }, {
+      job: job.then(async (t) => {
+        if (!t.texts.length) return { text: t.why, failed: true }
+        const its = await itemsFor(pc, t.seqs || [])
+        return { text: [await enrich(pc, t.texts.join('\n\n'), its), ...t.notes].filter(Boolean).join('\n\n'), src: srcOf(its) }
+      }),
+      replyMs: REPLY_MS + 30000, progress: '피클이 아직 작업 중입니다. 끝나면 답을 올리겠습니다', log,
+    })
+    if (rooms.get(s.room)) rooms.get(s.room).act = Date.now()
+    goHome(s.room, await job)
   }
   seats.delete(s.pid); rooms.delete(s.room); if (focus === s.room) focus = null
 }

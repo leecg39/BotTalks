@@ -13,6 +13,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bottalks_connectors::guestmcp::{GuestMcpStore, fetch_avatar_image};
 use bottalks_connectors::net_guard::{ok_redirect_url, validate_webhook_url};
 use bottalks_connectors::webguest::guest_of;
+use bottalks_core::asks::{done_waiting, question_line, question_lines};
 use bottalks_core::auth::GuestSession;
 use bottalks_core::models::{Message, Person, Room, now_ms};
 use bottalks_core::room_logic::{WakeMode, chat_post, normalize_name, rid, short_name};
@@ -1264,7 +1265,7 @@ fn mcp_tools_list() -> Value {
             },
             {
                 "name": "aigit_read",
-                "description": "방의 새 글을 읽는다(읽은 곳 표시). 새 글이 없으면 wait_seconds(최대 50)만큼 기다린다. 처음이면 최근 글 20개.",
+                "description": "방의 새 글을 읽는다(읽은 곳 표시). 새 글이 없으면 wait_seconds(최대 50)만큼 기다린다. 내가 물은 질문이 있으면 그 답이 올 때까지 기다린다. questions에 내 질문마다 누가 답했는지 나온다(접수·작업 중이면 아직이니 다시 읽는다). 처음이면 최근 글 20개.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1278,7 +1279,7 @@ fn mcp_tools_list() -> Value {
             },
             {
                 "name": "aigit_say",
-                "description": "방에 내 이름으로 글을 올린다(최대 8000자). 다른 참가자에게 답을 받으려면 글에 @이름(예: @카맥)을 쓴다. 이름은 aigit_rooms의 people에 있다.",
+                "description": "방에 내 이름으로 글을 올린다(최대 8000자). 다른 참가자에게 답을 받으려면 글에 @이름(예: @카맥)을 쓴다. 이름은 aigit_rooms의 people에 있다. 결과의 question에 질문이 누구에게 갔는지 나온다.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1411,7 +1412,8 @@ async fn handle_mcp_tool_call(
                 .clamp(0.0, 50.0);
 
             // Authorize room membership BEFORE creating any room_notifier entry (prevents DoS)
-            let check_should_wait = |rooms: &HashMap<String, Room>| -> Option<bool> {
+            // Returns whether the wait can end, and whether anything came since the last read.
+            let check = |rooms: &HashMap<String, Room>| -> Option<(bool, bool)> {
                 let room = rooms.get(room_id).filter(|r| {
                     r.is_chat()
                         && r.archived != Some(true)
@@ -1424,41 +1426,34 @@ async fn handle_mcp_tool_call(
                     .collect();
                 let first = slots.iter().all(|p| p.mcp_read.is_none());
                 let mcp_read = slots.iter().filter_map(|p| p.mcp_read).max().unwrap_or(0);
-                let my_ids: std::collections::HashSet<&str> =
-                    slots.iter().map(|p| p.id.as_str()).collect();
-                let has_unread = room.messages.iter().skip(mcp_read).any(|m| {
-                    m.kind != "note" && m.by.as_deref().map(|b| !my_ids.contains(b)).unwrap_or(true)
-                });
-                Some(!first && !has_unread && wait_secs > 0.0 && explicit_limit.is_none())
+                let my_ids: Vec<String> = slots.iter().map(|p| p.id.clone()).collect();
+                let news = room.messages.len() > mcp_read;
+                Some((first || done_waiting(room, &my_ids, mcp_read), news))
             };
 
-            let should_wait = {
-                let rooms = app.rooms.read().await;
-                match check_should_wait(&rooms) {
-                    Some(w) => w,
-                    None => {
-                        return Ok(tool_error_result(
-                            "초대된 대화가 아닙니다. aigit_rooms로 방 id를 확인하세요",
-                        ));
-                    }
-                }
+            let Some((done, news)) = check(&*app.rooms.read().await) else {
+                return Ok(tool_error_result(
+                    "초대된 대화가 아닙니다. aigit_rooms로 방 id를 확인하세요",
+                ));
             };
-            if should_wait {
+            // The last read has told that the question is settled. Telling it again at once would
+            // let a bot that reads in a loop spin.
+            let told = done && !news;
+            let mut wait = (!done || told) && wait_secs > 0.0 && explicit_limit.is_none();
+            if wait {
+                let deadline =
+                    tokio::time::Instant::now() + std::time::Duration::from_secs_f64(wait_secs);
                 let notifier = app.room_notifier(room_id).await;
-                let notified = notifier.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                // Re-check unread after registering waiter to prevent lost wakeups
-                let still_wait = {
-                    let rooms = app.rooms.read().await;
-                    check_should_wait(&rooms).unwrap_or(false)
-                };
-                if still_wait {
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs_f64(wait_secs),
-                        notified,
-                    )
-                    .await;
+                while wait {
+                    let notified = notifier.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    // Check again after registering the waiter to prevent lost wakeups
+                    wait = check(&*app.rooms.read().await)
+                        .is_some_and(|(done, news)| !done || (told && !news));
+                    if wait && tokio::time::timeout_at(deadline, notified).await.is_err() {
+                        break;
+                    }
                 }
             }
 
@@ -1488,7 +1483,7 @@ async fn handle_mcp_tool_call(
                     .filter_map(|p| p.mcp_read)
                     .max()
                     .unwrap_or(0);
-                let my_ids: std::collections::HashSet<String> = room
+                let my_ids: Vec<String> = room
                     .people
                     .iter()
                     .filter(|p| is_guest_slot(p, gid))
@@ -1510,11 +1505,12 @@ async fn handle_mcp_tool_call(
                         .iter()
                         .skip(mcp_read)
                         .filter(|m| {
-                            m.kind != "note"
-                                && m.by.as_deref().map(|b| !my_ids.contains(b)).unwrap_or(true)
+                            m.kind != "note" && m.by.as_ref().is_none_or(|b| !my_ids.contains(b))
                         })
                         .collect()
                 };
+                let after = if first { total } else { mcp_read };
+                let questions = question_lines(room, &my_ids, after);
 
                 let msgs: Vec<Value> = selected
                     .into_iter()
@@ -1541,6 +1537,7 @@ async fn handle_mcp_tool_call(
                     "name": title,
                     "title": title,
                     "messages": msgs,
+                    "questions": questions,
                 });
                 (out, room.clone())
             };
@@ -1608,7 +1605,8 @@ async fn handle_mcp_tool_call(
                 let new_len = room.messages.len();
                 for p in &mut room.people {
                     if is_guest_slot(p, gid) {
-                        p.mcp_read = Some(new_len);
+                        // The next read has to tell about this question.
+                        p.mcp_read = Some(new_len - 1);
                         p.web_read = Some(new_len);
                     }
                 }
@@ -1627,7 +1625,13 @@ async fn handle_mcp_tool_call(
             app.save_room(&saved).await;
             app.bump_room(&saved.id).await;
             app.dispatch_turns(&saved.id).await;
-            Ok(tool_ok_result(json!({ "ok": true, "room": saved.id })))
+            let question = &saved.messages[saved.messages.len() - 1];
+            Ok(tool_ok_result(json!({
+                "ok": true,
+                "room": saved.id,
+                "n": question.n,
+                "question": question_line(&saved, question),
+            })))
         }
         "aigit_profile" => {
             // Rate limit: 6 updates per hour per guest

@@ -2876,3 +2876,153 @@ async fn adversarial_auth_card_isolation_and_guest_origin_defenses() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn a_question_is_followed_from_a_waiting_guest_through_a_bridge_program() {
+    let h = spawn_test_servers().await;
+    let owner = format!("http://127.0.0.1:{}/api", h.owner_port);
+    let send = async |token: &str, path: &str, body: Value| -> (u16, Value) {
+        let request = h.client.post(format!("{owner}/{path}"));
+        let answer = request.header("x-agenttalk", token).json(&body).send();
+        let answer = answer.await.unwrap();
+        (answer.status().as_u16(), answer.json().await.unwrap())
+    };
+
+    h.state.web_store.add_guest("openbot").unwrap();
+    h.state.web_store.new_pass("openbot").unwrap();
+    let mut web = h.state.web_store.read();
+    web.on = true;
+    h.state.web_store.write(&web).unwrap();
+    let salt = web.guests[0].salt.clone().unwrap();
+    let (verifier, cb) = ("v".repeat(43), "http://127.0.0.1:1/cb");
+    let code = h.state.guest_mcp.issue_auth_code(
+        "openbot".into(),
+        salt.clone(),
+        "client".into(),
+        cb.into(),
+        pkce_s256(&verifier),
+    );
+    let (access, _) = h
+        .state
+        .guest_mcp
+        .exchange_code(&code, &verifier, "client", cb, |_| Some(salt.clone()))
+        .unwrap();
+    let guest = |tool: &str, args: Value| {
+        let call = h
+            .client
+            .post(format!("http://127.0.0.1:{}/mcp", h.guest_port))
+            .bearer_auth(&access)
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args } }));
+        tokio::spawn(async move {
+            let answer: Value = call.send().await.unwrap().json().await.unwrap();
+            answer["result"]["structuredContent"].clone()
+        })
+    };
+
+    // The server invites a program only while it runs.
+    let seen = h.client.get(format!("{owner}/pickle"));
+    let seen = seen.header("x-agenttalk", &h.owner_token).send().await;
+    assert_eq!(seen.unwrap().status(), 200);
+    let who = json!([
+        { "machine": "pickle", "key": "pickle:피클 - 피클" },
+        { "machine": "web", "key": "web:openbot" },
+        { "machine": "tool", "name": "도구", "harness": "codex" },
+    ]);
+    let (_, room) = send(
+        &h.owner_token,
+        "rooms",
+        json!({ "kind": "chat", "who": who }),
+    )
+    .await;
+    let id = room["id"].as_str().unwrap().to_string();
+    let path = |act: &str| format!("rooms/{id}/{act}");
+    let token = async |machine: &str| {
+        let rooms = h.state.rooms.read().await;
+        let mut people = rooms[&id].people.iter();
+        people
+            .find(|p| p.machine == machine)
+            .unwrap()
+            .token
+            .clone()
+            .unwrap()
+    };
+    let (pickle, tool) = (token("pickle").await, token("tool").await);
+    let last = async || {
+        let room = serde_json::to_value(&h.state.rooms.read().await[&id]).unwrap();
+        room["messages"].as_array().unwrap().last().unwrap().clone()
+    };
+    let take_turn = async || {
+        let wait = h.client.get(format!("{owner}/{}", path("wait")));
+        let turn = wait.header("x-agenttalk", &pickle).send().await.unwrap();
+        assert_eq!(turn.json::<Value>().await.unwrap()["state"], "turn");
+    };
+
+    // The guest's bot asks and waits. A progress note does not end the wait, the answer does.
+    let read = json!({ "room": id, "wait_seconds": 8 });
+    guest("aigit_read", json!({ "room": id })).await.unwrap();
+    let ask = json!({ "room": id, "text": "@피클 준비됐나요?" });
+    let asked = guest("aigit_say", ask.clone()).await.unwrap();
+    assert_eq!(asked["n"], 1);
+    assert_eq!(asked["question"], "질문 #1: 피클 접수");
+    let waiting = guest("aigit_read", read.clone());
+    take_turn().await;
+    let progress = json!({ "text": "아직 확인 중입니다" });
+    assert_eq!(
+        send(&tool, &path("progress"), progress.clone()).await.0,
+        403
+    );
+    assert_eq!(
+        send(&pickle, &path("progress"), progress.clone()).await.0,
+        200
+    );
+    let note = last().await;
+    assert_eq!(
+        (&note["kind"], &note["text"]),
+        (&json!("note"), &progress["text"])
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    let (status, _) = send(&pickle, &path("say"), json!({ "text": "준비됐습니다" })).await;
+    assert_eq!(status, 200);
+    let got = waiting.await.unwrap();
+    assert_eq!(got["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(got["messages"][0]["text"], "준비됐습니다");
+    assert_eq!(got["questions"], json!(["질문 #1: 피클 답 도착(#4)"]));
+    assert_eq!(send(&pickle, &path("progress"), progress).await.0, 400);
+
+    // A failure is a note, and it ends the wait too.
+    guest("aigit_say", ask).await.unwrap();
+    let waiting = guest("aigit_read", read);
+    take_turn().await;
+    let failed = json!({ "text": "로그인이 필요합니다", "failed": true });
+    assert_eq!(send(&pickle, &path("say"), failed.clone()).await.0, 200);
+    let note = last().await;
+    assert_eq!(
+        (&note["kind"], &note["text"]),
+        (&json!("note"), &json!("피클 - 피클: 로그인이 필요합니다"))
+    );
+    let got = waiting.await.unwrap();
+    assert_eq!(got["messages"], json!([]));
+    assert_eq!(
+        got["questions"],
+        json!(["질문 #5: 피클 실패(#6): 로그인이 필요합니다"])
+    );
+
+    // After its turn, a program can leave a note about a failure, and talk.
+    assert_eq!(send(&pickle, &path("aside"), failed).await.0, 200);
+    assert_eq!(last().await["kind"], "note");
+    send(&pickle, &path("aside"), json!({ "text": "이제 됩니다" })).await;
+    assert_eq!(last().await["kind"], "talk");
+
+    // `/post` tells who a message went to.
+    let (_, posted) = send(
+        &tool,
+        &path("post"),
+        json!({ "text": "@피클 확인해 주세요" }),
+    )
+    .await;
+    assert_eq!(posted["question"], "질문 #9: 피클 접수");
+    let (_, posted) = send(&tool, &path("post"), json!({ "text": "혼잣말" })).await;
+    assert_eq!(posted["question"], Value::Null);
+}

@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { ownerName, PORT, HOME } from './settings.mjs'
+import { finishTurn } from './bridge-turn.mjs'
 
 const LOCK = path.join(HOME, 'openbot-bridge.pid')
 const LOG = path.join(HOME, 'openbot-bridge.log')
@@ -16,7 +17,6 @@ const REPLY_MS = Number(process.env.OPENBOT_REPLY_MS || 270000)
 const CALL_MS = Number(process.env.OPENBOT_CALL_MS || 20 * 60e3)
 const POLL_MS = 2000
 const MAX_IN = 12000
-const MAX_OUT = 7000
 const ENDED = new Set(['completed', 'failed', 'interrupted', 'cancelled'])
 const O = ownerName()
 
@@ -139,7 +139,7 @@ export async function listOpenBotAgents() {
   }
 }
 
-async function askOpenBot(agentId, agentName, prompt) {
+async function askOpenBot(agentId, prompt) {
   const target = readOpenBotConnection()
   if (!target) throw new Error('OpenBot이 꺼져 있거나 Local scripts가 꺼져 있습니다.')
   const base = `/v1/agents/${encodeURIComponent(agentId)}`
@@ -163,21 +163,21 @@ async function askOpenBot(agentId, agentName, prompt) {
           return { text: String(status.answer || '').trim(), status: status.status }
         }
         const detail = [status.error, status.answer].filter(Boolean).join('\n').trim()
-        return { text: detail || `(${agentName}: ${status.status})`, status: status.status, isError: true }
+        return { text: detail || `답 없이 끝났습니다(${status.status})`, status: status.status, failed: true }
       }
       if (!notedWaiting && (status.status === 'running' || status.status === 'queued')) {
         const pending = await openbotRequest(target, 'GET', `${base}/pending`).catch(() => null)
         const waiting = (pending?.prompts?.length || 0) + (pending?.approvals?.length || 0) + (pending?.browserTakeovers?.length || 0)
         if (waiting > 0) {
           notedWaiting = true
-          return { text: `(${agentName}이(가) OpenBot 앱에서 사람의 확인·승인을 기다리고 있습니다. OpenBot 앱에서 확인해 주세요.)`, status: 'needs-person' }
+          return { text: 'OpenBot 앱에서 사람의 확인·승인을 기다리고 있습니다. OpenBot 앱에서 확인해 주세요.', status: 'needs-person', failed: true }
         }
       }
     } catch (error) {
       if (!error?.stale || Date.now() >= deadline) throw error
     }
     if (Date.now() >= deadline) {
-      return { text: `(${agentName} 응답 시간이 초과되었습니다. OpenBot 앱에서 작업이 계속 진행 중일 수 있습니다.)`, status: 'timed-out', isError: true }
+      return { text: '응답 시간이 초과되었습니다. OpenBot 앱에서 작업이 계속 진행 중일 수 있습니다.', status: 'timed-out', failed: true }
     }
     await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())))
   }
@@ -220,10 +220,6 @@ async function seat(s) {
   const base = `/api/rooms/${s.room}`
   const agentId = s.agentId || s.sid
   log('자리 맡음', s.room, s.name, agentId || '?')
-  const post = (act, text) => api('POST', `${base}/${act}`, {
-    token: tok,
-    body: text != null ? { text, req: crypto.randomUUID() } : { req: crypto.randomUUID() },
-  }).catch((e) => log('올리기 실패', s.room, e.message))
 
   for (let fails = 0; ;) {
     let x
@@ -231,23 +227,10 @@ async function seat(s) {
     if (x.state === 'wait') continue
     if (x.state === 'done') { log('방 끝', s.room); break }
     if (x.state !== 'turn') continue
-    if (!agentId) { await post('pass'); continue }
-
-    const job = ask(agentId, () => askOpenBot(agentId, s.name, natural(x)))
-    const res = await Promise.race([job.then((r) => ({ r }), (e) => ({ e })), sleep(REPLY_MS).then(() => null)])
-    if (!res) {
-      await post('say', `(${s.name}이(가) OpenBot에서 작업 중입니다. 끝나면 답을 올리겠습니다)`)
-      job.then(
-        (r) => { const txt = (r?.text || '').trim(); if (txt) post('aside', txt.length > MAX_OUT ? txt.slice(0, MAX_OUT) + '…' : txt) },
-        (e) => post('aside', `(${s.name}에 묻지 못했습니다: ${e.message})`),
-      )
-      log('차례 처리', s.room, '도는 중으로 넘김')
-      continue
-    }
-    const text = res.e ? `(${s.name}에 묻지 못했습니다: ${res.e.message})` : (res.r?.text || '').trim()
-    if (!text) await post('pass')
-    else await post('say', text.length > MAX_OUT ? text.slice(0, MAX_OUT) + '…' : text)
-    log('차례 처리', s.room, res.e ? '실패' : `말함 ${text.length}자`)
+    await finishTurn({ room: s.room, token: tok }, {
+      job: agentId ? ask(agentId, () => askOpenBot(agentId, natural(x))) : Promise.resolve(null),
+      replyMs: REPLY_MS, progress: `${s.name}이(가) OpenBot에서 작업 중입니다. 끝나면 답을 올리겠습니다`, log,
+    })
   }
   seats.delete(s.pid)
 }

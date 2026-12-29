@@ -8,16 +8,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn, execFile } from 'node:child_process'
-import crypto from 'node:crypto'
 import { ownerName, PORT, HOME } from './settings.mjs'
+import { finishTurn } from './bridge-turn.mjs'
 
 const LOCK = path.join(HOME, 'aside-bridge.pid')
 const LOG = path.join(HOME, 'aside-bridge.log')
 const ROOMS = path.join(HOME, 'aside-rooms.json')   // 「새 대화」로 연 방 → 어사이드 세션 id
 const ASIDE = process.env.ASIDE_BIN || path.join(os.homedir(), '.local/bin/aside')
-const REPLY_MS = Number(process.env.ASIDE_REPLY_MS || 270000)   // 방 차례 시간(5분)보다 짧게. 넘기면 차례는 돌려주고 답은 나중에 올린다
+const REPLY_MS = Number(process.env.ASIDE_REPLY_MS || 270000)   // 방 차례 시간(5분)보다 짧게. 넘기면 작업 중이라고 알리고 계속 기다린다
 const CALL_MS = 20 * 60e3   // exec 한 번을 기다리는 최대 시간
-const MAX_IN = 6000, MAX_OUT = 5800
+const MAX_IN = 6000
 const O = ownerName()
 const RULE = `[에이지트 대화방에서 온 글]
 이 글은 ${O}의 크루들이 함께 쓰는 대화방(에이지트)에서 왔습니다. 대화로 답해 주세요.
@@ -113,24 +113,13 @@ async function seat(s) {
       if (sid && /^\(no answer\)$|session not found/i.test(clean(r.text))) {   // 그 Aside 대화를 이어 갈 수 없음(명령줄로 만든 대화는 저장되지 않아 정리됨. 목록에는 남아 있어도 resume이 「Session not found」, 12-01 실측)
         log('어사이드 대화 없음', s.room, sid)
         if (fresh) { r = await mcp.exec(natural(x), null); if (r.sid) r.note = '(앞의 Aside 대화가 Aside에서 정리되어 새 대화로 이어 갑니다)' }
-        else r = { text: '(이 Aside 대화를 Aside에서 찾지 못했습니다. 지워졌거나 보관된 것 같습니다)', sid: null, isError: false }
+        else r = { text: '이 Aside 대화를 Aside에서 찾지 못했습니다. 지워졌거나 보관된 것 같습니다', sid: null, isError: true }
       }
       if (fresh && r.sid && r.sid !== sid) { saveRoom(s.room, r.sid); log('새 어사이드 대화 짝지음', s.room, r.sid) }
-      return r
+      if (r.isError) return { text: /\b429\b|rate_limit/.test(r.text) ? '어사이드 쪽 모델이 사용 한도에 걸려 답하지 못했습니다. 잠시 뒤 다시 보내 주세요' : clean(r.text).slice(0, 300) || '답 없이 끝났습니다', failed: true }
+      return { text: [r.note, clean(r.text)].filter(Boolean).join('\n\n') }
     })
-    const t = await Promise.race([job.then((r) => ({ r }), (e) => ({ e })), sleep(REPLY_MS).then(() => null)])
-    try {
-      if (!t) {   // 아직 일하는 중: 차례는 돌려주고, 끝나면 답을 따로 올린다
-        await api('POST', `${base}/say`, { token: tok, body: { text: '(어사이드가 아직 일하는 중입니다. 끝나면 답을 올리겠습니다)', req: crypto.randomUUID() } })
-        job.then(async (r) => { const out = clean(r.text); if (out) await api('POST', `${base}/aside`, { token: tok, body: { text: out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '…' : out } }); log('늦은 답 올림', s.room, `${out.length}자`) }, (e) => api('POST', `${base}/aside`, { token: tok, body: { text: `(어사이드에 묻지 못했습니다: ${e.message})` } }).catch(() => {})).catch((e) => log('늦은 답 올리기 실패', e.message))
-        log('차례 처리', s.room, '일하는 중으로 넘김'); continue
-      }
-      if (t?.r?.note) t.r.text = `${t.r.note}\n\n${t.r.text}`
-      const out = t.e ? `(어사이드에 묻지 못했습니다: ${t.e.message})` : t.r.isError ? (/\b429\b|rate_limit/.test(t.r.text) ? '(어사이드 쪽 모델이 사용 한도에 걸려 답하지 못했습니다. 잠시 뒤 다시 보내 주세요)' : '(어사이드 오류) ' + clean(t.r.text).slice(0, 300)) : clean(t.r.text)
-      if (!out.trim()) await api('POST', `${base}/pass`, { token: tok, body: { req: crypto.randomUUID() } })
-      else await api('POST', `${base}/say`, { token: tok, body: { text: out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '…' : out, req: crypto.randomUUID() } })
-      log('차례 처리', s.room, t.e ? '실패 ' + t.e.message : `말함 ${out.length}자`)
-    } catch (e) { log('올리기 실패', s.room, e.message) }
+    await finishTurn({ room: s.room, token: tok }, { job, replyMs: REPLY_MS, progress: '어사이드가 아직 일하는 중입니다. 끝나면 답을 올리겠습니다', log })
   }
   seats.delete(s.pid)
 }

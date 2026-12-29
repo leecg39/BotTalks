@@ -1,3 +1,4 @@
+use crate::asks::{Ask, AskState, set_asks};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{HOST_NAME, Message, Person, RemoteRef, Room, now_ms};
 use rand::RngCore;
@@ -11,6 +12,9 @@ pub const MAX_MSG_LEN: usize = 6000;
 pub const HOPS: u32 = 6;
 pub const DEFAULT_TURN_MS: i64 = 300_000;
 pub const DEFAULT_JOIN_MS: i64 = 600_000;
+/// How long a program may work after it reported progress.
+const BUSY_MS: i64 = 30 * 60_000;
+const MAX_WHY_LEN: usize = 500;
 
 pub fn rid(bytes_len: usize) -> String {
     let mut buf = vec![0u8; bytes_len];
@@ -89,6 +93,7 @@ pub fn post(
         src: None,
         card: None,
         scheduled_for: None,
+        asks: Vec::new(),
         extra: BTreeMap::new(),
     });
     Ok(())
@@ -129,6 +134,8 @@ pub fn new_chat(who: Vec<NewChatMember>) -> Room {
                 mcp_read: None,
                 web_read: None,
                 pushed_at: None,
+                busy_until: None,
+                lost_note: None,
                 extra: BTreeMap::new(),
             }
         })
@@ -252,6 +259,8 @@ where
         mcp_read: None,
         web_read: None,
         pushed_at: None,
+        busy_until: None,
+        lost_note: None,
         extra: BTreeMap::new(),
     });
     if room.status == "done" {
@@ -334,13 +343,62 @@ pub fn activate(room: &mut Room, id: &str) {
     }
     room.queue.retain(|x| x != id);
     ensure_active(room).insert(id.to_string(), now_ms());
+    if let Some(p) = person_mut(room, id) {
+        p.lost_note = None;
+    }
     sync_turn(room);
 }
 
+fn person_mut<'a>(room: &'a mut Room, pid: &str) -> Option<&'a mut Person> {
+    room.people.iter_mut().find(|p| p.id == pid)
+}
+
+/// Whether `pid` gets this message in a turn. A settled question is never handed over again.
+fn is_for(m: &Message, pid: &str) -> bool {
+    m.kind != "note"
+        && m.kind != "card"
+        && m.by.as_deref() != Some(pid)
+        && (m.scheduled_for.is_none() || m.scheduled_for.as_deref() == Some(pid))
+        && !m.asks.iter().any(|a| a.to == pid && !a.is_open())
+}
+
+/// Wakes `ids` for the message at `idx`. With `hops` only up to the limit.
+fn wake(room: &mut Room, idx: usize, ids: Vec<String>, hops: bool) {
+    for id in ids {
+        let state = if hops && room.hops >= HOPS {
+            AskState::Failed {
+                n: None,
+                why: format!("봇끼리 이어 부르기 한도({HOPS}번)를 넘어 보내지 않았습니다"),
+            }
+        } else {
+            room.hops += u32::from(hops);
+            activate(room, &id);
+            AskState::Accepted
+        };
+        room.messages[idx].asks.push(Ask::new(id, state));
+    }
+}
+
+/// Ends a turn. The next one starts only when there is a message that was not handed over yet.
 fn done_turn(room: &mut Room, pid: &str) {
     ensure_active(room).remove(pid);
-    if room.queue.iter().any(|x| x == pid) {
+    let mut given = 0;
+    if let Some(p) = person_mut(room, pid) {
+        p.pushed_at = None;
+        p.busy_until = None;
+        given = p.given;
+    }
+    let mut fresh = room.messages.iter().skip(given).filter(|m| is_for(m, pid));
+    // A turn can end before its question was read. That question still waits.
+    let again = if room.queue.iter().any(|x| x == pid) {
+        fresh.next().is_some()
+    } else {
+        fresh.any(|m| m.asks.iter().any(|a| a.to == pid))
+    };
+    if again {
         activate(room, pid);
+    } else {
+        room.queue.retain(|x| x != pid);
     }
     sync_turn(room);
 }
@@ -459,9 +517,7 @@ pub fn chat_tell(
             .collect()
     };
     room.hops = 0;
-    for id in ids {
-        activate(room, &id);
-    }
+    wake(room, room.messages.len() - 1, ids, false);
     Ok(())
 }
 
@@ -483,16 +539,76 @@ pub fn chat_say(room: &mut Room, pid: &str, text: &str) -> CoreResult<()> {
         p.strikes = 0;
         p.error = None;
     }
+    let n = room.messages.len();
+    set_asks(room, &AskState::Answered { n }, working(pid));
     done_turn(room, pid);
     let mentioned: Vec<String> = called(room, text)
         .into_iter()
         .filter(|id| id != pid && is_turnable(room, id))
         .collect();
-    for id in mentioned {
-        if room.hops < HOPS {
-            room.hops += 1;
-            activate(room, &id);
-        }
+    wake(room, n - 1, mentioned, true);
+    Ok(())
+}
+
+fn working(pid: &str) -> impl Fn(&Ask) -> bool {
+    move |a| a.to == pid && a.state == AskState::Working
+}
+
+/// Ends a turn that brought no answer. A note tells the reason, so it is never taken for one.
+pub fn chat_fail(room: &mut Room, pid: &str, why: &str) -> CoreResult<()> {
+    if !ensure_active(room).contains_key(pid) {
+        return Err(CoreError::bad("지금은 차례가 아닙니다"));
+    }
+    let mut why = why.trim().to_string();
+    if why.is_empty() {
+        why = "답을 받지 못했습니다".to_string();
+    } else if why.chars().count() > MAX_WHY_LEN {
+        why = why.chars().take(MAX_WHY_LEN).collect::<String>() + "…";
+    }
+    let pname = person_mut(room, pid)
+        .map(|p| p.name.clone())
+        .ok_or_else(|| CoreError::not_found("없는 참가자"))?;
+    post(room, "안내", &format!("{pname}: {why}"), "note", None)?;
+    let failed = AskState::Failed {
+        n: Some(room.messages.len()),
+        why: why.clone(),
+    };
+    set_asks(room, &failed, working(pid));
+    if let Some(p) = person_mut(room, pid) {
+        p.seen = p.given;
+        p.strikes = 0;
+        p.error = Some(why);
+    }
+    done_turn(room, pid);
+    Ok(())
+}
+
+/// Tells that the agent still works. Its turn goes on.
+pub fn chat_progress(room: &mut Room, pid: &str, text: &str) -> CoreResult<()> {
+    if !ensure_active(room).contains_key(pid) {
+        return Err(CoreError::bad("지금은 차례가 아닙니다"));
+    }
+    post(room, "안내", text, "note", None)?;
+    if let Some(p) = person_mut(room, pid) {
+        p.busy_until = Some(now_ms() + BUSY_MS);
+    }
+    Ok(())
+}
+
+/// Talk outside a turn. It answers the last turn when that one was lost to a time limit.
+pub fn chat_late(room: &mut Room, pid: &str, text: &str) -> CoreResult<()> {
+    let pname = person_mut(room, pid)
+        .map(|p| p.name.clone())
+        .ok_or_else(|| CoreError::not_found("없는 참가자"))?;
+    post(room, pname, text, "talk", Some(pid.to_string()))?;
+    let n = room.messages.len();
+    if let Some(p) = person_mut(room, pid)
+        && let Some(lost) = p.lost_note.take()
+    {
+        p.error = None;
+        set_asks(room, &AskState::Answered { n }, |a| {
+            a.to == pid && matches!(a.state, AskState::Failed { n: Some(note), .. } if note == lost)
+        });
     }
     Ok(())
 }
@@ -504,7 +620,7 @@ pub enum WakeMode {
     Full,
 }
 
-pub fn chat_post(room: &mut Room, pid: &str, text: &str, wake: WakeMode) -> CoreResult<()> {
+pub fn chat_post(room: &mut Room, pid: &str, text: &str, mode: WakeMode) -> CoreResult<()> {
     let p = room
         .people
         .iter()
@@ -537,21 +653,13 @@ pub fn chat_post(room: &mut Room, pid: &str, text: &str, wake: WakeMode) -> Core
         .into_iter()
         .filter(|id| id != pid && is_turnable(room, id))
         .collect();
-    match wake {
+    let idx = room.messages.len() - 1;
+    match mode {
         WakeMode::None => {}
-        WakeMode::Hops => {
-            for id in mentioned {
-                if room.hops < HOPS {
-                    room.hops += 1;
-                    activate(room, &id);
-                }
-            }
-        }
+        WakeMode::Hops => wake(room, idx, mentioned, true),
         WakeMode::Full => {
             room.hops = 0;
-            for id in mentioned {
-                activate(room, &id);
-            }
+            wake(room, idx, mentioned, false);
         }
     }
     Ok(())
@@ -565,7 +673,7 @@ pub fn chat_pass(room: &mut Room, pid: &str) -> CoreResult<()> {
         p.seen = p.given;
         p.strikes = 0;
     }
-    room.queue.retain(|x| x != pid);
+    set_asks(room, &AskState::Passed, working(pid));
     done_turn(room, pid);
     Ok(())
 }
@@ -596,9 +704,20 @@ pub fn chat_leave(room: &mut Room, pid: &str, why: &str) {
     p.state = "left".to_string();
     let pname = p.name.clone();
     let _ = post(room, "안내", &format!("{pname} {why}"), "note", None);
+    fail_open(room, Some(pid), why);
     room.queue.retain(|x| x != pid);
-    ensure_active(room).remove(pid);
-    sync_turn(room);
+    done_turn(room, pid);
+}
+
+/// Closes every open question to `pid`, or to anyone, with the note that was just posted.
+fn fail_open(room: &mut Room, pid: Option<&str>, why: &str) {
+    let failed = AskState::Failed {
+        n: Some(room.messages.len()),
+        why: why.to_string(),
+    };
+    set_asks(room, &failed, |a| {
+        a.is_open() && pid.is_none_or(|pid| a.to == pid)
+    });
 }
 
 pub fn chat_tick(room: &mut Room, now: i64, join_ms: i64, turn_ms: i64) -> bool {
@@ -626,42 +745,39 @@ pub fn chat_tick(room: &mut Room, now: i64, join_ms: i64, turn_ms: i64) -> bool 
             .map(|p| p.state == "invited")
             .unwrap_or(false);
         if is_invited && now - handed_or_created > join_ms {
+            let why = "초대에 답이 없음";
             let mut pname = String::new();
             if let Some(p) = room.people.iter_mut().find(|p| p.id == id) {
                 p.state = "absent".to_string();
-                p.error = Some("초대에 답이 없음".to_string());
+                p.error = Some(why.to_string());
                 pname = p.name.clone();
             }
             if !pname.is_empty() {
-                let _ = post(
-                    room,
-                    "안내",
-                    &format!("{pname} 초대에 답이 없음"),
-                    "note",
-                    None,
-                );
+                let _ = post(room, "안내", &format!("{pname} {why}"), "note", None);
+                fail_open(room, Some(&id), why);
             }
             room.queue.retain(|x| x != &id);
             changed = true;
         }
     }
+    // A job of this server ends by its own limit, and a program that reported progress works on.
+    let kept: HashSet<String> = room
+        .people
+        .iter()
+        .filter(|p| p.busy_until.is_some_and(|until| until > now) || owned_turn(room, p))
+        .map(|p| p.id.clone())
+        .collect();
     let expired: Vec<String> = ensure_active(room)
         .iter()
-        .filter_map(|(id, at)| {
-            if now - *at > turn_ms {
-                Some(id.clone())
-            } else {
-                None
-            }
-        })
+        .filter(|(id, at)| now - *at > turn_ms && !kept.contains(*id))
+        .map(|(id, _)| id.clone())
         .collect();
     for id in expired {
-        ensure_active(room).remove(&id);
-        room.queue.retain(|x| x != &id);
+        let why = "차례에 답이 없음";
         let mut pname = String::new();
         if let Some(p) = room.people.iter_mut().find(|p| p.id == id) {
             p.strikes += 1;
-            p.error = Some("차례에 답이 없음".to_string());
+            p.error = Some(why.to_string());
             pname = p.name.clone();
         }
         if !pname.is_empty() {
@@ -673,12 +789,33 @@ pub fn chat_tick(room: &mut Room, now: i64, join_ms: i64, turn_ms: i64) -> bool 
                 None,
             );
         }
+        let note = room.messages.len();
+        let failed = AskState::Failed {
+            n: Some(note),
+            why: why.to_string(),
+        };
+        if set_asks(room, &failed, working(&id)) {
+            if let Some(p) = person_mut(room, &id) {
+                p.lost_note = Some(note);
+            }
+        } else {
+            // It never came for its turn, so it does not come for the next one either.
+            fail_open(room, Some(&id), why);
+            room.queue.retain(|x| x != &id);
+        }
+        done_turn(room, &id);
         changed = true;
     }
     if changed {
         sync_turn(room);
     }
     changed
+}
+
+/// Whether a job of the server has the turn of `p`.
+pub fn owned_turn(room: &Room, p: &Person) -> bool {
+    let at = room.active.as_ref().and_then(|active| active.get(&p.id));
+    at.is_some() && p.pushed_at.as_ref() == at
 }
 
 pub fn finish_room(room: &mut Room, note: Option<&str>) {
@@ -690,9 +827,15 @@ pub fn finish_room(room: &mut Room, note: Option<&str>) {
     if let Some(active) = room.active.as_mut() {
         active.clear();
     }
+    room.queue.clear();
+    for p in &mut room.people {
+        p.pushed_at = None;
+        p.busy_until = None;
+    }
     room.ended_at = Some(now_ms());
     if let Some(n) = note {
         let _ = post(room, "안내", n, "note", None);
+        fail_open(room, None, n);
     }
 }
 
@@ -758,12 +901,7 @@ pub fn chat_wait_for(room: &mut Room, pid: &str, owner_label: &str) -> WaitResul
         .get(seen..)
         .unwrap_or(&[])
         .iter()
-        .filter(|x| {
-            x.kind != "note"
-                && x.kind != "card"
-                && x.by.as_deref() != Some(pid)
-                && (x.scheduled_for.is_none() || x.scheduled_for.as_deref() == Some(pid))
-        })
+        .filter(|x| is_for(x, pid))
         .collect();
     let names = room
         .people
@@ -803,6 +941,9 @@ pub fn chat_wait_for(room: &mut Room, pid: &str, owner_label: &str) -> WaitResul
             .collect::<Vec<_>>()
             .join("\n\n")
     };
+    set_asks(room, &AskState::Working, |a| {
+        a.to == pid && a.state == AskState::Accepted
+    });
     WaitResult {
         state: "turn".to_string(),
         msgs: Some(msgs),
@@ -848,6 +989,8 @@ pub fn new_room(
             mcp_read: None,
             web_read: None,
             pushed_at: None,
+            busy_until: None,
+            lost_note: None,
             extra: BTreeMap::new(),
         })
         .collect();

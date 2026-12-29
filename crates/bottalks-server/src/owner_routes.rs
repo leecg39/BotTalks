@@ -15,14 +15,16 @@ use bottalks_connectors::openbot::{
     read_local_openbot_connection, test_openbot_webhook, validate_webhook_input,
 };
 use bottalks_connectors::webguest::{PRESETS, guest_of};
+use bottalks_core::asks::question_line;
 use bottalks_core::auth::write_file_atomic_600;
 use bottalks_core::error::CoreError;
 use bottalks_core::models::{Message, Person, ProfileEntry, Room, WEB_MUX, now_ms};
 use bottalks_core::room_logic::{
-    NewChatMember, WakeMode, chat_add, chat_join, chat_leave, chat_pass, chat_post, chat_say,
-    chat_tell, chat_wait_for, finish_room, meeting_begin, meeting_close, meeting_join,
-    meeting_leave, meeting_pass, meeting_reach, meeting_reinvite, meeting_resume, meeting_say,
-    meeting_tell, meeting_wait_for, new_chat, new_room, post as room_post, short_name,
+    NewChatMember, WakeMode, chat_add, chat_fail, chat_join, chat_late, chat_leave, chat_pass,
+    chat_post, chat_progress, chat_say, chat_tell, chat_wait_for, finish_room, meeting_begin,
+    meeting_close, meeting_join, meeting_leave, meeting_pass, meeting_reach, meeting_reinvite,
+    meeting_resume, meeting_say, meeting_tell, meeting_wait_for, new_chat, new_room,
+    post as room_post, short_name,
 };
 use bottalks_core::secret::{SecretString, constant_time_str_eq};
 use bottalks_core::self_chat::{AddNoteInput, SaveDraftInput, add_note, save_draft};
@@ -105,6 +107,7 @@ pub fn build_owner_router(state: Arc<AppState>) -> Router {
         // Participant turn endpoints
         .route("/api/rooms/{id}/wait", get(get_room_wait))
         .route("/api/rooms/{id}/say", post(post_room_say))
+        .route("/api/rooms/{id}/progress", post(post_room_progress))
         .route("/api/rooms/{id}/pass", post(post_room_pass))
         .route("/api/rooms/{id}/leave", post(post_room_leave))
         .route("/api/rooms/{id}/reach", post(post_room_reach))
@@ -1133,6 +1136,8 @@ fn preview_person(inp: &NewChatMember) -> Person {
         mcp_read: None,
         web_read: None,
         pushed_at: None,
+        busy_until: None,
+        lost_note: None,
         extra: BTreeMap::new(),
     }
 }
@@ -2031,6 +2036,7 @@ async fn post_room_say(
         .map(|s| s.to_string());
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
     let src = keep_src(body.get("src").cloned());
+    let failed = is_failed(&body);
 
     let saved = {
         let mut rooms = state.rooms.write().await;
@@ -2043,7 +2049,9 @@ async fn post_room_say(
         {
             return Ok(json_no_store(json!({ "ok": true })));
         }
-        if room.is_chat() {
+        if room.is_chat() && failed {
+            chat_fail(room, &pid, text)?;
+        } else if room.is_chat() {
             chat_say(room, &pid, text)?;
         } else {
             meeting_say(room, &pid, text)?;
@@ -2052,6 +2060,7 @@ async fn post_room_say(
             if is_program_machine(&p.machine)
                 && let Some(src_val) = src
                 && let Some(last) = room.messages.last_mut()
+                && last.kind != "note"
             {
                 last.src = Some(src_val);
             }
@@ -2062,6 +2071,41 @@ async fn post_room_say(
     state.save_room(&saved).await;
     state.bump_room(&saved.id).await;
     state.dispatch_turns(&saved.id).await;
+    Ok(json_no_store(json!({ "ok": true })))
+}
+
+/// A program tells that its answer failed.
+fn is_failed(body: &Value) -> bool {
+    body.get("failed").and_then(|v| v.as_bool()) == Some(true)
+}
+
+async fn post_room_progress(
+    caller: RoomCaller,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let pid = resolve_participant_id(&state, &id, &caller.raw_token).await?;
+    let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let saved = {
+        let mut rooms = state.rooms.write().await;
+        let room = rooms
+            .get_mut(&id)
+            // A program that gets a 404 ends its turn with the text, which is what a meeting needs.
+            .filter(|r| r.is_chat())
+            .ok_or_else(|| ApiError::not_found("없는 대화방"))?;
+        if !room
+            .people
+            .iter()
+            .any(|p| p.id == pid && is_program_machine(&p.machine))
+        {
+            return Err(ApiError::forbidden("권한 없음"));
+        }
+        chat_progress(room, &pid, text)?;
+        room.clone()
+    };
+    state.save_room(&saved).await;
+    state.bump_room(&saved.id).await;
     Ok(json_no_store(json!({ "ok": true })))
 }
 
@@ -2174,10 +2218,13 @@ async fn post_room_post(
         room.clone()
     };
     let n = saved.messages.len();
+    let question = question_line(&saved, &saved.messages[n - 1]);
     state.save_room(&saved).await;
     state.bump_room(&saved.id).await;
     state.dispatch_turns(&saved.id).await;
-    Ok(json_no_store(json!({ "ok": true, "n": n })))
+    Ok(json_no_store(
+        json!({ "ok": true, "n": n, "question": question }),
+    ))
 }
 
 async fn post_room_card(
@@ -2288,6 +2335,7 @@ async fn post_room_card(
                 src: None,
                 card: Some(card_val),
                 scheduled_for: None,
+                asks: Vec::new(),
                 extra: BTreeMap::new(),
             });
         }
@@ -2433,12 +2481,17 @@ async fn post_room_aside(
         if p.state == "left" {
             return Err(ApiError::forbidden("방에서 나간 참가자입니다"));
         }
-        let p_name = p.name.clone();
-        room_post(room, p_name, text, "talk", Some(pid))?;
-        if let Some(src_val) = src
-            && let Some(last) = room.messages.last_mut()
-        {
-            last.src = Some(src_val);
+        if is_failed(&body) {
+            // It comes after its turn, so there is no turn to end.
+            let note = format!("{}: {}", p.name, text.trim());
+            room_post(room, "안내", &note, "note", None)?;
+        } else {
+            chat_late(room, &pid, text)?;
+            if let Some(src_val) = src
+                && let Some(last) = room.messages.last_mut()
+            {
+                last.src = Some(src_val);
+            }
         }
         room.clone()
     };

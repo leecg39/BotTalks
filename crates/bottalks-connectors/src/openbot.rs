@@ -567,9 +567,9 @@ pub async fn list_local_openbot_agents() -> Option<Vec<LocalOpenBotAgent>> {
 
 pub const DEFAULT_OPENBOT_REPLY_MS: u64 = 270_000;
 
+/// The answer of the agent. `Err` is the reason why there is none.
 pub async fn send_local_openbot_turn(
     agent_id: &str,
-    agent_name: &str,
     prompt: &str,
     call_ms: u64,
 ) -> Result<String, String> {
@@ -694,8 +694,8 @@ pub async fn send_local_openbot_turn(
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<_>>()
                             .join("\n");
-                        return Ok(if detail.is_empty() {
-                            format!("({agent_name}: {status})")
+                        return Err(if detail.is_empty() {
+                            format!("OpenBot 작업이 끝나지 못했습니다({status})")
                         } else {
                             detail
                         });
@@ -718,9 +718,10 @@ pub async fn send_local_openbot_turn(
                             .is_some_and(|a| !a.is_empty())
                             || pv.get("hasPending").and_then(|v| v.as_bool()) == Some(true);
                         if has_pending {
-                            return Ok(format!(
-                                "({agent_name}이(가) OpenBot 앱에서 사용자 확인을 기다리고 있습니다. OpenBot 앱에서 승인해 주세요.)"
-                            ));
+                            return Err(
+                                "OpenBot 앱에서 사용자 확인을 기다리고 있습니다. OpenBot 앱에서 승인해 주세요."
+                                    .to_string(),
+                            );
                         }
                     }
                 }
@@ -746,9 +747,10 @@ pub async fn send_local_openbot_turn(
             }
         }
         if tokio::time::Instant::now() >= deadline {
-            return Ok(format!(
-                "({agent_name} 응답 시간이 초과되었습니다. OpenBot 앱에서 작업이 계속 진행 중일 수 있습니다.)"
-            ));
+            return Err(
+                "응답 시간이 초과되었습니다. OpenBot 앱에서 작업이 계속 진행 중일 수 있습니다."
+                    .to_string(),
+            );
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

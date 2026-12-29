@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { DIR, HOME, PORT } from '../settings.mjs'
+import { finishTurn } from '../bridge-turn.mjs'
 import { EgoBrowser } from './ego-browser.mjs'
 import { BROWSER_AGENTS } from './browser-agents.mjs'
 
@@ -93,7 +94,7 @@ async function ask(seat, turn) {
     if (start < 0) continue
     const reply = newText.slice(start + marker.length).replace(/^[\s*`:#-]+/, '').trim()
     if (reply !== last || busy) { last = reply; stableSince = Date.now() }
-    if (reply && !busy && Date.now() - stableSince >= 5000) return reply.slice(0, 7000)
+    if (reply && !busy && Date.now() - stableSince >= 5000) return { text: reply }
   }
   throw new Error('브라우저에서 이 차례의 답변을 확인하지 못했습니다.')
 }
@@ -116,14 +117,10 @@ async function run() {
       if (turn.state !== 'turn') continue
       const job = jobs.then(() => ask(seat, turn))
       jobs = job.catch(() => {})
-      try {
-        const text = await job
-        await api(route + '/say', seat.token, { text, req: randomUUID() })
-        console.log(`${machine} ${seat.room}: 답글 ${text.length}자`)
-      } catch (error) {
-        console.error(`${machine} ${seat.room}: ${error.message}`)
-        await api(route + '/pass', seat.token, { req: randomUUID() }).catch(() => {})
-      }
+      await finishTurn(seat, {
+        job, replyMs: 240000, progress: `${agent.label}이(가) 아직 작업 중입니다. 끝나면 답을 올리겠습니다`,
+        log: (...line) => console.log(machine, ...line),
+      })
     }
   }
   let failed = false

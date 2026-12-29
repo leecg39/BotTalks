@@ -7,8 +7,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import crypto from 'node:crypto'
 import { ownerName, PORT, HOME } from './settings.mjs'
+import { finishTurn } from './bridge-turn.mjs'
 import { EgoBrowser } from './integrations/ego-browser.mjs'
 import { uploadMuseMedia } from './integrations/muse-media.mjs'
 
@@ -217,7 +217,7 @@ function askMuse(text, room, title, click) {
     busyTurn = true
     let looked = false   // 화면에 있던 옛 대화를 본 것으로 표시했는지. 그 전에 실패했으면 혼잣말을 올리지 않는다(옛 대화가 새 말로 올라간다)
     try {
-      if (!(await ensure({ resume: true }))) return { texts: [], notes: ['(뮤즈에 로그인되어 있지 않아 답하지 못했습니다. Ego Browser에서 muse.ai에 로그인해 주세요)'] }
+      if (!(await ensure({ resume: true }))) return { texts: [], notes: [], why: '뮤즈에 로그인되어 있지 않아 답하지 못했습니다. Ego Browser에서 muse.ai에 로그인해 주세요' }
       const had = threads()[room] || (OLD_MAIN.has(room) ? 'https://muse.ai/' : null)
       await browser.run(GOTO(had || 'https://muse.ai/thread/new'))
       for (const m of await browser.run(READ)) seen.add(m.id)
@@ -230,7 +230,7 @@ function askMuse(text, room, title, click) {
       if (files.length) { try { await browser.run(ATTACH(files)); log('뮤즈에 첨부 올림', `${files.length}개`) } catch (e) { log('뮤즈 첨부 실패', e.message) } }
       let sent = true; try { if (!click) sent = await browser.run(send(first + clean)) } finally { for (const f of files) fs.rmSync(path.dirname(f), { recursive: true, force: true }) }   // 검수 낮음 1
       if (!had) { for (let i = 0; i < 10; i++) { const u = await browser.run('return mp.url()'); if (/\/thread\/(?!new)[^/?#]+/.test(u)) { saveThread(room, u); log('뮤즈 사이드 채팅 짝지음', room, u); break } await sleep(1500) } }
-      if (!sent) return { texts: [], notes: ['(뮤즈에 보내지 못했습니다: 입력 칸이 비워지지 않음)'] }
+      if (!sent) return { texts: [], notes: [], why: '뮤즈에 보내지 못했습니다: 입력 칸이 비워지지 않음' }
       const t0 = Date.now(); let lastKey = '', since = Date.now(), fresh = []
       while (Date.now() - t0 < REPLY_MS) {
         await sleep(2500)
@@ -243,9 +243,9 @@ function askMuse(text, room, title, click) {
       for (const m of fresh) seen.add(m.id)
       const texts = [], src = []
       for (const m of fresh) { const t = await render(m); if (t) { texts.push(t); src.push({ id: m.id, n: m.acts?.length || 0 }) } }
-      const notes = Date.now() - t0 >= REPLY_MS ? [`(뮤즈 답이 ${REPLY_MS / 1000}초 안에 끝나지 않아 여기까지 올립니다)`] : []
-      return { texts, notes, src }
-    } catch (e) { log('뮤즈 묻기 실패', e.message); return { texts: [], notes: [`(뮤즈에 묻지 못했습니다: ${e.message})`] } }
+      const late = Date.now() - t0 >= REPLY_MS
+      return { texts, notes: late ? [`(뮤즈 답이 ${REPLY_MS / 1000}초 안에 끝나지 않아 여기까지 올립니다)`] : [], src, why: late && `${REPLY_MS / 1000}초 안에 답하지 않았습니다` }
+    } catch (e) { log('뮤즈 묻기 실패', e.message); return { texts: [], notes: [], why: `뮤즈에 묻지 못했습니다: ${e.message}` } }
     finally { busyTurn = false; lastTurnAt = looked ? Date.now() : 0 }
   })
   chain = job.catch(() => {})
@@ -265,22 +265,11 @@ async function seat(s) {
     const r = rooms.get(s.room); r.at = Date.now()
     if (Array.isArray(x.msgs) && x.msgs.some((m) => m.from === 'owner')) { r.own = Date.now(); focus = s.room }   // 방 주인 글이 든 방이 일하는 방
     const one = Array.isArray(x.msgs) && x.msgs.length === 1 && x.msgs[0].from === 'owner' && x.msgs[0].ctx?.kind === 'act' ? x.msgs[0].ctx : null
-    let t = await askMuse(natural(x), s.room, s.topic, one)
-    if (t.fallback) t = await askMuse(natural(x), s.room, s.topic)
-    const out = [t.texts.join('\n\n'), ...t.notes].filter(Boolean).join('\n\n').trim()
-    try {
-      if (!t.texts.length && !t.notes.length) await api('POST', `${base}/pass`, { token: tok, body: { req: crypto.randomUUID() } })
-      else await api('POST', `${base}/say`, { token: tok, body: { text: out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '…' : out, req: crypto.randomUUID(), src: t.src || [] } })
-      log('차례 처리', s.room, t.texts.length ? `말함 ${out.length}자` : '넘김', t.notes.join(' '))
-    } catch (e) {
-      if (out && e.message.startsWith('지금은 차례가 아닙니다')) {
-        try {
-          await api('POST', `${base}/aside`, { token: tok, body: { text: out.slice(0, MAX_OUT), src: t.src || [] } })
-          log('시간이 지난 뮤즈 답 올림', s.room)
-          continue
-        } catch (error) { log('올리기 실패', s.room, error.message) }
-      } else log('올리기 실패', s.room, e.message)
-    }
+    const job = askMuse(natural(x), s.room, s.topic, one).then((t) => t.fallback ? askMuse(natural(x), s.room, s.topic) : t)
+    await finishTurn({ room: s.room, token: tok }, {
+      job: job.then((t) => t.texts.length ? { text: [...t.texts, ...t.notes].join('\n\n'), src: t.src } : { text: t.why, failed: true }),
+      replyMs: REPLY_MS + 30000, progress: '뮤즈가 아직 작업 중입니다. 끝나면 답을 올리겠습니다', log,
+    })
   }
   seats.delete(s.pid); rooms.delete(s.room); if (focus === s.room) focus = null
 }

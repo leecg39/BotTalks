@@ -1,4 +1,4 @@
-use bottalks_core::room_logic::TurnMsg;
+use bottalks_core::room_logic::{MAX_MSG_LEN, TurnMsg};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -13,7 +13,8 @@ use tokio::sync::Mutex;
 pub const DEFAULT_REPLY_MS: u64 = 240_000;
 pub const DEFAULT_CALL_MS: u64 = 15 * 60 * 1000;
 pub const MAX_PROMPT_IN: usize = 12_000;
-pub const MAX_REPLY_OUT: usize = 7_000;
+/// With the mark for the cut, a clipped reply still fits in a message.
+pub const MAX_REPLY_OUT: usize = MAX_MSG_LEN - 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -527,19 +528,10 @@ impl CliRunner {
             } else {
                 stdout.trim().to_string()
             };
-            if text.is_empty() && code != Some(0) && !stderr.trim().is_empty() {
+            if text.is_empty() && code != Some(0) {
                 return ToolRunResult {
                     text: String::new(),
-                    error: Some(
-                        stderr
-                            .trim()
-                            .lines()
-                            .last()
-                            .unwrap_or("")
-                            .chars()
-                            .take(200)
-                            .collect(),
-                    ),
+                    error: Some(exit_error(code, &stderr)),
                     timed_out: false,
                 };
             }
@@ -568,19 +560,10 @@ impl CliRunner {
             };
         }
         let text = stdout.trim().to_string();
-        if text.is_empty() && code != Some(0) && !stderr.trim().is_empty() {
+        if text.is_empty() && code != Some(0) {
             return ToolRunResult {
                 text: String::new(),
-                error: Some(
-                    stderr
-                        .trim()
-                        .lines()
-                        .last()
-                        .unwrap_or("")
-                        .chars()
-                        .take(200)
-                        .collect(),
-                ),
+                error: Some(exit_error(code, &stderr)),
                 timed_out: false,
             };
         }
@@ -590,6 +573,16 @@ impl CliRunner {
             timed_out: false,
         }
     }
+}
+
+fn exit_error(code: Option<i32>, stderr: &str) -> String {
+    stderr.trim().lines().last().map_or_else(
+        || match code {
+            Some(code) => format!("답 없이 끝났습니다(종료 코드 {code})"),
+            None => "답 없이 멈췄습니다".to_string(),
+        },
+        |line| line.chars().take(200).collect(),
+    )
 }
 
 pub fn clip_reply(text: &str) -> String {

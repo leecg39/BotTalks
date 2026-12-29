@@ -19,11 +19,13 @@ use bottalks_core::auth::{AuthTokens, write_file_atomic_600};
 use bottalks_core::config::{AppConfig, AppPaths, MachineConfig, load_config, owner_name};
 use bottalks_core::error::CoreError;
 use bottalks_core::models::{
-    Message, PeerMachine, PeerSession, Person, ProfileEntry, Room, SelfChatState, WEB_MUX, now_ms,
+    Message, PeerMachine, PeerSession, Person, ProfileEntry, RemoteRef, Room, SelfChatState,
+    WEB_MUX, now_ms,
 };
 use bottalks_core::room_logic::{
-    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, called, chat_join, chat_leave, chat_pass, chat_say,
-    chat_tick, chat_wait_for, meeting_tick, normalize_name, post, short_name,
+    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, called, chat_fail, chat_join, chat_late, chat_leave,
+    chat_pass, chat_progress, chat_say, chat_tick, chat_wait_for, meeting_tick, normalize_name,
+    owned_turn, short_name,
 };
 use bottalks_core::secret::SecretString;
 use bottalks_core::store::Store;
@@ -39,6 +41,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -209,6 +212,45 @@ impl MobilePresence {
     }
 }
 
+/// What answers a turn in this server.
+enum Runner {
+    Remote(Option<MachineConfig>, RemoteRef),
+    /// A tool id, such as `claude`.
+    Tool(String),
+    /// An OpenBot agent id.
+    OpenBot(String),
+}
+
+struct TurnJob {
+    reply_ms: u64,
+    /// What the room hears when the job takes longer than that.
+    progress: String,
+    job: Pin<Box<dyn Future<Output = TurnEnd> + Send>>,
+}
+
+enum TurnEnd {
+    Answer(String),
+    /// The agent had nothing to say.
+    Silent,
+    Failed(String),
+}
+
+impl TurnEnd {
+    fn said(text: &str) -> Self {
+        match text.trim() {
+            "" => Self::Silent,
+            text => Self::Answer(clip_reply(text)),
+        }
+    }
+}
+
+fn env_ms(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+
 pub struct AppState {
     pub paths: AppPaths,
     pub(crate) t3: crate::t3_routes::Development,
@@ -289,8 +331,15 @@ impl AppState {
             }
             if let Some(ref mut active) = r.active {
                 let now = now_ms();
-                for v in active.values_mut() {
-                    *v = now;
+                for (id, at) in active.iter_mut() {
+                    // The turn of a dead job keeps its time: `fail_lost_turns` knows it by that.
+                    if !r
+                        .people
+                        .iter()
+                        .any(|p| p.id == *id && p.pushed_at == Some(*at))
+                    {
+                        *at = now;
+                    }
                 }
             }
             for p in &mut r.people {
@@ -1805,17 +1854,16 @@ impl AppState {
     pub fn dispatch_turns<'a>(
         self: &'a Arc<Self>,
         room_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             self.dispatch_turns_impl(room_id).await;
         })
     }
 
     async fn dispatch_turns_impl(self: &Arc<Self>, room_id: &str) {
-        let mut tasks_remote = Vec::new();
-        let mut tasks_tool = Vec::new();
-        let mut tasks_local_ob = Vec::new();
+        let mut turns = Vec::new();
         let owner_lbl = self.owner_label().await;
+        let machines = self.machines.read().await.clone();
 
         {
             let mut rooms = self.rooms.write().await;
@@ -1856,90 +1904,36 @@ impl AppState {
                 let Some(idx) = room.people.iter().position(|p| p.id == pid) else {
                     continue;
                 };
-                if room.people[idx].state == "left" || room.people[idx].pushed_at == Some(at) {
+                let p = &room.people[idx];
+                if p.state == "left" || p.pushed_at == Some(at) {
                     continue;
                 }
-
-                // Remote SSH agent (OpenBot or CLI tool)
-                if let Some(remote_ref) = room.people[idx].remote.clone() {
-                    if room.people[idx].state == "invited" {
-                        room.people[idx].state = "joined".to_string();
-                    }
-                    room.people[idx].pushed_at = Some(at);
-                    let turn = chat_wait_for(room, &pid, &owner_lbl);
-                    if turn.state == "turn" {
-                        let prompt = format_remote_prompt(
-                            turn.msgs.as_deref(),
-                            turn.text.as_deref(),
-                            &owner_lbl,
-                        );
-                        tasks_remote.push((
-                            pid.clone(),
-                            room.people[idx].machine.clone(),
-                            room.people[idx].name.clone(),
-                            remote_ref,
-                            prompt,
-                        ));
-                        touched = true;
-                    }
-                    continue;
-                }
-
-                // Built-in local CLI tool runner (machine == "toolrun")
-                if self.enable_builtin_runners && room.people[idx].machine == TOOL {
-                    if room.people[idx].state == "invited" {
-                        room.people[idx].state = "joined".to_string();
-                    }
-                    room.people[idx].pushed_at = Some(at);
-                    let turn = chat_wait_for(room, &pid, &owner_lbl);
-                    if turn.state == "turn" {
-                        let tool_id = room.people[idx]
-                            .harness
-                            .clone()
-                            .unwrap_or_else(|| "claude".to_string());
-                        let prompt = format_tool_prompt(
-                            &owner_lbl,
-                            turn.msgs.as_deref(),
-                            turn.text.as_deref(),
-                        );
-                        tasks_tool.push((
-                            pid.clone(),
-                            room.people[idx].name.clone(),
-                            tool_id,
-                            prompt,
-                        ));
-                        touched = true;
-                    }
-                    continue;
-                }
-
-                // Built-in local OpenBot Local Scripts runner (machine == "openbot")
-                if self.enable_builtin_runners
-                    && room.people[idx].machine == OPENBOT
-                    && read_local_openbot_connection().is_some()
+                let runner = if let Some(remote) = p.remote.clone() {
+                    let machine = machines.iter().find(|m| m.id == p.machine).cloned();
+                    Runner::Remote(machine, remote)
+                } else if self.enable_builtin_runners && p.machine == TOOL {
+                    Runner::Tool(p.harness.clone().unwrap_or_else(|| "claude".to_string()))
+                } else if local_ob_ready
+                    && p.machine == OPENBOT
+                    && let Some(agent_id) = p.session_id.clone()
                 {
-                    if room.people[idx].state == "invited" {
-                        room.people[idx].state = "joined".to_string();
-                    }
-                    room.people[idx].pushed_at = Some(at);
-                    let turn = chat_wait_for(room, &pid, &owner_lbl);
-                    if turn.state == "turn"
-                        && let Some(agent_id) = room.people[idx].session_id.clone()
-                    {
-                        let prompt = format_remote_prompt(
-                            turn.msgs.as_deref(),
-                            turn.text.as_deref(),
-                            &owner_lbl,
-                        );
-                        tasks_local_ob.push((
-                            pid.clone(),
-                            room.people[idx].name.clone(),
-                            agent_id,
-                            prompt,
-                        ));
-                        touched = true;
-                    }
+                    Runner::OpenBot(agent_id)
+                } else {
+                    continue;
+                };
+                let name = p.name.clone();
+                let turn = chat_wait_for(room, &pid, &owner_lbl);
+                if turn.state != "turn" {
+                    continue;
                 }
+                room.people[idx].pushed_at = Some(at);
+                touched = true;
+                let (msgs, text) = (turn.msgs.as_deref(), turn.text.as_deref());
+                let prompt = match runner {
+                    Runner::Tool(_) => format_tool_prompt(&owner_lbl, msgs, text),
+                    _ => format_remote_prompt(msgs, text, &owner_lbl),
+                };
+                turns.push((pid, at, self.turn_job(runner, &name, prompt)));
             }
             if touched {
                 let clone = room.clone();
@@ -1948,337 +1942,156 @@ impl AppState {
             }
         }
 
-        // Spawn remote SSH tasks
-        for (pid, machine_id, agent_name, remote_ref, prompt) in tasks_remote {
+        for (pid, at, turn) in turns {
             let state = self.clone();
             let rid = room_id.to_string();
-            let job = self.updater.agent_jobs.clone();
+            let busy = self.updater.agent_jobs.clone();
             tokio::spawn(async move {
-                let _job = job;
-                let machine_opt = state
-                    .machines
-                    .read()
-                    .await
-                    .iter()
-                    .find(|m| m.id == machine_id)
-                    .cloned();
-                let Some(machine) = machine_opt else {
-                    state
-                        .finish_agent_turn(
-                            &rid,
-                            &pid,
-                            Some(format!("({agent_name}: 원격 서버 설정을 찾지 못했습니다)")),
-                        )
-                        .await;
-                    return;
-                };
-                let call_ms = std::env::var("AGENTTALK_REMOTE_CALL_MS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(DEFAULT_REMOTE_CALL_MS);
-                let reply_ms = std::env::var("AGENTTALK_REMOTE_REPLY_MS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(DEFAULT_REMOTE_REPLY_MS);
-                let runner = state.remote_runner.clone();
-                let m_label = machine.label.clone();
-                let agent_name_run = agent_name.clone();
-                let fut = async move {
-                    runner
-                        .run_remote_turn(&machine, &remote_ref, &agent_name_run, &prompt, call_ms)
-                        .await
-                };
-                let mut handle = tokio::spawn(fut);
-                match tokio::time::timeout(Duration::from_millis(reply_ms), &mut handle).await {
-                    Ok(Ok(Ok(out))) => {
-                        let txt = out.text.trim().to_string();
-                        state
-                            .finish_agent_turn(
-                                &rid,
-                                &pid,
-                                if txt.is_empty() {
-                                    None
-                                } else {
-                                    Some(clip_reply(&txt))
-                                },
-                            )
-                            .await;
-                    }
-                    Ok(Ok(Err(e))) => {
-                        state
-                            .finish_agent_turn(
-                                &rid,
-                                &pid,
-                                Some(clip_reply(&format!(
-                                    "({agent_name}에 묻지 못했습니다: {e})"
-                                ))),
-                            )
-                            .await;
-                    }
-                    Ok(Err(_)) => {
-                        state.finish_agent_turn(&rid, &pid, None).await;
-                    }
-                    Err(_) => {
-                        state
-                            .finish_agent_turn(
-                                &rid,
-                                &pid,
-                                Some(format!(
-                                    "({agent_name}이(가) {m_label}에서 작업 중입니다. 끝나면 답을 올리겠습니다)"
-                                )),
-                            )
-                            .await;
-                        match handle.await {
-                            Ok(Ok(out)) => {
-                                let txt = out.text.trim().to_string();
-                                if !txt.is_empty() {
-                                    state.post_aside_talk(&rid, &pid, &clip_reply(&txt)).await;
-                                }
-                            }
-                            Ok(Err(e)) => {
-                                state
-                                    .post_aside_talk(
-                                        &rid,
-                                        &pid,
-                                        &clip_reply(&format!(
-                                            "({agent_name}에 묻지 못했습니다: {e})"
-                                        )),
-                                    )
-                                    .await;
-                            }
-                            Err(_) => {}
-                        }
-                    }
-                }
+                let _busy = busy;
+                state.drive_turn(rid, pid, at, turn).await;
             });
         }
+    }
 
-        // Spawn local CLI tool tasks
-        for (pid, agent_name, tool_id, prompt) in tasks_tool {
-            let state = self.clone();
-            let rid = room_id.to_string();
-            let job = self.updater.agent_jobs.clone();
-            tokio::spawn(async move {
-                let _job = job;
-                let call_ms = std::env::var("TOOL_CALL_MS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(DEFAULT_CALL_MS);
-                let reply_ms = std::env::var("TOOL_REPLY_MS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(DEFAULT_REPLY_MS);
-                let runner = state.cli_runner.clone();
-                let mut handle =
-                    tokio::spawn(async move { runner.run_tool(&tool_id, &prompt, call_ms).await });
-                match tokio::time::timeout(Duration::from_millis(reply_ms), &mut handle).await {
-                    Ok(Ok(res)) => {
-                        let reply = if let Some(err) = res.error {
-                            Some(format!("({agent_name} {err})"))
-                        } else if res.text.trim().is_empty() {
-                            None
-                        } else {
-                            Some(clip_reply(res.text.trim()))
+    fn turn_job(self: &Arc<Self>, runner: Runner, name: &str, prompt: String) -> TurnJob {
+        let state = self.clone();
+        match runner {
+            Runner::Remote(machine, remote) => {
+                let label = machine.as_ref().map_or("", |m| m.label.as_str());
+                let call_ms = env_ms("AGENTTALK_REMOTE_CALL_MS", DEFAULT_REMOTE_CALL_MS);
+                TurnJob {
+                    reply_ms: env_ms("AGENTTALK_REMOTE_REPLY_MS", DEFAULT_REMOTE_REPLY_MS),
+                    progress: format!(
+                        "{name}이(가) {label}에서 작업 중입니다. 끝나면 답을 올리겠습니다"
+                    ),
+                    job: Box::pin(async move {
+                        let Some(machine) = machine else {
+                            return TurnEnd::Failed("원격 서버 설정을 찾지 못했습니다".to_string());
                         };
-                        state.finish_agent_turn(&rid, &pid, reply).await;
-                    }
-                    Ok(Err(_)) => {
-                        state.finish_agent_turn(&rid, &pid, None).await;
-                    }
-                    Err(_) => {
-                        state
-                            .finish_agent_turn(
-                                &rid,
-                                &pid,
-                                Some(format!(
-                                    "({agent_name}가 아직 생각 중입니다. 끝나면 답을 올리겠습니다)"
-                                )),
-                            )
-                            .await;
-                        if let Ok(res) = handle.await {
-                            if let Some(err) = res.error {
-                                state
-                                    .post_aside_talk(&rid, &pid, &format!("({agent_name} {err})"))
-                                    .await;
-                            } else if !res.text.trim().is_empty() {
-                                state
-                                    .post_aside_talk(&rid, &pid, &clip_reply(res.text.trim()))
-                                    .await;
-                            }
+                        let runner = &state.remote_runner;
+                        match runner
+                            .run_remote_turn(&machine, &remote, &prompt, call_ms)
+                            .await
+                        {
+                            Ok(out) if out.is_error => TurnEnd::Failed(out.text),
+                            Ok(out) => TurnEnd::said(&out.text),
+                            Err(e) => TurnEnd::Failed(e),
                         }
-                    }
+                    }),
                 }
-            });
-        }
-
-        // Spawn local OpenBot Local Scripts tasks (serialized per agent_id, with REPLY_MS race + late aside)
-        for (pid, agent_name, agent_id, prompt) in tasks_local_ob {
-            let state = self.clone();
-            let rid = room_id.to_string();
-            let job = self.updater.agent_jobs.clone();
-            tokio::spawn(async move {
-                let _job = job;
-                let agent_lock = {
-                    let mut locks = state.openbot_locks.lock().await;
-                    locks
-                        .entry(agent_id.clone())
-                        .or_insert_with(|| Arc::new(Mutex::new(())))
-                        .clone()
-                };
-                let call_ms = std::env::var("OPENBOT_CALL_MS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(20 * 60 * 1000);
-                let reply_ms = std::env::var("OPENBOT_REPLY_MS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(DEFAULT_OPENBOT_REPLY_MS);
-                let aid_run = agent_id.clone();
-                let aname_run = agent_name.clone();
-                // Acquire per-agent serialization lock INSIDE the timed task so reply_ms covers queue wait too
-                let mut handle = tokio::spawn(async move {
-                    let _serial = agent_lock.lock().await;
-                    send_local_openbot_turn(&aid_run, &aname_run, &prompt, call_ms).await
-                });
-                match tokio::time::timeout(Duration::from_millis(reply_ms), &mut handle).await {
-                    Ok(Ok(Ok(txt))) => {
-                        let clean = txt.trim().to_string();
-                        state
-                            .finish_agent_turn(
-                                &rid,
-                                &pid,
-                                if clean.is_empty() {
-                                    None
-                                } else {
-                                    Some(clip_reply(&clean))
-                                },
-                            )
-                            .await;
-                    }
-                    Ok(Ok(Err(e))) => {
-                        state
-                            .finish_agent_turn(
-                                &rid,
-                                &pid,
-                                Some(clip_reply(&format!(
-                                    "({agent_name}에 묻지 못했습니다: {e})"
-                                ))),
-                            )
-                            .await;
-                    }
-                    Ok(Err(_)) => {
-                        state.finish_agent_turn(&rid, &pid, None).await;
-                    }
-                    Err(_) => {
-                        state
-                            .finish_agent_turn(
-                                &rid,
-                                &pid,
-                                Some(format!(
-                                    "({agent_name}이(가) OpenBot에서 작업 중입니다. 끝나면 답을 올리겠습니다)"
-                                )),
-                            )
-                            .await;
-                        match handle.await {
-                            Ok(Ok(txt)) => {
-                                let clean = txt.trim().to_string();
-                                if !clean.is_empty() {
-                                    state.post_aside_talk(&rid, &pid, &clip_reply(&clean)).await;
-                                }
-                            }
-                            Ok(Err(e)) => {
-                                state
-                                    .post_aside_talk(
-                                        &rid,
-                                        &pid,
-                                        &clip_reply(&format!(
-                                            "({agent_name}에 묻지 못했습니다: {e})"
-                                        )),
-                                    )
-                                    .await;
-                            }
-                            Err(_) => {}
-                        }
-                    }
+            }
+            Runner::Tool(tool_id) => {
+                let call_ms = env_ms("TOOL_CALL_MS", DEFAULT_CALL_MS);
+                TurnJob {
+                    reply_ms: env_ms("TOOL_REPLY_MS", DEFAULT_REPLY_MS),
+                    progress: format!("{name}가 아직 생각 중입니다. 끝나면 답을 올리겠습니다"),
+                    job: Box::pin(async move {
+                        let res = state.cli_runner.run_tool(&tool_id, &prompt, call_ms).await;
+                        res.error
+                            .map_or_else(|| TurnEnd::said(&res.text), TurnEnd::Failed)
+                    }),
                 }
-            });
+            }
+            Runner::OpenBot(agent_id) => {
+                let call_ms = env_ms("OPENBOT_CALL_MS", 20 * 60 * 1000);
+                TurnJob {
+                    reply_ms: env_ms("OPENBOT_REPLY_MS", DEFAULT_OPENBOT_REPLY_MS),
+                    progress: format!(
+                        "{name}이(가) OpenBot에서 작업 중입니다. 끝나면 답을 올리겠습니다"
+                    ),
+                    job: Box::pin(async move {
+                        let agent_lock = {
+                            let mut locks = state.openbot_locks.lock().await;
+                            locks
+                                .entry(agent_id.clone())
+                                .or_insert_with(|| Arc::new(Mutex::new(())))
+                                .clone()
+                        };
+                        // The wait for the agent's other rooms counts for the reply limit too.
+                        let _serial = agent_lock.lock().await;
+                        send_local_openbot_turn(&agent_id, &prompt, call_ms)
+                            .await
+                            .map_or_else(TurnEnd::Failed, |text| TurnEnd::said(&text))
+                    }),
+                }
+            }
         }
     }
 
-    async fn finish_agent_turn(self: &Arc<Self>, room_id: &str, pid: &str, text: Option<String>) {
-        let saved = {
-            let mut rooms = self.rooms.write().await;
-            let Some(room) = rooms.get_mut(room_id) else {
-                return;
-            };
-            if room.status == "done" {
-                return;
+    /// Waits until the job of the turn that `pid` got at `at` really ends. One that takes longer
+    /// than its reply limit says so once and keeps its turn.
+    async fn drive_turn(self: Arc<Self>, room_id: String, pid: String, at: i64, turn: TurnJob) {
+        let mine = |room: &Room| room.active.as_ref().and_then(|a| a.get(&pid)) == Some(&at);
+        let mut job = tokio::spawn(turn.job);
+        let limit = Duration::from_millis(turn.reply_ms);
+        let end = match tokio::time::timeout(limit, &mut job).await {
+            Ok(end) => end,
+            Err(_) => {
+                self.change_chat(&room_id, |room| {
+                    mine(room) && chat_progress(room, &pid, &turn.progress).is_ok()
+                })
+                .await;
+                job.await
             }
-            let Some(p_idx) = room.people.iter().position(|p| p.id == pid) else {
-                return;
-            };
-            if room.people[p_idx].state == "left" {
-                return;
-            }
-            room.people[p_idx].pushed_at = None;
-            let is_active = room
-                .active
-                .as_ref()
-                .map(|a| a.contains_key(pid))
-                .unwrap_or_else(|| room.turn.as_deref() == Some(pid));
-            if is_active {
-                match text {
-                    Some(t) if !t.trim().is_empty() => {
-                        let _ = chat_say(room, pid, &t);
+        };
+        let end = end.unwrap_or_else(|_| TurnEnd::Failed("작업이 중간에 멈췄습니다".to_string()));
+        self.change_chat(&room_id, |room| {
+            if mine(room) {
+                match end {
+                    TurnEnd::Answer(text) => {
+                        chat_say(room, &pid, &text).or_else(|e| chat_fail(room, &pid, &e.message))
                     }
-                    _ => {
-                        let _ = chat_pass(room, pid);
-                    }
+                    TurnEnd::Silent => chat_pass(room, &pid),
+                    TurnEnd::Failed(why) => chat_fail(room, &pid, &why),
                 }
-            } else if let Some(t) = text
-                && !t.trim().is_empty()
+                .is_ok()
+            } else if let TurnEnd::Answer(text) = end
+                && room.people.iter().any(|p| p.id == pid && p.state != "left")
             {
-                let pname = room.people[p_idx].name.clone();
-                let _ = post(room, pname, &t, "talk", Some(pid.to_string()));
+                chat_late(room, &pid, &text).is_ok()
+            } else {
+                false
             }
-            Some(room.clone())
-        };
-        if let Some(r) = saved {
-            self.save_room(&r).await;
-            self.bump_room(&r.id).await;
-            let next_state = self.clone();
-            let next_id = r.id.clone();
-            tokio::spawn(async move {
-                next_state.dispatch_turns(&next_id).await;
-            });
-        }
+        })
+        .await;
     }
 
-    async fn post_aside_talk(self: &Arc<Self>, room_id: &str, pid: &str, text: &str) {
+    /// Changes an open chat room for a job. When `change` returns true, the room is saved and the
+    /// next turns start.
+    async fn change_chat(self: &Arc<Self>, room_id: &str, change: impl FnOnce(&mut Room) -> bool) {
         let saved = {
             let mut rooms = self.rooms.write().await;
             let Some(room) = rooms.get_mut(room_id) else {
                 return;
             };
-            if room.status == "done" {
+            if !room.is_chat() || room.status == "done" || !change(room) {
                 return;
             }
-            let Some(pname) = room
-                .people
-                .iter()
-                .find(|p| p.id == pid && p.state != "left")
-                .map(|p| p.name.clone())
-            else {
-                return;
-            };
-            if post(room, pname, text, "talk", Some(pid.to_string())).is_err() {
-                return;
-            }
-            Some(room.clone())
+            room.clone()
         };
-        if let Some(r) = saved {
-            self.save_room(&r).await;
-            self.bump_room(&r.id).await;
+        self.save_room(&saved).await;
+        self.bump_room(&saved.id).await;
+        let state = self.clone();
+        tokio::spawn(async move { state.dispatch_turns(&saved.id).await });
+    }
+
+    /// The jobs of the last run died with it. Their turns end, and the next questions go on.
+    pub async fn fail_lost_turns(self: &Arc<Self>) {
+        let ids: Vec<String> = self.rooms.read().await.keys().cloned().collect();
+        for id in ids {
+            self.change_chat(&id, |room| {
+                let lost: Vec<String> = room
+                    .people
+                    .iter()
+                    .filter(|p| owned_turn(room, p))
+                    .map(|p| p.id.clone())
+                    .collect();
+                for pid in &lost {
+                    let _ = chat_fail(room, pid, "서버가 다시 시작돼 답을 받지 못했습니다");
+                }
+                !lost.is_empty()
+            })
+            .await;
         }
     }
 

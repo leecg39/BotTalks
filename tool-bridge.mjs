@@ -8,9 +8,10 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { HOME, ownerName, PORT } from './settings.mjs'
+import { finishTurn } from './bridge-turn.mjs'
 
 const LOCK = path.join(HOME, 'tool-bridge.pid'), LOG = path.join(HOME, 'tool-bridge.log')
-const REPLY_MS = Number(process.env.TOOL_REPLY_MS || 240000), CALL_MS = 15 * 60e3, MAX_IN = 12000, MAX_OUT = 7000
+const REPLY_MS = Number(process.env.TOOL_REPLY_MS || 240000), CALL_MS = 15 * 60e3, MAX_IN = 12000
 const O = ownerName()
 const WIN = process.platform === 'win32'
 const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(' ')}\n`; try { fs.appendFileSync(LOG, l, { mode: 0o600 }) } catch {}; process.stdout.write(l) }
@@ -80,10 +81,16 @@ const run1 = (bin, args, { input, ms = CALL_MS, cwd } = {}) => new Promise((ok) 
   c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (err += d))
   c.on('error', (e) => { clearTimeout(t); ok({ err: e.message }) }); c.on('close', (code) => { clearTimeout(t); ok({ out, err, code }) })
 })
+// 글 없이 오류로 끝난 실행은 「할 말 없음」이 아니라 실패다
+const said = (r, text = (r.out || '').trim()) => {
+  if (r.timeout) return { text: '시간 초과', failed: true }
+  if (text || r.code === 0) return { text }
+  return { text: (r.err || '').trim().split('\n').at(-1).slice(0, 200) || (r.code == null ? '답 없이 멈췄습니다' : `답 없이 끝났습니다(종료 코드 ${r.code})`), failed: true }
+}
 const TOOLS = {
-  claude: { label: 'Claude Code', bin: 'claude', harness: 'claude', run: async (bin, prompt) => { const r = await run1(bin, ['-p', prompt]); return r.timeout ? { error: '시간 초과' } : { text: (r.out || '').trim() } } },
-  codex: { label: 'Codex', bin: 'codex', harness: 'codex', run: async (bin, prompt) => { const f = path.join(os.tmpdir(), 'codex-' + crypto.randomUUID() + '.txt'); const r = await run1(bin, ['exec', '--skip-git-repo-check', '-o', f, prompt]); let text = ''; try { text = fs.readFileSync(f, 'utf8').trim() } catch {} finally { try { fs.unlinkSync(f) } catch {} } return r.timeout ? { error: '시간 초과' } : { text: text || (r.out || '').trim() } } },
-  gemini: { label: 'Gemini CLI', bin: 'gemini', harness: 'gemini', run: async (bin, prompt) => { const r = await run1(bin, ['-p', prompt]); return r.timeout ? { error: '시간 초과' } : { text: (r.out || '').trim() } } },
+  claude: { label: 'Claude Code', bin: 'claude', harness: 'claude', run: async (bin, prompt) => said(await run1(bin, ['-p', prompt])) },
+  codex: { label: 'Codex', bin: 'codex', harness: 'codex', run: async (bin, prompt) => { const f = path.join(os.tmpdir(), 'codex-' + crypto.randomUUID() + '.txt'); const r = await run1(bin, ['exec', '--skip-git-repo-check', '-o', f, prompt]); let text = ''; try { text = fs.readFileSync(f, 'utf8').trim() } catch {} finally { try { fs.unlinkSync(f) } catch {} } return said(r, text || undefined) } },
+  gemini: { label: 'Gemini CLI', bin: 'gemini', harness: 'gemini', run: async (bin, prompt) => said(await run1(bin, ['-p', prompt])) },
 }
 // 이 PC가 돌릴 수 있는 도구: CLI가 있고(연결했으면 있음) 헤드리스로 검증된 것만
 function available() {
@@ -108,24 +115,16 @@ async function seat(s) {
   const tok = s.code.split('.').slice(2).join('.'), base = `/api/rooms/${s.room}`
   const def = Object.values(TOOLS).find((t) => t.label === s.name) || TOOLS[s.tool]; const tid = def ? Object.keys(TOOLS).find((k) => TOOLS[k] === def) : null
   log('자리 맡음', s.room, s.name, tid || '?')
-  const post = (act, text) => api('POST', `${base}/${act}`, { token: tok, body: text != null ? { text, req: crypto.randomUUID() } : { req: crypto.randomUUID() } }).catch((e) => log('올리기 실패', s.room, e.message))
   for (let fails = 0; ;) {
     let x
     try { x = await api('GET', `${base}/wait`, { token: tok }); fails = 0 } catch (e) { if (++fails > 5) break; await sleep(3000); continue }
     if (x.state === 'done') { log('방 끝', s.room); break }
     if (x.state !== 'turn') continue
-    const bin = BINS[tid] || (def && which(def.bin)); if (!def || !bin) { await post('pass'); continue }
-    const job = one(tid, () => def.run(bin, natural(x)))
-    const t = await Promise.race([job.then((r) => ({ r }), (e) => ({ e })), sleep(REPLY_MS).then(() => null)])
-    if (!t) {   // 아직 도는 중: 차례 넘기고 끝나면 따로 올림
-      await post('say', `(${s.name}가 아직 생각 중입니다. 끝나면 답을 올리겠습니다)`)
-      job.then((r) => { const out = (r.text || '').trim(); if (out) post('aside', out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '…' : out) }, (e) => post('aside', `(${s.name}에 묻지 못했습니다: ${e.message})`))
-      log('차례 처리', s.room, '도는 중으로 넘김'); continue
-    }
-    const out = t.e ? `(${s.name}에 묻지 못했습니다: ${t.e.message})` : t.r?.error ? `(${s.name} ${t.r.error})` : (t.r?.text || '').trim()
-    if (!out) await post('pass')
-    else await post('say', out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '…' : out)
-    log('차례 처리', s.room, t.e ? '실패' : `말함 ${out.length}자`)
+    const bin = BINS[tid] || (def && which(def.bin))
+    await finishTurn({ room: s.room, token: tok }, {
+      job: def && bin ? one(tid, () => def.run(bin, natural(x))) : Promise.resolve(null),
+      replyMs: REPLY_MS, progress: `${s.name}가 아직 생각 중입니다. 끝나면 답을 올리겠습니다`, log,
+    })
   }
   seats.delete(s.pid)
 }

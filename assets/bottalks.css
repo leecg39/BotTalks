@@ -264,6 +264,14 @@ html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: 0px min
 }
 .bottalks .day time { border: 1px solid var(--line); font-weight: 650; }
 .bottalks .note { margin: 7px 0; }
+.asks { margin-top: 6px; color: var(--mutfg); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.bottalks .wrap > .asks { margin: -9px 0 15px; text-align: end; }
+.asks button { color: var(--link); text-align: start; }
+.asks button:hover { text-decoration: underline; }
+.asks .failed { color: var(--bad); cursor: help; }
+.asks .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.cf-item .asks { grid-column: 2; }
+.bottalks #log [data-n]:focus { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 .bottalks .msg {
   grid-template-columns: 38px minmax(0, 1fr);

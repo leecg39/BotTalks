@@ -55,6 +55,7 @@ pub async fn run_server(opts: ServerOptions) -> anyhow::Result<()> {
     if opts.trial {
         owner_router = owner_router.layer(axum::middleware::from_fn(only_hello));
     } else {
+        state.fail_lost_turns().await;
         state.spawn_background_tasks();
     }
 

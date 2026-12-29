@@ -1,3 +1,4 @@
+use crate::asks::Ask;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -94,6 +95,12 @@ pub struct Person {
     pub web_read: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pushed_at: Option<i64>,
+    /// A program that reported progress keeps its turn until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_until: Option<i64>,
+    /// The note that says the last turn ended at a time limit. A late answer can still settle it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_note: Option<usize>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -147,6 +154,8 @@ pub struct Message {
     pub card: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<Ask>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
