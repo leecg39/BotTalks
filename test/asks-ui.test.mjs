@@ -1,4 +1,5 @@
-// The line under a question: one state for each asked agent, and the way to the answer.
+// The line under a question: one state for each asked agent, and the way to the answer. And the
+// setting for how long a question waits for a computer that is off.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
@@ -16,7 +17,7 @@ runInNewContext(read('assets/locales.js'), page)
 const {messages, names} = page.window.botLocales
 const own = runInNewContext(between('const SS=', 'for (const [code, messages]') + '\nSS')
 const strings = Object.fromEntries(Object.keys(names).map(code => [code, own[code] || messages[code].app]))
-const source = between('function askLine(m)', 'function whoPop()')
+const source = between('function dayTime(t)', '// ---- 상태 ----') + between('function askLine(m)', 'function whoPop()')
 
 // Only the parts of a page that the room and the thread panel use.
 class Node {
@@ -62,18 +63,19 @@ class Node {
   focus() { Node.focused = this }
 }
 
-function setup({lang = 'ko', narrow = false, threads = true} = {}) {
+function setup({lang = 'ko', narrow = false, threads = true, more} = {}) {
   const E = (...args) => new Node(...args), ids = {}
   const root = E('html'), app = E('div'), side = E('div', 'side'), main = E('main')
   root.append(app); app.append(side, main)
   const $ = id => ids[id] ||= (() => { const node = E('div'); (id === 'rooms-heading' ? side : main).append(node); return node })()
   const context = {
     $, E, S: strings[lang], LANG: lang, R: null, last: '', cur: 'r', PCTX: null, roomScheduler: null, innerWidth: 1200,
-    region: () => 'ko-KR', tm: () => '10:00', nm: r => r.title, short: name => name, pn: name => name,
+    region: () => page.window.botLocales.regions[lang], tm: t => new Date(t).toTimeString().slice(0, 5), nm: r => r.title, short: name => name, pn: name => name,
     md: text => E('div', 'md', text), participantIcon: () => E('span', 'hi'), profileIcon: () => E('span', 'hi'),
     camp: () => messages[lang].camp, api() {}, matchMedia: () => ({matches: narrow, addEventListener() {}}),
     NodeFilter: {}, document: {documentElement: root, querySelector: s => root.querySelector(s), addEventListener() {},
       createElement: tag => E(tag), createElementNS: (ns, tag) => E(tag), createTreeWalker: () => ({nextNode: () => false})},
+    Date, room() {}, alert() {}, ...more,
   }
   context.window = context
   Node.shown = Node.focused = null
@@ -153,4 +155,80 @@ test('a question asked in a thread has its line in the thread, and the thread ma
   line(ui.panel).querySelector('button').onclick()
   assert.equal(ui.panel.hidden, true)
   assert.equal(Node.shown, ui.log.querySelector('[data-n="3"]'))
+})
+
+const daysOn = (days, h, m) => { const t = new Date(); t.setDate(t.getDate() + days); return t.setHours(h, m, 0, 0) }
+
+test('a held question tells until when, by the clock of the viewer', () => {
+  const held = (lang, until) => {
+    const ui = setup({lang})
+    ui.renderRoom(room([ask('g', 'held', {until}), ask('m', 'working')]))
+    return line(ui.log).textContent
+  }
+  assert.equal(held('ko', daysOn(0, 23, 59)), '#1 · 그록 보관 중 (23:59까지) · 취소 · 뮤즈 작업 중')
+  assert.equal(held('ko', daysOn(1, 14, 20)), '#1 · 그록 보관 중 (내일 14:20까지) · 취소 · 뮤즈 작업 중')
+  assert.equal(held('en', daysOn(1, 14, 20)), '#1 · 그록 on hold (until tomorrow 14:20) · Cancel · 뮤즈 working')
+  const later = new Date(daysOn(3, 0, 0)), date = `${later.getMonth() + 1}/${later.getDate()}`
+  assert.equal(held('en', daysOn(3, 14, 20)), `#1 · 그록 on hold (until ${date} 14:20) · Cancel · 뮤즈 working`)
+  for (const lang of Object.keys(names)) {
+    const {asks, cancel} = strings[lang], text = held(lang, daysOn(1, 14, 20))
+    assert.ok(text.includes(`그록 ${asks.held} (`) && text.includes('14:20') && text.includes(` · ${cancel} · `), text)
+  }
+})
+
+test('「내일」 does not stay on the screen when tomorrow has come', () => {
+  let now = daysOn(0, 23, 50)
+  const until = daysOn(1, 14, 20)
+  class Clock extends Date { constructor(...t) { super(...(t.length ? t : [now])) } }
+  const ui = setup({more: {Date: Clock}})
+  ui.renderRoom(room([ask('g', 'held', {until})]))
+  assert.match(line(ui.log).textContent, /내일 14:20/)
+  now += 20 * 60e3
+  ui.renderRoom(room([ask('g', 'held', {until})]))
+  assert.match(line(ui.log).textContent, /중 \(14:20까지\)/)
+})
+
+test('a held question can be cancelled in the room and in a thread', async () => {
+  const asked = {n: 2, kind: 'owner', text: '↳ #1 @그록 왜?', at: 2, asks: [ask('g', 'held', {until: daysOn(1, 9, 0)})]}
+  for (const fails of [false, true]) {
+    const calls = [], ui = setup({more: {
+      api: async (...call) => { calls.push(call); if (fails) throw new Error('늦었습니다') },
+      room: () => calls.push('again'), alert: text => calls.push(text)}})
+    ui.renderRoom(room([ask('m', 'held', {until: daysOn(1, 9, 0)})], [asked]))
+    ui.log.querySelector('.cf-link').onclick()
+    for (const [place, n, to] of [[ui.log, 1, 'm'], [ui.panel, 2, 'g']]) {
+      const cancel = [...place.querySelectorAll('.asks')].find(l => l.textContent.startsWith('#' + n)).querySelector('.cancel')
+      calls.length = 0
+      await cancel.onclick()
+      assert.deepEqual(JSON.parse(JSON.stringify(calls)),
+        [[`rooms/r/asks/${n}/cancel`, {to}], ...(fails ? ['늦었습니다'] : []), 'again'])
+      assert.equal(cancel.disabled, false)
+    }
+  }
+})
+
+test('the hold time is chosen in the settings, and a refused choice goes back', async () => {
+  for (const lang of Object.keys(names)) {
+    const S = strings[lang], calls = [], TS = {holdHours: 24}
+    let refuse = false
+    const {holdRow, message} = runInNewContext(`let SMSG = null; ${between('function holdRow()', 'async function loadSet()')}
+      ;({holdRow, message: () => SMSG})`, {
+      S, TS, region: () => page.window.botLocales.regions[lang], E: (...args) => new Node(...args),
+      srow: (icon, name, sub, right) => { const row = new Node('div', '', name + sub); row.append(right); return row },
+      drawSet: () => calls.push('drawn'),
+      api: async (path, body) => { if (refuse) throw new Error('안 됩니다'); calls.push([path, body.hours]); return {holdHours: body.hours} },
+    })
+    const select = holdRow().querySelector('select')
+    assert.equal(select.value, 24)
+    assert.deepEqual(select.children.map(o => o.value), [0, 1, 8, 24, 72])
+    assert.equal(select.children[0].textContent, S.holdOff)
+    assert.match(select.children[3].textContent, /24/)
+    select.value = '72'
+    await select.onchange()
+    assert.deepEqual([calls, TS.holdHours], [[['setup/hold', 72]], 72], 'the page keeps the focus')
+    refuse = true
+    select.value = '0'
+    await select.onchange()
+    assert.deepEqual([calls.at(-1), TS.holdHours, message().t], ['drawn', 72, '안 됩니다'])
+  }
 })

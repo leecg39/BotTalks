@@ -583,6 +583,101 @@ pub fn chat_fail(room: &mut Room, pid: &str, why: &str) -> CoreResult<()> {
     Ok(())
 }
 
+/// Ends a turn that never reached the computer of the agent. Its questions stay unread and are held
+/// for `hold_ms` from when they were asked. The turn fails when there is nothing to hold.
+pub fn chat_hold(room: &mut Room, pid: &str, why: &str, hold_ms: i64, now: i64) -> CoreResult<()> {
+    let open = |a: &Ask| a.to == pid && a.is_open();
+    if hold_ms <= 0 || !room.messages.iter().any(|m| m.asks.iter().any(open)) {
+        return chat_fail(room, pid, why);
+    }
+    if ensure_active(room).remove(pid).is_none() {
+        return Err(CoreError::bad("지금은 차례가 아닙니다"));
+    }
+    room.queue.retain(|x| x != pid);
+    let mut pname = String::new();
+    if let Some(p) = person_mut(room, pid) {
+        p.pushed_at = None;
+        p.busy_until = None;
+        pname = p.name.clone();
+    }
+    // Also a question that came during the attempt. Its turn would try the same computer again.
+    for m in &mut room.messages {
+        let until = m.at.saturating_add(hold_ms);
+        for ask in m.asks.iter_mut().filter(|a| open(a)) {
+            ask.state = AskState::Held { until };
+            ask.at = now;
+        }
+    }
+    chat_expire_held(room, now);
+    let held = |m: &Message| m.asks.iter().any(|a| a.to == pid && a.is_held());
+    if let Some(first) = room.messages.iter().position(held) {
+        let note = format!(
+            "{pname}: 컴퓨터가 꺼져 있거나 연결되지 않아 질문을 보관합니다. {}시간 안에 연결되면 한 번 보냅니다.",
+            whole_hours(hold_ms)
+        );
+        let told = |m: &Message| m.kind == "note" && m.text == note;
+        if !room.messages[first..].iter().any(told) {
+            let _ = post(room, "안내", &note, "note", None);
+        }
+    }
+    sync_turn(room);
+    Ok(())
+}
+
+fn whole_hours(ms: i64) -> i64 {
+    (ms + 3_599_999) / 3_600_000
+}
+
+/// Gives the questions that were held for `pid` a turn. It tells whether there were any.
+pub fn chat_release(room: &mut Room, pid: &str) -> bool {
+    let any = is_turnable(room, pid)
+        && set_asks(room, &AskState::Accepted, |a| a.to == pid && a.is_held());
+    if any {
+        activate(room, pid);
+    }
+    any
+}
+
+/// Gives up the held questions whose time is over, with one note for each agent.
+pub fn chat_expire_held(room: &mut Room, now: i64) -> bool {
+    let mut any = false;
+    for i in 0..room.people.len() {
+        let pid = room.people[i].id.clone();
+        let over = |a: &Ask| a.to == pid && a.held_until().is_some_and(|until| until <= now);
+        let hold_ms = room.messages.iter().find_map(|m| {
+            let ask = m.asks.iter().find(|a| over(a))?;
+            Some(ask.held_until()? - m.at)
+        });
+        let Some(hold_ms) = hold_ms else { continue };
+        let why = format!(
+            "보관 기한({}시간)이 지나 보내지 않았습니다",
+            whole_hours(hold_ms)
+        );
+        let note = format!("{}: {why}", room.people[i].name);
+        let _ = post(room, "안내", &note, "note", None);
+        let n = Some(room.messages.len());
+        set_asks(room, &AskState::Failed { n, why }, over);
+        any = true;
+    }
+    any
+}
+
+/// Takes back question `n` to `pid`, which is possible only while it is held.
+pub fn chat_cancel_held(room: &mut Room, n: usize, pid: &str) -> CoreResult<()> {
+    let ask = room
+        .messages
+        .iter_mut()
+        .find(|m| m.n == n)
+        .and_then(|m| m.asks.iter_mut().find(|a| a.to == pid))
+        .ok_or_else(|| CoreError::not_found("없는 질문입니다"))?;
+    if !ask.is_held() {
+        return Err(CoreError::conflict("보관 중인 질문만 취소할 수 있습니다"));
+    }
+    let why = "보관을 취소했습니다".to_string();
+    *ask = Ask::new(pid.to_string(), AskState::Failed { n: None, why });
+    Ok(())
+}
+
 /// Tells that the agent still works. Its turn goes on.
 pub fn chat_progress(room: &mut Room, pid: &str, text: &str) -> CoreResult<()> {
     if !ensure_active(room).contains_key(pid) {
@@ -843,6 +938,9 @@ pub fn finish_room(room: &mut Room, note: Option<&str>) {
 pub struct TurnMsg {
     pub from: String,
     pub text: String,
+    /// It asks the agent that has the turn. The rest is what others said since its last turn.
+    #[serde(skip)]
+    pub asked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ctx: Option<Value>,
 }
@@ -895,6 +993,7 @@ pub fn chat_wait_for(room: &mut Room, pid: &str, owner_label: &str) -> WaitResul
     }
     let msg_len = room.messages.len();
     room.people[p_idx].given = msg_len;
+    room.people[p_idx].error = None;
     let seen = room.people[p_idx].seen;
     let fresh: Vec<&Message> = room
         .messages
@@ -919,6 +1018,7 @@ pub fn chat_wait_for(room: &mut Room, pid: &str, owner_label: &str) -> WaitResul
                 x.from.clone()
             },
             text: x.text.clone(),
+            asked: x.asks.iter().any(|a| a.to == pid),
             ctx: x.ctx.clone(),
         })
         .collect();
@@ -942,7 +1042,7 @@ pub fn chat_wait_for(room: &mut Room, pid: &str, owner_label: &str) -> WaitResul
             .join("\n\n")
     };
     set_asks(room, &AskState::Working, |a| {
-        a.to == pid && a.state == AskState::Accepted
+        a.to == pid && (a.state == AskState::Accepted || a.is_held())
     });
     WaitResult {
         state: "turn".to_string(),

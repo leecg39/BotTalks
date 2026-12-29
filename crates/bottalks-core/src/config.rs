@@ -1,3 +1,4 @@
+use crate::error::{CoreError, CoreResult};
 use crate::models::deserialize_null_default;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
@@ -50,9 +51,15 @@ pub struct AppConfig {
     pub app: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<bool>,
+    /// How long a question waits for a computer that is off. 0 turns that off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_hours: Option<u32>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
+
+pub const DEFAULT_HOLD_HOURS: u32 = 24;
+const HOLD_HOURS: [u32; 5] = [0, 1, 8, 24, 72];
 
 fn default_service_prefix() -> String {
     "com.bottalks.".to_string()
@@ -67,6 +74,7 @@ impl Default for AppConfig {
             service_prefix: default_service_prefix(),
             app: None,
             auto_update: None,
+            hold_hours: None,
             extra: BTreeMap::new(),
         }
     }
@@ -166,6 +174,21 @@ pub fn save_config(home: &Path, cfg: &AppConfig) -> std::io::Result<()> {
     let raw = serde_json::to_string_pretty(cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     crate::auth::write_file_atomic_600(&home.join("config.json"), raw.as_bytes())
+}
+
+/// Saves the hold time. A config file that cannot be read stays as it is.
+pub fn save_hold_hours(home: &Path, hours: u32) -> CoreResult<()> {
+    if !HOLD_HOURS.contains(&hours) {
+        return Err(CoreError::bad("고를 수 없는 보관 시간입니다"));
+    }
+    let unread = || CoreError::bad("설정 파일을 읽지 못해 건드리지 않았습니다");
+    let mut cfg = match fs::read_to_string(home.join("config.json")) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|_| unread())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
+        Err(_) => return Err(unread()),
+    };
+    cfg.hold_hours = Some(hours);
+    save_config(home, &cfg).map_err(|e| CoreError::internal(e.to_string()))
 }
 
 pub fn owner_name(cfg: &AppConfig, lang: &str) -> String {

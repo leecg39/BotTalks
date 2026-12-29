@@ -79,12 +79,13 @@ html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: 0px min
 }
 .language-row label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .language-row label svg { width: 18px; height: 18px; color: var(--mutfg); }
-.language-row select {
-  min-width: 0; width: 48%; max-width: 190px; min-height: 38px; padding: 6px 10px;
+.language-row select, .set .srow select {
+  min-width: 0; min-height: 38px; padding: 6px 10px;
   font: inherit; background: var(--card); color: var(--fg);
   border: 1px solid var(--input); border-radius: 8px; cursor: pointer;
 }
-.language-row select:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.language-row select { width: 48%; max-width: 190px; }
+.language-row select:focus-visible, .set .srow select:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .bottalks .set .srow { flex-wrap: wrap; }
 .bottalks .set .srow .tx { flex-basis: 104px; overflow-wrap: anywhere; }
 .bottalks .set .srow .on { flex-wrap: wrap; max-width: 100%; white-space: normal; }
@@ -92,7 +93,7 @@ html.bottalks[data-side="closed"] .app.set-open { grid-template-columns: 0px min
 .bottalks .set .ctr { flex-wrap: nowrap; }
 .bottalks .set .ctr input { min-width: 0; }
 @media (max-width: 680px) {
-  .language-row select { min-height: 44px; font-size: 16px; }
+  .language-row select, .set .srow select { min-height: 44px; font-size: 16px; }
   .bottalks .draft-actions { flex-wrap: wrap; }
 }
 .bottalks .side { background: var(--bg); min-width: 0; }

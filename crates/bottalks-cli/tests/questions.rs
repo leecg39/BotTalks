@@ -1,5 +1,5 @@
 //! A question from asking to answer, with the built program, its `mcp` tools and a fake Claude
-//! that thinks until the test lets it speak.
+//! that thinks until the test lets it speak, or one on another computer behind a fake ssh.
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -17,7 +17,27 @@ until [ -f \"$HOME/reply\" ]; do [ -d \"$HOME\" ] || exit; sleep 0.05; done
 . \"$HOME/reply\"
 ";
 
+/// Does what the test writes to `line`. `$cmd` is the command for the other computer.
+const SSH: &str = r#"#!/bin/sh
+for cmd; do :; done
+case $cmd in
+  *--remote*) echo '[{"kind":"tool","tool":"claude","name":"Claude Code"}]' ;;
+  *) . "$HOME/line" ;;
+esac
+"#;
+/// The Claude of the other computer. Every prompt that arrives there is added to `sent`.
+const MAC_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\0' "$2" >>"$HOME/sent"
+echo hello from the mac
+"#;
+/// Runs the real command of the server.
+const ON: &str = r#"echo Welcome; PATH="$HOME/mac:/usr/bin:/bin"; export PATH; exec sh -c "$cmd""#;
+const OFF: &str = "echo 'ssh: connect to host mac port 22: Operation timed out' >&2; exit 255";
+const REFUSED: &str = "echo 'me@mac: Permission denied (publickey).' >&2; exit 255";
+const CUT: &str = r#"echo '{"ready":true}'; { cat; printf '\0'; } >>"$HOME/sent"; exit 255"#;
+
 struct App {
+    env: Vec<(&'static str, &'static str)>,
     dir: PathBuf,
     port: u16,
     server: Child,
@@ -41,51 +61,85 @@ impl Drop for App {
 impl App {
     /// A server with one room that has the fake Claude in it and is open for the `mcp` tools.
     async fn start() -> Self {
+        Self::with(json!([{ "machine": "toolrun", "key": "tool:claude" }]), &[]).await
+    }
+
+    /// The same with the Claude of the other computer.
+    async fn on_mac(env: &[(&'static str, &'static str)]) -> Self {
+        let who = json!([{ "machine": "mac", "key": "remote-tool:claude" }]);
+        Self::with(who, env).await
+    }
+
+    async fn with(who: Value, env: &[(&'static str, &'static str)]) -> Self {
         let dir = std::env::temp_dir().join(format!("bottalks-ask-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(dir.join("tools")).unwrap();
-        let claude = dir.join("tools/claude");
-        fs::write(&claude, CLAUDE).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        for (file, text) in [
+            ("tools/claude", CLAUDE),
+            ("tools/ssh", SSH),
+            ("mac/claude", MAC_CLAUDE),
+            (
+                "data/config.json",
+                r#"{"machines":[{"id":"mac","label":"맥북","ssh":"mac"}]}"#,
+            ),
+        ] {
+            let file = dir.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, text).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .unwrap()
             .port();
         let mut app = Self {
-            server: serve(&dir, port),
+            server: serve(&dir, port, env),
+            env: env.to_vec(),
             dir,
             port,
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
             room: String::new(),
             claude: String::new(),
         };
-        let who = json!([{ "machine": "toolrun", "key": "tool:claude" }]);
         // The server looks for the installed agents in the background when it starts.
         app.room = app
-            .until("the room", async || {
-                let body = json!({ "kind": "chat", "title": "Ask", "who": who });
-                Some(app.post("rooms", body).await?["id"].as_str()?.to_string())
-            })
+            .until("the room", async || app.new_room(&who).await)
             .await;
-        app.post(
-            &format!("rooms/{}/plugins", app.room),
-            json!({ "on": true }),
-        )
-        .await
-        .unwrap();
         let name = &app.view().await["people"][0]["name"];
         app.claude = name.as_str().unwrap().to_string();
         app
     }
 
+    async fn new_room(&self, who: &Value) -> Option<String> {
+        let body = json!({ "kind": "chat", "title": "Ask", "who": who });
+        let room = self.post("rooms", body).await?["id"].as_str()?.to_string();
+        self.post(&format!("rooms/{room}/plugins"), json!({ "on": true }))
+            .await?;
+        Some(room)
+    }
+
     fn restart(&mut self) {
         self.server.kill().unwrap();
         self.server.wait().unwrap();
-        self.server = serve(&self.dir, self.port);
+        self.server = serve(&self.dir, self.port, &self.env);
     }
 
     fn claude_says(&self, script: &str) {
-        fs::write(self.dir.join("next"), script).unwrap();
-        fs::rename(self.dir.join("next"), self.dir.join("reply")).unwrap();
+        self.replace("reply", script);
+    }
+
+    /// From now on ssh does this.
+    fn line(&self, script: &str) {
+        self.replace("line", script);
+    }
+
+    fn replace(&self, file: &str, text: &str) {
+        fs::write(self.dir.join("next"), text).unwrap();
+        fs::rename(self.dir.join("next"), self.dir.join(file)).unwrap();
+    }
+
+    /// The prompts that arrived at the other computer.
+    fn sent(&self) -> Vec<String> {
+        let sent = fs::read_to_string(self.dir.join("sent")).unwrap_or_default();
+        sent.split_terminator('\0').map(str::to_string).collect()
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Option<Value> {
@@ -99,10 +153,14 @@ impl App {
         self.send(self.http.post(url).json(&body)).await
     }
 
-    async fn view(&self) -> Value {
-        let url = format!("http://127.0.0.1:{}/api/rooms/{}", self.port, self.room);
+    async fn get(&self, path: &str) -> Value {
+        let url = format!("http://127.0.0.1:{}/api/{path}", self.port);
         self.until("the server", async || self.send(self.http.get(&url)).await)
             .await
+    }
+
+    async fn view(&self) -> Value {
+        self.get(&format!("rooms/{}", self.room)).await
     }
 
     async fn until<T>(&self, what: &str, check: impl AsyncFn() -> Option<T>) -> T {
@@ -188,8 +246,11 @@ fn program(dir: &std::path::Path, port: u16) -> Command {
     program
 }
 
-fn serve(dir: &std::path::Path, port: u16) -> Child {
+fn serve(dir: &std::path::Path, port: u16, env: &[(&str, &str)]) -> Child {
     program(dir, port)
+        .env("AGENTTALK_HOLD_CHECK_MS", "100")
+        .env("TAILSCALE_CLI", "false") // Not the one of this computer.
+        .envs(env.iter().copied())
         .args(["serve", "--no-guest"])
         .stdin(Stdio::null())
         .stderr(fs::File::create(dir.join("server.txt")).unwrap())
@@ -200,6 +261,19 @@ fn serve(dir: &std::path::Path, port: u16) -> Child {
 fn message(room: &Value, n: u64) -> &Value {
     let mut messages = room["messages"].as_array().unwrap().iter();
     messages.find(|m| m["n"] == n).unwrap()
+}
+
+/// The number of notes that contain `text`.
+fn notes(room: &Value, text: &str) -> usize {
+    let messages = room["messages"].as_array().unwrap().iter();
+    messages
+        .filter(|m| m["kind"] == "note" && m["text"].as_str().unwrap().contains(text))
+        .count()
+}
+
+/// Long enough for several looks at the computers with held questions.
+async fn some_checks() {
+    tokio::time::sleep(Duration::from_millis(800)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -289,4 +363,162 @@ async fn a_restart_closes_the_lost_turn_and_runs_the_next_question() {
         .unwrap();
     assert_eq!(message(&app.view().await, answer)["text"], "finally");
     assert_eq!(app.until_ask(lost, "failed").await, failed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_for_a_computer_that_is_off_is_sent_once_when_it_is_back() {
+    let mut app = App::on_mac(&[]).await;
+    app.line(OFF);
+    let first = app.ask("하나", "첫 질문").await;
+    let got = app.read("하나", first).await.unwrap();
+    let line = format!("질문 #{first}: {} 보관 중(연결되면 보냄)", app.claude);
+    assert!(got.contains(&line), "{got}");
+    let until = app.until_ask(first, "held").await["until"].clone();
+    let asked_at = message(&app.view().await, first)["at"].as_i64().unwrap();
+    assert_eq!(until, asked_at + 24 * 3_600_000);
+
+    let second = app.ask("하나", "둘째 질문").await;
+    app.until_ask(second, "held").await;
+    app.restart();
+    some_checks().await;
+    assert_eq!(app.until_ask(first, "held").await["until"], until);
+    assert_eq!(app.sent(), [""; 0]);
+
+    app.line(ON);
+    let answer = app.until_ask(first, "answered").await["n"].clone();
+    assert_eq!(app.until_ask(second, "answered").await["n"], answer);
+    some_checks().await;
+    let sent = app.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("첫 질문") && sent[0].contains("둘째 질문"));
+    let room = app.view().await;
+    let answer = message(&room, answer.as_u64().unwrap());
+    assert_eq!(answer["text"], "hello from the mac");
+    assert_eq!(notes(&room, "질문을 보관합니다. 24시간"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_was_cut_off_from_its_answer_is_never_sent_again() {
+    let app = App::on_mac(&[]).await;
+    app.line(CUT);
+    let lost = app.ask("하나", "첫 질문").await;
+    let failed = app.until_ask(lost, "failed").await;
+    let why = failed["why"].as_str().unwrap();
+    assert!(why.contains("두 번 보내지 않습니다"), "{why}");
+    app.line(ON);
+    some_checks().await;
+    assert_eq!(app.sent().len(), 1);
+
+    let next = app.ask("하나", "둘째 질문").await;
+    app.until_ask(next, "answered").await;
+    let sent = app.sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1].contains("둘째 질문") && !sent[1].contains("첫 질문"));
+    assert_eq!(app.until_ask(lost, "failed").await, failed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_login_is_not_held() {
+    let app = App::on_mac(&[]).await;
+    app.line(REFUSED);
+    let refused = app.ask("하나", "질문").await;
+    let refused = app.until_ask(refused, "failed").await;
+    assert!(refused["why"].to_string().contains("SSH 키 인증 실패"));
+    assert_eq!(notes(&app.view().await, "보관"), 0);
+
+    app.line(OFF);
+    let held = app.ask("하나", "질문").await;
+    app.until_ask(held, "held").await;
+    app.line(REFUSED);
+    let held = app.until_ask(held, "failed").await;
+    assert_eq!(held["why"], refused["why"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_question_is_given_up_when_its_time_is_over() {
+    let app = App::on_mac(&[("AGENTTALK_HOLD_MS", "1500")]).await;
+    app.line(OFF);
+    let late = app.ask("하나", "첫 질문").await;
+    let failed = app.until_ask(late, "failed").await;
+    let why = "보관 기한(1시간)이 지나 보내지 않았습니다";
+    assert_eq!(failed["why"], why);
+    let room = app.view().await;
+    let note = message(&room, failed["n"].as_u64().unwrap());
+    assert!(note["text"].as_str().unwrap().contains(why));
+    assert_eq!(notes(&room, "보관합니다"), 1);
+
+    app.line(ON);
+    let next = app.ask("하나", "둘째 질문").await;
+    app.until_ask(next, "answered").await;
+    let sent = app.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(!sent[0].contains("첫 질문"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_question_is_not_sent_with_the_others() {
+    let app = App::on_mac(&[]).await;
+    app.line(OFF);
+    let first = app.ask("하나", "첫 질문").await;
+    app.until_ask(first, "held").await;
+    let second = app.ask("하나", "둘째 질문").await;
+    app.until_ask(second, "held").await;
+    let to = app.view().await["people"][0]["id"].clone();
+    let cancel = async |n: u64| {
+        let path = format!("rooms/{}/asks/{n}/cancel", app.room);
+        app.post(&path, json!({ "to": to })).await.unwrap()
+    };
+    assert_eq!(cancel(first).await["ok"], true);
+    let cancelled = app.until_ask(first, "failed").await;
+    assert_eq!(cancelled["why"], "보관을 취소했습니다");
+
+    app.line(ON);
+    app.until_ask(second, "answered").await;
+    let sent = app.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("둘째 질문") && !sent[0].contains("첫 질문"));
+    for n in [first, second, 999] {
+        assert_ne!(cancel(n).await["ok"], true, "#{n}");
+    }
+    assert_eq!(app.until_ask(first, "failed").await, cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_hold_time_the_question_fails_at_once() {
+    let mut app = App::on_mac(&[]).await;
+    assert_eq!(app.get("setup/tailscale").await["holdHours"], 24);
+    let bad = app.post("setup/hold", json!({ "hours": 5 })).await.unwrap();
+    assert_ne!(bad["ok"], true);
+    let set = app.post("setup/hold", json!({ "hours": 0 })).await.unwrap();
+    assert_eq!(set["holdHours"], 0);
+    app.line(OFF);
+    for _ in 0..2 {
+        let question = app.ask("하나", "질문").await;
+        let failed = app.until_ask(question, "failed").await;
+        assert!(failed["why"].as_str().unwrap().contains("연결 안 됨"));
+        app.restart();
+    }
+    assert_eq!(app.get("setup/tailscale").await["holdHours"], 0);
+    assert_eq!(notes(&app.view().await, "보관"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_rooms_try_the_same_sleeping_computer_only_once() {
+    let mut app = App::on_mac(&[("AGENTTALK_HOLD_CHECK_MS", "3600000")]).await;
+    app.line(r#"echo >>"$HOME/tries"; until [ -f "$HOME/off" ]; do sleep 0.05; done; exit 255"#);
+    let who = json!([{ "machine": "mac", "key": "remote-tool:claude" }]);
+    let mut asked = Vec::new();
+    for _ in 0..4 {
+        app.room = app.new_room(&who).await.unwrap();
+        let question = app.ask("하나", "질문").await;
+        app.until_ask(question, "working").await;
+        asked.push((app.room.clone(), question));
+    }
+    some_checks().await;
+    fs::write(app.dir.join("off"), "").unwrap();
+    for (room, question) in asked {
+        app.room = room;
+        app.until_ask(question, "held").await;
+    }
+    assert_eq!(fs::read_to_string(app.dir.join("tries")).unwrap(), "\n");
 }

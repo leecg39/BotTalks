@@ -17,14 +17,15 @@ use bottalks_connectors::openbot::{
 use bottalks_connectors::webguest::{PRESETS, guest_of};
 use bottalks_core::asks::question_line;
 use bottalks_core::auth::write_file_atomic_600;
+use bottalks_core::config::{DEFAULT_HOLD_HOURS, save_hold_hours};
 use bottalks_core::error::CoreError;
 use bottalks_core::models::{Message, Person, ProfileEntry, Room, WEB_MUX, now_ms};
 use bottalks_core::room_logic::{
-    NewChatMember, WakeMode, chat_add, chat_fail, chat_join, chat_late, chat_leave, chat_pass,
-    chat_post, chat_progress, chat_say, chat_tell, chat_wait_for, finish_room, meeting_begin,
-    meeting_close, meeting_join, meeting_leave, meeting_pass, meeting_reach, meeting_reinvite,
-    meeting_resume, meeting_say, meeting_tell, meeting_wait_for, new_chat, new_room,
-    post as room_post, short_name,
+    NewChatMember, WakeMode, chat_add, chat_cancel_held, chat_fail, chat_join, chat_late,
+    chat_leave, chat_pass, chat_post, chat_progress, chat_say, chat_tell, chat_wait_for,
+    finish_room, meeting_begin, meeting_close, meeting_join, meeting_leave, meeting_pass,
+    meeting_reach, meeting_reinvite, meeting_resume, meeting_say, meeting_tell, meeting_wait_for,
+    new_chat, new_room, post as room_post, short_name,
 };
 use bottalks_core::secret::{SecretString, constant_time_str_eq};
 use bottalks_core::self_chat::{AddNoteInput, SaveDraftInput, add_note, save_draft};
@@ -88,6 +89,10 @@ pub fn build_owner_router(state: Arc<AppState>) -> Router {
         .route("/api/rooms/{id}/tell", post(post_room_tell))
         .route("/api/rooms/{id}/add", post(post_room_add))
         .route("/api/rooms/{id}/kick", post(post_room_kick))
+        .route(
+            "/api/rooms/{id}/asks/{n}/cancel",
+            post(post_room_ask_cancel),
+        )
         .route("/api/rooms/{id}/rename", post(post_room_rename))
         .route("/api/rooms/{id}/pin", post(post_room_pin))
         .route("/api/rooms/{id}/archive", post(post_room_archive))
@@ -175,6 +180,7 @@ pub fn build_owner_router(state: Arc<AppState>) -> Router {
             "/api/setup/tailscale/remove",
             post(post_setup_tailscale_remove),
         )
+        .route("/api/setup/hold", post(post_setup_hold))
         .route("/api/setup/autostart", post(post_setup_autostart))
         .route("/api/setup/connect", post(post_setup_connect))
         .route("/api/setup/disconnect", post(post_setup_disconnect))
@@ -1474,6 +1480,26 @@ async fn post_room_kick(
 ) -> Result<Response, ApiError> {
     let pid = body.get("pid").and_then(|v| v.as_str()).unwrap_or("");
     state.kick_room_person(&id, pid).await?;
+    Ok(json_no_store(json!({ "ok": true })))
+}
+
+async fn post_room_ask_cancel(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Path((id, n)): Path<(String, usize)>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let to = body.get("to").and_then(|v| v.as_str()).unwrap_or("");
+    let saved = {
+        let mut rooms = state.rooms.write().await;
+        let room = rooms
+            .get_mut(&id)
+            .ok_or_else(|| ApiError::not_found("없는 방"))?;
+        chat_cancel_held(room, n, to)?;
+        room.clone()
+    };
+    state.save_room(&saved).await;
+    state.bump_room(&saved.id).await;
     Ok(json_no_store(json!({ "ok": true })))
 }
 
@@ -3629,7 +3655,24 @@ async fn get_setup_tailscale(
 ) -> Result<Response, ApiError> {
     let cfg = state.config.read().await.clone();
     let st = tailscale::status(&state.paths.home, &cfg).await;
-    Ok(json_no_store(st.to_json_value()))
+    let mut view = st.to_json_value();
+    view["holdHours"] = json!(cfg.hold_hours.unwrap_or(DEFAULT_HOLD_HOURS));
+    Ok(json_no_store(view))
+}
+
+async fn post_setup_hold(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let hours = body.get("hours").and_then(|v| v.as_u64());
+    let hours = hours
+        .and_then(|h| u32::try_from(h).ok())
+        .ok_or_else(|| ApiError::bad("보관 시간이 필요합니다"))?;
+    let mut cfg = state.config.write().await;
+    save_hold_hours(&state.paths.home, hours)?;
+    cfg.hold_hours = Some(hours);
+    Ok(json_no_store(json!({ "ok": true, "holdHours": hours })))
 }
 
 async fn post_setup_tailscale_serve(

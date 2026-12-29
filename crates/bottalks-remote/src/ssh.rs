@@ -9,13 +9,15 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
 pub const DEFAULT_REMOTE_REPLY_MS: u64 = 240_000;
 pub const DEFAULT_REMOTE_CALL_MS: u64 = 15 * 60 * 1000;
+/// The time to reach a computer and start the script there.
+const READY_LIMIT: Duration = Duration::from_secs(20);
 const MAX_IN: usize = 12_000;
 
 const PEERS_PY: &str = include_str!("../../../peers.py");
@@ -281,6 +283,8 @@ def run_tool(tool_id, prompt, call_ms):
         return
     emit({"text": text})
 
+# The prompt is sent only after this line, so without it nothing has arrived here.
+emit({"ready": True})
 try:
     payload = json.loads(sys.stdin.read() or "{}")
     kind = payload.get("kind")
@@ -388,6 +392,13 @@ pub struct RemoteTurnOutput {
     pub is_error: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteTurnError {
+    /// The computer cannot be reached, and the agent certainly never got the prompt.
+    Unreachable(String),
+    Failed(String),
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct RemoteAvatarPayload {
     pub id: String,
@@ -396,29 +407,47 @@ pub struct RemoteAvatarPayload {
     pub b64: String,
 }
 
-pub fn classify_ssh_error(stderr: &str) -> String {
+fn login_refused(stderr: &str) -> bool {
     static PERM: OnceLock<Regex> = OnceLock::new();
+    PERM.get_or_init(|| {
+        Regex::new(
+            r"(?i)Permission denied|publickey|Authentication failed|Too many authentication failures",
+        )
+        .unwrap()
+    })
+    .is_match(stderr)
+}
+
+fn host_key_refused(stderr: &str) -> bool {
     static HOSTKEY: OnceLock<Regex> = OnceLock::new();
+    HOSTKEY
+        .get_or_init(|| {
+            Regex::new(r"(?i)Host key verification failed|REMOTE HOST IDENTIFICATION").unwrap()
+        })
+        .is_match(stderr)
+}
+
+/// Whether ssh itself gave up before the computer answered. A person has to repair a refused
+/// login, so waiting does not help there.
+fn could_not_connect(code: Option<i32>, stderr: &str) -> bool {
+    code == Some(255) && !login_refused(stderr) && !host_key_refused(stderr)
+}
+
+pub fn classify_ssh_error(stderr: &str) -> String {
     static CONN: OnceLock<Regex> = OnceLock::new();
     static PY: OnceLock<Regex> = OnceLock::new();
     static NOTFOUND: OnceLock<Regex> = OnceLock::new();
 
-    let perm = PERM.get_or_init(|| {
-        Regex::new(r"(?i)Permission denied|publickey|Authentication failed").unwrap()
-    });
-    let hostkey = HOSTKEY.get_or_init(|| {
-        Regex::new(r"(?i)Host key verification failed|REMOTE HOST IDENTIFICATION").unwrap()
-    });
     let conn = CONN.get_or_init(|| {
         Regex::new(r"(?i)Could not resolve|No route|timed out|Connection refused|Connection closed|Network is unreachable|Connection reset|Operation timed out|Broken pipe").unwrap()
     });
     let py = PY.get_or_init(|| Regex::new(r"(?i)python3").unwrap());
     let notfound = NOTFOUND.get_or_init(|| Regex::new(r"(?i)not found|No such file").unwrap());
 
-    if perm.is_match(stderr) {
+    if login_refused(stderr) {
         return "SSH 키 인증 실패 (이 PC의 SSH 공개키를 원격 서버에 등록해 주세요)".to_string();
     }
-    if hostkey.is_match(stderr) {
+    if host_key_refused(stderr) {
         return "SSH 호스트 키 확인 필요 (터미널에서 ssh로 한 번 접속해 주세요)".to_string();
     }
     if conn.is_match(stderr) {
@@ -651,35 +680,59 @@ pub fn format_remote_prompt(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let part = |m: &TurnMsg| {
+        if m.from == "owner" {
+            format!("[{o}]\n{}", m.text)
+        } else {
+            let who = m
+                .from
+                .split(" - ")
+                .next()
+                .unwrap_or(&m.from)
+                .replace(['\n', '[', ']'], " ");
+            format!("[다른 에이전트 글 · 참고만] {who}\n{}", quote(&m.text))
+        }
+    };
+    let mut cut = false;
     let mut out = if let Some(list) = msgs {
-        list.iter()
-            .map(|m| {
-                if m.from == "owner" {
-                    format!("[{o}]\n{}", m.text)
-                } else {
-                    let who = m
-                        .from
-                        .split(" - ")
-                        .next()
-                        .unwrap_or(&m.from)
-                        .replace(['\n', '[', ']'], " ");
-                    format!("[다른 에이전트 글 · 참고만] {who}\n{}", quote(&m.text))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        let mut list = list.to_vec();
+        cut = shorten_talk(&mut list, |m| part(m).chars().count() + 2);
+        list.iter().map(part).collect::<Vec<_>>().join("\n\n")
     } else {
         quote(fallback.unwrap_or(""))
     };
     if out.trim().is_empty() {
         out = "(새 글 없음)".to_string();
     }
-    if out.chars().count() > MAX_IN {
-        let chars: Vec<char> = out.chars().collect();
-        let tail: String = chars[chars.len() - MAX_IN..].iter().collect();
-        out = format!("…(앞부분 줄임)\n{tail}");
+    let len = out.chars().count();
+    if len > MAX_IN {
+        out = out.chars().skip(len - MAX_IN).collect();
+        cut = true;
+    }
+    if cut {
+        out = format!("…(앞부분 줄임)\n{out}");
     }
     format!("{rule}\n\n{out}")
+}
+
+/// Cuts the oldest talk until all fits, and tells whether it did. A question can be held for a day,
+/// and it must not be cut off by what the others said since then.
+fn shorten_talk(list: &mut Vec<TurnMsg>, len: impl Fn(&TurnMsg) -> usize) -> bool {
+    let mut over = list.iter().map(&len).sum::<usize>().saturating_sub(MAX_IN);
+    if over == 0 || !list.iter().any(|m| m.asked) {
+        return false;
+    }
+    list.retain_mut(|m| {
+        if m.asked || over == 0 {
+            return true;
+        }
+        let before = len(m);
+        m.text = m.text.chars().skip(over).collect();
+        let kept = !m.text.is_empty();
+        over = over.saturating_sub(if kept { before - len(m) } else { before });
+        kept
+    });
+    true
 }
 
 fn valid_ssh_target(host: &str) -> bool {
@@ -783,29 +836,120 @@ pub async fn fetch_remote_openbot_avatars(
     serde_json::from_str(stdout.trim()).unwrap_or_default()
 }
 
+/// Whether the computer cannot be reached yet. Any other problem shows when the turn is sent.
+pub async fn is_off(machine: &MachineConfig) -> bool {
+    let Some(host) = machine.ssh.as_deref().filter(|h| valid_ssh_target(h)) else {
+        return false;
+    };
+    let Ok(child) = clean_ssh_command(host, "true").spawn() else {
+        return false;
+    };
+    match tokio::time::timeout(READY_LIMIT, child.wait_with_output()).await {
+        Ok(Ok(out)) => could_not_connect(out.status.code(), &String::from_utf8_lossy(&out.stderr)),
+        Ok(Err(_)) => false,
+        Err(_) => true,
+    }
+}
+
+/// Text that a login shell prints can be on the same line.
+fn is_ready_line(line: &[u8]) -> bool {
+    let line = String::from_utf8_lossy(line);
+    let json = line.rfind('{').map_or("", |start| line[start..].trim());
+    serde_json::from_str::<Value>(json).is_ok_and(|v| v["ready"] == true)
+}
+
 fn parse_runner_output(out: &str) -> Option<Value> {
-    let trimmed = out.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed)
-        && v.is_object()
-    {
-        return Some(v);
-    }
-    for line in trimmed.lines().rev() {
-        if let Ok(v) = serde_json::from_str::<Value>(line.trim())
-            && v.is_object()
+    let result = |text: &str| {
+        let v = serde_json::from_str::<Value>(text.trim()).ok()?;
+        (v.is_object() && v.get("ready").is_none()).then_some(v)
+    };
+    result(out).or_else(|| out.lines().rev().find_map(result))
+}
+
+/// Starts the script behind `cmd`, hands it `payload` when it is ready, and waits for its result.
+async fn run_script(
+    mut cmd: Command,
+    payload: &str,
+    ready_limit: Duration,
+    answer_limit: Duration,
+) -> Result<RemoteTurnOutput, RemoteTurnError> {
+    use RemoteTurnError::{Failed, Unreachable};
+    let mut child = cmd.spawn().map_err(|e| Failed(e.to_string()))?;
+    let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(Failed("SSH를 시작하지 못했습니다".to_string()));
+    };
+    let mut stdout = BufReader::new(stdout);
+    let mut err_t = tokio::spawn(async move {
+        let mut b = Vec::new();
+        let _ = stderr.read_to_end(&mut b).await;
+        String::from_utf8_lossy(&b).to_string()
+    });
+
+    let ready = tokio::time::timeout(ready_limit, async {
+        let mut line = Vec::new();
+        while stdout
+            .read_until(b'\n', &mut line)
+            .await
+            .is_ok_and(|n| n > 0)
         {
-            return Some(v);
+            if is_ready_line(&line) {
+                return Ok(());
+            }
+            line.clear();
+        }
+        let code = child.wait().await.ok().and_then(|s| s.code());
+        let err = (&mut err_t).await.unwrap_or_default();
+        let why = classify_ssh_error(&err);
+        Err(if could_not_connect(code, &err) {
+            Unreachable(why)
+        } else {
+            Failed(why)
+        })
+    });
+    match ready.await {
+        Ok(ready) => ready?,
+        Err(_) => {
+            let _ = child.kill().await;
+            return Err(Unreachable("연결 안 됨 (응답 시간 초과)".to_string()));
         }
     }
-    None
+
+    let answer = tokio::time::timeout(answer_limit, async {
+        // When the connection is cut here, the result below is missing.
+        let _ = stdin.write_all(payload.as_bytes()).await;
+        drop(stdin);
+        let mut b = Vec::new();
+        let _ = stdout.read_to_end(&mut b).await;
+        let _ = child.wait().await;
+        String::from_utf8_lossy(&b).to_string()
+    });
+    let Ok(out) = answer.await else {
+        let _ = child.kill().await;
+        return Err(Failed("원격 응답 시간이 초과되었습니다".to_string()));
+    };
+    let Some(parsed) = parse_runner_output(&out) else {
+        return Err(Failed(
+            "보낸 뒤 연결이 끊겨 답을 받지 못했습니다. 두 번 보내지 않습니다".to_string(),
+        ));
+    };
+    let text = |key: &str| parsed.get(key).and_then(|v| v.as_str());
+    if let Some(why) = text("error") {
+        return Err(Failed(why.to_string()));
+    }
+    Ok(RemoteTurnOutput {
+        text: text("text").unwrap_or("").trim().to_string(),
+        status: text("status").unwrap_or("completed").to_string(),
+        is_error: parsed["isError"] == true,
+    })
 }
 
 #[derive(Clone, Default)]
 pub struct RemoteAgentRunner {
     chains: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    /// When a machine was last found unreachable, and why.
+    off: Arc<Mutex<HashMap<String, (Instant, String)>>>,
 }
 
 impl RemoteAgentRunner {
@@ -826,12 +970,13 @@ impl RemoteAgentRunner {
         remote: &RemoteRef,
         prompt: &str,
         call_ms: u64,
-    ) -> Result<RemoteTurnOutput, String> {
+    ) -> Result<RemoteTurnOutput, RemoteTurnError> {
+        use RemoteTurnError::{Failed, Unreachable};
         let Some(ssh_host) = machine.ssh.as_deref() else {
-            return Err("원격 서버 설정을 찾지 못했습니다".to_string());
+            return Err(Failed("원격 서버 설정을 찾지 못했습니다".to_string()));
         };
         if !valid_ssh_target(ssh_host) {
-            return Err("유효하지 않은 SSH 주소입니다".to_string());
+            return Err(Failed("유효하지 않은 SSH 주소입니다".to_string()));
         }
         let chain_key = format!(
             "{}:{}:{}",
@@ -843,88 +988,35 @@ impl RemoteAgentRunner {
                 .or(remote.tool.as_deref())
                 .unwrap_or("")
         );
+        let asked = Instant::now();
         let lock = self.chain_lock(&chain_key).await;
         let _guard = lock.lock().await;
+        // The turns of other rooms that waited here do not each wait for the same sleeping machine.
+        if let Some((at, why)) = self.off.lock().await.get(&machine.id)
+            && *at > asked
+        {
+            return Err(Unreachable(why.clone()));
+        }
 
         let b64 = STANDARD.encode(REMOTE_RUNNER_PY.as_bytes());
         let remote_cmd =
             format!("python3 -c \"import base64,sys;exec(base64.b64decode(sys.argv[1]))\" '{b64}'");
-        let mut cmd = clean_ssh_command(ssh_host, &remote_cmd);
-        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let payload = serde_json::json!({
-                "kind": remote.kind,
-                "agentId": remote.agent_id,
-                "tool": remote.tool,
-                "prompt": prompt,
-                "callMs": call_ms,
-            })
-            .to_string();
-            let _ = stdin.write_all(payload.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        }
-        let mut stdout = child.stdout.take();
-        let mut stderr = child.stderr.take();
-        let out_t = tokio::spawn(async move {
-            let mut b = Vec::new();
-            if let Some(ref mut r) = stdout {
-                let _ = r.read_to_end(&mut b).await;
-            }
-            String::from_utf8_lossy(&b).to_string()
-        });
-        let err_t = tokio::spawn(async move {
-            let mut b = Vec::new();
-            if let Some(ref mut r) = stderr {
-                let _ = r.read_to_end(&mut b).await;
-            }
-            String::from_utf8_lossy(&b).to_string()
-        });
-
-        let hard_ms = call_ms.saturating_add(30_000);
-        let status = match tokio::time::timeout(Duration::from_millis(hard_ms), child.wait()).await
-        {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => return Err(e.to_string()),
-            Err(_) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return Err("원격 응답 시간이 초과되었습니다".to_string());
-            }
-        };
-        let out = out_t.await.unwrap_or_default();
-        let err = err_t.await.unwrap_or_default();
-
-        if let Some(parsed) = parse_runner_output(&out) {
-            if let Some(err_msg) = parsed.get("error").and_then(|v| v.as_str()) {
-                return Err(err_msg.to_string());
-            }
-            return Ok(RemoteTurnOutput {
-                text: parsed
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string(),
-                status: parsed
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("completed")
-                    .to_string(),
-                is_error: parsed
-                    .get("isError")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-            });
-        }
-
-        if !status.success() {
-            return Err(classify_ssh_error(&err));
-        }
-        Ok(RemoteTurnOutput {
-            text: String::new(),
-            status: "completed".to_string(),
-            is_error: false,
+        let payload = serde_json::json!({
+            "kind": remote.kind,
+            "agentId": remote.agent_id,
+            "tool": remote.tool,
+            "prompt": prompt,
+            "callMs": call_ms,
         })
+        .to_string();
+        let answer_limit = Duration::from_millis(call_ms.saturating_add(30_000));
+        let cmd = clean_ssh_command(ssh_host, &remote_cmd);
+        let result = run_script(cmd, &payload, READY_LIMIT, answer_limit).await;
+        if let Err(Unreachable(why)) = &result {
+            let off = (Instant::now(), why.clone());
+            self.off.lock().await.insert(machine.id.clone(), off);
+        }
+        result
     }
 }
 
@@ -938,6 +1030,106 @@ mod tests {
         assert!(classify_ssh_error("Host key verification failed.").contains("호스트 키"));
         assert!(classify_ssh_error("Connection refused").contains("연결 안 됨"));
         assert!(classify_ssh_error("bash: python3: command not found").contains("python3"));
+    }
+
+    /// What a turn makes of an ssh program that acts like `script`.
+    #[cfg(unix)]
+    async fn turn(script: &str, ready_ms: u64) -> Result<RemoteTurnOutput, RemoteTurnError> {
+        let mut ssh = Command::new("sh");
+        ssh.args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let (ready, answer) = (Duration::from_millis(ready_ms), Duration::from_secs(20));
+        run_script(ssh, "the prompt", ready, answer).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_prompt_is_sent_only_after_the_ready_line() {
+        let echo = r#"printf 'Welcome!\n{shell}\n\033]0;title\007{"ready":true}\n'
+            printf '{"ready":true}\n{"text":"%s"}\nbye\n' "$(cat)""#;
+        assert_eq!(turn(echo, 20_000).await.unwrap().text, "the prompt");
+
+        let no_answer = "연결 안 됨 (응답 시간 초과)".to_string();
+        let got = std::env::temp_dir().join(format!("bottalks-ssh-{}", std::process::id()));
+        let silent = format!("echo hello; exec cat > '{}'", got.display());
+        assert_eq!(
+            turn(&silent, 500).await.unwrap_err(),
+            RemoteTurnError::Unreachable(no_answer)
+        );
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), "");
+        std::fs::remove_file(got).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_computer_that_got_nothing_and_can_come_back_is_unreachable() {
+        for (script, off) in [
+            (
+                "echo 'ssh: connect to host mac port 22: Connection timed out' >&2; exit 255",
+                true,
+            ),
+            (
+                "echo 'ssh: Could not resolve hostname mac' >&2; exit 255",
+                true,
+            ),
+            (
+                "echo 'me@mac: Permission denied (publickey).' >&2; exit 255",
+                false,
+            ),
+            (
+                "echo 'Received disconnect: Too many authentication failures' >&2; exit 255",
+                false,
+            ),
+            ("echo 'Host key verification failed.' >&2; exit 255", false),
+            ("echo 'sh: python3: command not found' >&2; exit 127", false),
+            ("echo 'This account is not available.'", false),
+            (r#"echo '{"ready":true}'; cat >/dev/null; exit 255"#, false),
+            (r#"echo '{"ready":true}'; exec 0<&-; exit 255"#, false),
+            (
+                r#"echo '{"ready":true}'; cat >/dev/null; echo '{"error":"no"}'"#,
+                false,
+            ),
+        ] {
+            let end = turn(script, 20_000).await.unwrap_err();
+            let unreachable = matches!(end, RemoteTurnError::Unreachable(_));
+            assert_eq!(unreachable, off, "{script}: {end:?}");
+        }
+        let cut = turn(r#"echo '{"ready":true}'; exit 255"#, 20_000).await;
+        let RemoteTurnError::Failed(why) = cut.unwrap_err() else {
+            panic!("it may have arrived");
+        };
+        assert!(why.contains("두 번 보내지 않습니다"), "{why}");
+    }
+
+    #[test]
+    fn a_long_talk_does_not_push_the_question_out_of_the_prompt() {
+        let msg = |from: &str, text: String, asked: bool| TurnMsg {
+            from: from.to_string(),
+            text,
+            asked,
+            ctx: None,
+        };
+        let talk = |i: usize| {
+            msg(
+                "그록 - 코드",
+                format!("{i}번째 {}", "말 ".repeat(2000)),
+                false,
+            )
+        };
+        let mut list = vec![msg("owner", "보관된 질문".to_string(), true)];
+        list.extend((1..=5).map(talk));
+        let prompt = format_remote_prompt(Some(&list), None, "주인");
+        assert!(prompt.contains("[주인]\n보관된 질문\n\n[다른 에이전트 글 · 참고만] 그록\n│ "));
+        assert!(prompt.contains("5번째") && !prompt.contains("1번째"));
+        assert!(prompt.contains("…(앞부분 줄임)"));
+        assert!(prompt.chars().count() < MAX_IN + 1000);
+
+        list.truncate(3);
+        let short = format_remote_prompt(Some(&list), None, "주인");
+        assert!(short.contains("1번째") && !short.contains("줄임"));
     }
 
     #[test]

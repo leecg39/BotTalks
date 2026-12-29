@@ -16,22 +16,24 @@ use bottalks_connectors::openbot::{
 };
 use bottalks_connectors::webguest::{PRESETS, WebStore, guest_of};
 use bottalks_core::auth::{AuthTokens, write_file_atomic_600};
-use bottalks_core::config::{AppConfig, AppPaths, MachineConfig, load_config, owner_name};
+use bottalks_core::config::{
+    AppConfig, AppPaths, DEFAULT_HOLD_HOURS, MachineConfig, load_config, owner_name,
+};
 use bottalks_core::error::CoreError;
 use bottalks_core::models::{
     Message, PeerMachine, PeerSession, Person, ProfileEntry, RemoteRef, Room, SelfChatState,
     WEB_MUX, now_ms,
 };
 use bottalks_core::room_logic::{
-    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, called, chat_fail, chat_join, chat_late, chat_leave,
-    chat_pass, chat_progress, chat_say, chat_tick, chat_wait_for, meeting_tick, normalize_name,
-    owned_turn, short_name,
+    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, called, chat_expire_held, chat_fail, chat_hold, chat_join,
+    chat_late, chat_leave, chat_pass, chat_progress, chat_release, chat_say, chat_tick,
+    chat_wait_for, meeting_tick, normalize_name, owned_turn, short_name,
 };
 use bottalks_core::secret::SecretString;
 use bottalks_core::store::Store;
 use bottalks_remote::ssh::{
-    DEFAULT_REMOTE_CALL_MS, DEFAULT_REMOTE_REPLY_MS, RemoteAgentRunner, discover_remote_peers,
-    fetch_remote_openbot_avatars, format_remote_prompt,
+    DEFAULT_REMOTE_CALL_MS, DEFAULT_REMOTE_REPLY_MS, RemoteAgentRunner, RemoteTurnError,
+    discover_remote_peers, fetch_remote_openbot_avatars, format_remote_prompt, is_off,
 };
 use bottalks_remote::tailscale;
 use bottalks_scheduler::dispatch_room_schedules;
@@ -233,6 +235,8 @@ enum TurnEnd {
     /// The agent had nothing to say.
     Silent,
     Failed(String),
+    /// The computer of the agent is off, and the turn never got there.
+    Unreachable(String),
 }
 
 impl TurnEnd {
@@ -1975,7 +1979,8 @@ impl AppState {
                         {
                             Ok(out) if out.is_error => TurnEnd::Failed(out.text),
                             Ok(out) => TurnEnd::said(&out.text),
-                            Err(e) => TurnEnd::Failed(e),
+                            Err(RemoteTurnError::Unreachable(why)) => TurnEnd::Unreachable(why),
+                            Err(RemoteTurnError::Failed(why)) => TurnEnd::Failed(why),
                         }
                     }),
                 }
@@ -2035,6 +2040,7 @@ impl AppState {
             }
         };
         let end = end.unwrap_or_else(|_| TurnEnd::Failed("작업이 중간에 멈췄습니다".to_string()));
+        let hold_ms = self.hold_ms().await;
         self.change_chat(&room_id, |room| {
             if mine(room) {
                 match end {
@@ -2043,6 +2049,7 @@ impl AppState {
                     }
                     TurnEnd::Silent => chat_pass(room, &pid),
                     TurnEnd::Failed(why) => chat_fail(room, &pid, &why),
+                    TurnEnd::Unreachable(why) => chat_hold(room, &pid, &why, hold_ms, now_ms()),
                 }
                 .is_ok()
             } else if let TurnEnd::Answer(text) = end
@@ -2054,6 +2061,54 @@ impl AppState {
             }
         })
         .await;
+    }
+
+    /// How long a question waits for a computer that is off. With 0 it fails at once.
+    async fn hold_ms(&self) -> i64 {
+        let hours = self.config.read().await.hold_hours;
+        let ms = u64::from(hours.unwrap_or(DEFAULT_HOLD_HOURS)) * 3_600_000;
+        env_ms("AGENTTALK_HOLD_MS", ms) as i64
+    }
+
+    /// Gives up the held questions whose time is over, and sends the others when their computer
+    /// is back.
+    async fn check_held(self: &Arc<Self>) {
+        let mut held: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for room in self.rooms.read().await.values() {
+            let asks = room.messages.iter().flat_map(|m| &m.asks);
+            let pids: HashSet<&str> = asks
+                .filter(|a| a.is_held())
+                .map(|a| a.to.as_str())
+                .collect();
+            for p in room.people.iter().filter(|p| pids.contains(p.id.as_str())) {
+                let turns = held.entry(p.machine.clone()).or_default();
+                turns.push((room.id.clone(), p.id.clone()));
+            }
+        }
+        for (room, _) in held.values().flatten() {
+            self.change_chat(room, |room| chat_expire_held(room, now_ms()))
+                .await;
+        }
+        let machines = self.machines.read().await.clone();
+        let mut checks = tokio::task::JoinSet::new();
+        for (id, turns) in held {
+            let state = self.clone();
+            let machine = machines.iter().find(|m| m.id == id).cloned();
+            checks.spawn(async move {
+                // The turn of a removed machine tells what is wrong.
+                if let Some(machine) = machine
+                    && is_off(&machine).await
+                {
+                    return;
+                }
+                for (room, pid) in turns {
+                    state
+                        .change_chat(&room, |room| chat_release(room, &pid))
+                        .await;
+                }
+            });
+        }
+        while checks.join_next().await.is_some() {}
     }
 
     /// Changes an open chat room for a job. When `change` returns true, the room is saved and the
@@ -2247,6 +2302,18 @@ impl AppState {
 
         // 4) Self-Chat Web Push wake loop
         handles.push(self.push.spawn_background());
+
+        // 5) Questions held for a computer that is off
+        {
+            let state = self.clone();
+            let every = env_ms("AGENTTALK_HOLD_CHECK_MS", 30_000).max(1);
+            handles.push(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(every)).await;
+                    state.check_held().await;
+                }
+            }));
+        }
 
         handles
     }

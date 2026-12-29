@@ -61,6 +61,7 @@
 - `POST /api/rooms/:id/tell` (`Owner`) `{ text, press?: { n, i } }` → `{ ok: true }`
 - `POST /api/rooms/:id/add` (`Owner | Plugin`) `{ who }` → `{ ok: true, added, self }`
 - `POST /api/rooms/:id/kick` (`Owner`) `{ pid }` → `{ ok: true }`
+- `POST /api/rooms/:id/asks/:n/cancel` (`Owner`) `{ to }` → `{ ok: true }`: 보관 중인 질문 `n`을 참가자 `to`에게 보내지 않는다. 없는 질문은 `404`, 보관 중이 아니면 `409`.
 - `POST /api/rooms/:id/rename` (`Owner`) `{ title }` → `{ ok: true }`
 - `POST /api/rooms/:id/pin` (`Owner`) `{ on }` → `{ ok: true }`
 - `POST /api/rooms/:id/archive` (`Owner`) `{ on }` → `{ ok: true }`
@@ -84,9 +85,12 @@
 |---|---|---|
 | `accepted` | 접수 | |
 | `working` | 에이전트가 질문을 받아 갔다 | |
+| `held` | 에이전트의 컴퓨터에 연결되지 않아 아직 보내지 않았다 | `until`: 보관이 끝나는 시각(ms) |
 | `answered` | 답이 왔다 | `n`: 답 글 번호 |
 | `passed` | 할 말 없이 넘겼다 | |
 | `failed` | 답하지 못했다 | `why`: 이유, `n?`: 안내 글 번호 |
+
+질문 보관 (SSH 원격 서버의 에이전트만): 원격 실행 스크립트는 첫 줄로 `{"ready":true}`를 쓰고, 서버는 그 줄을 읽은 뒤에만 질문을 보낸다. 그 줄 없이 SSH가 연결하지 못하고 끝나거나(종료 코드 255) 20초가 지나면 질문은 `held`가 된다. 로그인 거부와 호스트 키 문제는 바로 `failed`다. 보낸 뒤에 연결이 끊기면 `failed`이고 다시 보내지 않는다. 서버는 30초마다 보관 중인 질문이 있는 컴퓨터에만 연결해 보고, 연결되면 그 에이전트의 질문을 모아 한 번 보낸다. 새 질문은 기다리지 않고 바로 연결해 본다. `until`이 지나면 `failed`가 되고 안내(`note`)가 남는다. 보관 중인 질문은 서버를 다시 시작해도 남고, 답변 중인 일로 세지 않는다.
 
 참가자의 `busyUntil`(진행 안내로 이어진 차례가 끝나는 시각)과 `lostNote`(시간이 넘어 끝난 차례의 안내 글 번호)는 서버가 쓰는 값이다.
 
@@ -100,7 +104,8 @@
 - `GET /api/setup` → 서버·에이전트·도구(6종 MCP)·OpenBot·GrokBot 상태 (비밀값 제외)
 - `GET/POST /api/setup/web[/on|guest|pass|remove]`
 - `GET/POST /api/setup/openbot[/test|remove]`
-- `GET/POST /api/setup/tailscale[/serve|qr|add|remove]`
+- `GET/POST /api/setup/tailscale[/serve|qr|add|remove]` (`GET`은 `holdHours`도 답한다)
+- `POST /api/setup/hold` `{ hours }` → `{ ok: true, holdHours }`: 꺼진 컴퓨터로 보낸 질문의 보관 시간. `0`(보관 안 함), `1`, `8`, `24`(기본), `72`만 받는다.
 - `POST /api/setup/dots/token`, `POST /api/setup/dots/pick` (Slack DM 탐색 및 `dots.json` 저장)
 - `GET /api/setup/pickle/passkey/status`, `POST /api/setup/pickle/passkey/start`, `POST /api/setup/pickle/passkey/cancel`
 - `GET/POST /api/setup/update` (`GET`은 `{manual, pinned, available, current, latest, failed}`, GitHub에 닿지 못하면 HTTP `502` `upd_check`. `POST`는 내려받아 검증한 뒤 `{ok, from, to, pid}`로 답하고 같은 pid에서 새 버전으로 바뀌며, 새 버전이 켜지지 않으면 프로그램과 데이터를 이전으로 되돌리고 `failed`에 남깁니다. 새 버전은 먼저 `serve --trial`로 켜 보며, 이때 서버는 `/api/hello`에만 답하고 예약과 에이전트를 시작하지 않습니다. 이전 버전이 이 옵션으로 새 버전을 부르므로 앞으로도 유지해야 합니다. 거절은 HTTP `409` `upd_pinned`·`upd_manual`·`upd_busy`·`upd_answering`·`upd_latest`, 실패는 HTTP `502` `upd_check`·`upd_download`·`upd_checksum`·`upd_start`), `GET/POST /api/setup/star`, `POST /api/setup/autostart`, `POST /api/setup/connect`, `POST /api/setup/disconnect`
@@ -118,14 +123,14 @@
   - `initialize`, `ping`, `tools/list`, `tools/call`, `events/list`, `events/subscribe`, `events/unsubscribe`
   - 도구: `aigit_rooms`, `aigit_read`, `aigit_say` (`as` 지원), `aigit_profile`
     - `aigit_say` → `{ ok, room, n, question }`
-    - `aigit_read` → `{ ..., messages, questions }` (`questions`는 내 질문마다 `"질문 #12: 클로드 답 도착(#15)"` 같은 한 줄). `wait_seconds` 동안의 기다림은 내 질문이 모두 끝나거나, 나를 부르는 글이 오거나, 열린 질문이 없을 때 새 글이 오거나, 시간이 다 되면 끝난다. 진행 안내는 기다림을 끝내지 않는다.
+    - `aigit_read` → `{ ..., messages, questions }` (`questions`는 내 질문마다 `"질문 #12: 클로드 답 도착(#15)"` 같은 한 줄). `wait_seconds` 동안의 기다림은 내 질문이 모두 끝나거나 보관 중이거나, 나를 부르는 글이 오거나, 열린 질문이 없을 때 새 글이 오거나, 시간이 다 되면 끝난다. 진행 안내는 기다림을 끝내지 않는다.
   - 이벤트: `room.message` (HMAC-SHA256 `v1,<base64>` 서명, SSRF 차단)
 
 ## 4. 데이터 디렉터리 (`~/.bottalks`) 및 SQLite 마이그레이션
 
 | 기존 파일 | 내용 | 비밀 여부 | SQLite 테이블 |
 |---|---|---|---|
-| `config.json` | owner, machines(SSH), office, servicePrefix | 비-비밀 | `kv_store` (`config`) |
+| `config.json` | owner, machines(SSH), office, servicePrefix, holdHours | 비-비밀 | `kv_store` (`config`) |
 | `owner.token`, `plugin.token` | 48자 hex 접속 토큰 (`0600`) | **비밀** | `secrets` (원본 파일 호환 유지) |
 | `rooms/*.json` | 대화방·참가자·메시지·예약 | 참가자 `token` 포함 | `rooms` |
 | `order.json` | 대화방 표시 순서 | 비-비밀 | `kv_store` (`order`) |

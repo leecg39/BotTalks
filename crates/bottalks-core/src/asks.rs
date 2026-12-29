@@ -21,6 +21,10 @@ pub enum AskState {
     Accepted,
     /// Handed to the agent.
     Working,
+    /// Never sent, because the computer of the agent is off. It is given up at `until` (ms).
+    Held {
+        until: i64,
+    },
     /// `n` is the answer.
     Answered {
         n: usize,
@@ -45,6 +49,22 @@ impl Ask {
     }
 
     pub fn is_open(&self) -> bool {
+        self.keeps_waiting() || self.is_held()
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held_until().is_some()
+    }
+
+    pub(crate) fn held_until(&self) -> Option<i64> {
+        match self.state {
+            AskState::Held { until } => Some(until),
+            _ => None,
+        }
+    }
+
+    /// A held question can take a day, so nobody waits for its answer.
+    fn keeps_waiting(&self) -> bool {
         matches!(self.state, AskState::Accepted | AskState::Working)
     }
 
@@ -82,8 +102,8 @@ fn is_by(m: &Message, me: &[String]) -> bool {
     m.by.as_ref().is_some_and(|by| me.contains(by))
 }
 
-/// Whether an asking AI that has read up to message `after` can stop waiting. While a question of
-/// its own is open, notes and the talk of others do not count.
+/// Whether an asking AI that has read up to message `after` can stop waiting. While an agent works
+/// on a question of its own, notes and the talk of others do not count.
 pub fn done_waiting(room: &Room, me: &[String], after: usize) -> bool {
     let news = |m: &&Message| m.n > after && m.kind != "note" && !is_by(m, me);
     let to_me = |m: &Message| {
@@ -95,9 +115,9 @@ pub fn done_waiting(room: &Room, me: &[String], after: usize) -> bool {
     room.messages.iter().filter(news).any(to_me)
         || questions(room, me).any(|q| {
             q.asks.iter().any(|a| a.news().is_some_and(|n| n > after))
-                || (q.n >= after && !q.asks.iter().any(Ask::is_open))
+                || (q.n >= after && !q.asks.iter().any(Ask::keeps_waiting))
         })
-        || (!questions(room, me).any(|q| q.asks.iter().any(Ask::is_open))
+        || (!questions(room, me).any(|q| q.asks.iter().any(Ask::keeps_waiting))
             && room.messages.iter().any(|m| news(&m)))
 }
 
@@ -131,6 +151,7 @@ pub fn question_line(room: &Room, question: &Message) -> Option<String> {
             let state = match &ask.state {
                 AskState::Accepted => "접수".to_string(),
                 AskState::Working => "작업 중".to_string(),
+                AskState::Held { .. } => "보관 중(연결되면 보냄)".to_string(),
                 AskState::Answered { n } => format!("답 도착(#{n})"),
                 AskState::Passed => "답 없음".to_string(),
                 AskState::Failed { n, why } => {
@@ -315,9 +336,9 @@ mod tests {
         assert_eq!(room.people[0].error.as_deref(), Some("연결이 끊겼습니다"));
 
         assert_eq!(read(&mut room, &a), ["@그록 둘째"], "never sent twice");
+        assert_eq!(room.people[0].error, None, "it works again");
         chat_say(&mut room, &a, "답").unwrap();
         assert_eq!(states(&room, 2), [Answered { n: 4 }]);
-        assert_eq!(room.people[0].error, None);
         assert!(chat_fail(&mut room, &a, "차례 없음").is_err());
 
         ask(&mut room, &bot, "@그록 셋째");
@@ -429,16 +450,204 @@ mod tests {
         assert!(room.queue.is_empty());
     }
 
+    const DAY: i64 = 24 * 3_600_000;
+    const HOLD_NOTE: &str = "그록 - 코드: 컴퓨터가 꺼져 있거나 연결되지 않아 질문을 보관합니다. 24시간 안에 연결되면 한 번 보냅니다.";
+
+    /// The computer of the agent that has the turn is off.
+    fn hold(room: &mut Room, pid: &str) {
+        chat_hold(room, pid, "연결 안 됨", DAY, now_ms()).unwrap();
+    }
+
+    fn held(room: &Room, n: usize) -> AskState {
+        let until = room.messages[n - 1].at + DAY;
+        Held { until }
+    }
+
+    fn expired(n: usize) -> AskState {
+        failed(n, "보관 기한(24시간)이 지나 보내지 않았습니다")
+    }
+
+    fn notes(room: &Room) -> Vec<&str> {
+        let notes = room.messages.iter().filter(|m| m.kind == "note");
+        notes.map(|m| m.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_held_question_is_handed_over_once_with_the_ones_that_came_later() {
+        let (mut room, a, _, bot) = chat();
+        ask(&mut room, &bot, "@그록 첫째");
+        read(&mut room, &a);
+        ask(&mut room, &bot, "@그록 시도 중에 온 것");
+        hold(&mut room, &a);
+        assert_eq!(states(&room, 1), [held(&room, 1)]);
+        assert_eq!(states(&room, 2), [held(&room, 2)]);
+        assert_eq!(notes(&room), [HOLD_NOTE]);
+        assert_eq!(room.people[0].error, None);
+        assert!(!active(&room, &a) && room.queue.is_empty());
+        assert!(!chat_tick(
+            &mut room,
+            now_ms(),
+            DEFAULT_JOIN_MS,
+            DEFAULT_TURN_MS
+        ));
+        assert!(chat_hold(&mut room, &a, "연결 안 됨", DAY, now_ms()).is_err());
+
+        // A new question tries at once, and there is no second note for the same thing.
+        ask(&mut room, &bot, "@그록 둘째");
+        assert_eq!(
+            read(&mut room, &a),
+            ["@그록 첫째", "@그록 시도 중에 온 것", "@그록 둘째"]
+        );
+        assert_eq!(states(&room, 1), [Working]);
+        hold(&mut room, &a);
+        assert_eq!(states(&room, 4), [held(&room, 4)]);
+        assert_eq!(notes(&room), [HOLD_NOTE]);
+
+        // The computer is back.
+        assert!(chat_release(&mut room, &a));
+        assert_eq!(states(&room, 1), [Accepted]);
+        assert!(!chat_release(&mut room, &a), "nothing is held any more");
+        assert_eq!(read(&mut room, &a).len(), 3);
+        chat_say(&mut room, &a, "모두에 답").unwrap();
+        for n in [1, 2, 4] {
+            assert_eq!(states(&room, n), [Answered { n: 5 }]);
+        }
+        assert!(!active(&room, &a) && room.queue.is_empty());
+
+        ask(&mut room, &bot, "@그록 다음");
+        assert_eq!(read(&mut room, &a), ["@그록 다음"], "never sent twice");
+        hold(&mut room, &a);
+        assert_eq!(notes(&room).len(), 2, "this one is told again");
+    }
+
+    #[test]
+    fn without_a_hold_time_or_a_question_an_unreachable_computer_fails_the_turn() {
+        let (mut room, a, _, bot) = chat();
+        ask(&mut room, &bot, "@그록 질문");
+        read(&mut room, &a);
+        chat_hold(&mut room, &a, "연결 안 됨", 0, now_ms()).unwrap();
+        assert_eq!(states(&room, 1), [failed(2, "연결 안 됨")]);
+
+        chat_tell(&mut room, "@그록 예전 글", None, None).unwrap();
+        room.messages[2].asks.clear(); // From a version without asks.
+        read(&mut room, &a);
+        hold(&mut room, &a);
+        assert_eq!(room.messages[3].text, "그록 - 코드: 연결 안 됨");
+        assert!(!active(&room, &a));
+    }
+
+    #[test]
+    fn a_held_question_expires_with_one_note_and_a_running_one_never() {
+        let (mut room, a, b, _) = chat();
+        chat_tell(&mut room, "모두 첫째", None, None).unwrap();
+        chat_tell(&mut room, "모두 둘째", None, None).unwrap();
+        for pid in [&a, &b] {
+            read(&mut room, pid);
+        }
+        hold(&mut room, &a);
+        let later = now_ms() + DAY;
+        assert!(!chat_expire_held(&mut room, now_ms()));
+        assert!(chat_expire_held(&mut room, later));
+        assert_eq!(states(&room, 1), [expired(4), Working]);
+        assert_eq!(states(&room, 2), [expired(4), Working]);
+        assert_eq!(
+            room.messages[3].text,
+            "그록 - 코드: 보관 기한(24시간)이 지나 보내지 않았습니다"
+        );
+        assert!(!chat_expire_held(&mut room, later));
+
+        // The time ran out during the last attempt.
+        hold(&mut room, &b);
+        assert!(chat_release(&mut room, &b));
+        assert!(!chat_expire_held(&mut room, later), "it is on its way");
+        read(&mut room, &b);
+        assert!(!chat_expire_held(&mut room, later), "it is at work");
+        chat_hold(&mut room, &b, "연결 안 됨", DAY, later).unwrap();
+        assert_eq!(states(&room, 2), [expired(4), expired(6)]);
+        assert_eq!(room.messages.len(), 6, "no note about holding it");
+    }
+
+    #[test]
+    fn only_a_held_question_can_be_cancelled_and_it_is_never_handed_over() {
+        let (mut room, a, _, bot) = chat();
+        ask(&mut room, &bot, "@그록 취소할 것");
+        assert_eq!(chat_cancel_held(&mut room, 1, &a).unwrap_err().status, 409);
+        read(&mut room, &a);
+        assert_eq!(chat_cancel_held(&mut room, 1, &a).unwrap_err().status, 409);
+        ask(&mut room, &bot, "@그록 남길 것");
+        hold(&mut room, &a);
+        chat_cancel_held(&mut room, 1, &a).unwrap();
+        let cancelled = failed(None, "보관을 취소했습니다");
+        assert_eq!(states(&room, 1), std::slice::from_ref(&cancelled));
+        assert_eq!(chat_cancel_held(&mut room, 1, &a).unwrap_err().status, 409);
+        assert_eq!(
+            chat_cancel_held(&mut room, 1, &bot).unwrap_err().status,
+            404
+        );
+        assert_eq!(chat_cancel_held(&mut room, 9, &a).unwrap_err().status, 404);
+
+        assert!(chat_release(&mut room, &a));
+        assert_eq!(chat_cancel_held(&mut room, 2, &a).unwrap_err().status, 409);
+        assert_eq!(read(&mut room, &a), ["@그록 남길 것"]);
+        chat_say(&mut room, &a, "답").unwrap();
+        assert_eq!(states(&room, 1), [cancelled]);
+        assert_eq!(states(&room, 2), [Answered { n: 4 }]);
+    }
+
+    #[test]
+    fn leaving_or_ending_the_room_fails_a_held_question() {
+        let (mut room, a, b, _) = chat();
+        chat_tell(&mut room, "모두", None, None).unwrap();
+        for pid in [&a, &b] {
+            read(&mut room, pid);
+            hold(&mut room, pid);
+        }
+        chat_leave(&mut room, &a, "내보냄");
+        assert_eq!(states(&room, 1), [failed(4, "내보냄"), held(&room, 1)]);
+        assert!(!chat_release(&mut room, &a));
+        finish_room(&mut room, Some("끝"));
+        assert_eq!(states(&room, 1), [failed(4, "내보냄"), failed(5, "끝")]);
+        assert!(!chat_expire_held(&mut room, now_ms() + DAY));
+    }
+
+    #[test]
+    fn a_held_question_keeps_nobody_waiting_until_its_answer_comes() {
+        let (mut room, a, b, bot) = chat();
+        let me = std::slice::from_ref(&bot);
+        let q = ask(&mut room, &bot, "@그록 @뮤즈 의견");
+        read(&mut room, &a);
+        read(&mut room, &b);
+        hold(&mut room, &a);
+        assert!(!done_waiting(&room, me, q), "the other one still works");
+        chat_pass(&mut room, &b).unwrap();
+        assert!(done_waiting(&room, me, q));
+        let line = "질문 #1: 그록 보관 중(연결되면 보냄) · 뮤즈 답 없음";
+        assert_eq!(question_lines(&room, me, 2), [line]);
+        assert!(!done_waiting(&room, me, 2), "there is nothing new");
+
+        chat_release(&mut room, &a);
+        read(&mut room, &a);
+        chat_say(&mut room, &a, "이제 켜졌습니다").unwrap();
+        assert!(done_waiting(&room, me, 2));
+        assert_eq!(
+            question_lines(&room, me, 2),
+            ["질문 #1: 그록 답 도착(#3) · 뮤즈 답 없음"]
+        );
+    }
+
     #[test]
     fn rooms_load_with_and_without_asks() {
-        let (mut room, _, b, _) = chat();
+        let (mut room, a, b, _) = chat();
         chat_tell(&mut room, "@그록 @뮤즈 @봇 봐줘", None, None).unwrap();
         read(&mut room, &b);
         chat_fail(&mut room, &b, "오류").unwrap();
+        read(&mut room, &a);
+        hold(&mut room, &a);
         let saved = serde_json::to_value(&room).unwrap();
         let asks = &saved["messages"][0]["asks"];
         assert_eq!(asks.as_array().unwrap().len(), 2);
-        assert_eq!(asks[0]["state"], "accepted");
+        assert_eq!(asks[0]["state"], "held");
+        assert_eq!(asks[0]["until"], room.messages[0].at + DAY);
         assert_eq!(asks[1]["state"], "failed");
         assert_eq!(
             (&asks[1]["n"], &asks[1]["why"]),
