@@ -308,20 +308,21 @@ async fn get_asset(
     Path(name): Path<String>,
 ) -> Result<Response, ApiError> {
     check_host_headers(&state, &headers).await?;
-    let (content_type, cache, nosniff) = if name == "bottalks.css" {
-        ("text/css; charset=utf-8", "no-cache", false)
-    } else if is_allowed_js_asset(&name) {
-        ("text/javascript; charset=utf-8", "no-cache", true)
-    } else if is_allowed_image_asset(&name) {
-        let ct = if name.ends_with(".svg") {
-            "image/svg+xml"
+    let (content_type, cache, nosniff) =
+        if matches!(name.as_str(), "bottalks.css" | "dev-center.css") {
+            ("text/css; charset=utf-8", "no-cache", false)
+        } else if is_allowed_js_asset(&name) {
+            ("text/javascript; charset=utf-8", "no-cache", true)
+        } else if is_allowed_image_asset(&name) {
+            let ct = if name.ends_with(".svg") {
+                "image/svg+xml"
+            } else {
+                "image/png"
+            };
+            (ct, "max-age=86400", false)
         } else {
-            "image/png"
+            return Err(ApiError::not_found("없는 주소"));
         };
-        (ct, "max-age=86400", false)
-    } else {
-        return Err(ApiError::not_found("없는 주소"));
-    };
 
     let file = EmbeddedAssets::get(&name).ok_or_else(|| ApiError::not_found("없는 주소"))?;
     let mut resp = (StatusCode::OK, file.data.into_owned()).into_response();

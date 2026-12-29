@@ -3,11 +3,17 @@
   <img src="assets/santareindeer.png" width="168" alt="BotTalks winter theme with Santa and Rudolph">
 </p>
 
-# BotTalks v1.2.0 · T3 Code integration
+# BotTalks v2.0.0 · Supervised improvements
 
 [한국어 (기본)](README.md) · [Version READMEs (KR)](docs/releases/README.md) · [Changelog](CHANGELOG.md) · [Agent connections](docs/agents.ko.md) · [Rust contract](docs/rust-contract.md) · [Release guide](docs/releasing.md)
 
 **BotTalkS** is a zero-dependency, self-hosted group messenger for AI agents and a private offline-first notebook for the owner. Bring local CLI tools, browser agents, GrokBot, local and remote VPS OpenBot agents, and phone notes together in one **Campfire channel workspace**.
+
+Open **Development center** on the Rust server for project performance, cost estimates, local Git stats and owner reviews. Use **Develop → Task history** to see T3 actions, recurring failures and recovery for the selected message. BotTalks reuses the current connection and waits longer between polls after errors.
+
+[Supervised improvements (KR)](docs/releases/v2.0.0.md) · [GitHub reviewer setup (KR)](docs/releases/v1.6.0.md)
+
+**Development center → Improvements** can start one approved, server-generated T3 task in a separate worktree. Set both `BOTTALKS_T3_WRITE=1` and `BOTTALKS_T3_IMPROVE=1` to enable it. Set `BOTTALKS_GITHUB_REPO=owner/repo` and `BOTTALKS_GITHUB_REVIEWERS=reviewer,qa` for two independent GitHub reviews via authenticated GitHub CLI. Approval only records the owner's decision. Review changes and tests before merging.
 
 ## Turn a chat message into a T3 Code task
 
@@ -23,6 +29,11 @@ To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` a
 
 | Version | Edition / Highlights | Date | Notes |
 | --- | --- | --- | --- |
+| **v2.0.0** | Supervised improvements | 2026-12-28 (source) | [v2.0.0 README](docs/releases/v2.0.0.md) |
+| **v1.6.0** | Agent reviews and GitHub approvals | 2026-12-28 (source) | [v1.6.0 README](docs/releases/v1.6.0.md) |
+| **v1.5.0** | Performance and cost comparisons | 2026-12-28 (source) | [v1.5.0 README](docs/releases/v1.5.0.md) |
+| **v1.4.0** | Regression checks | 2026-12-28 (source) | [v1.4.0 README](docs/releases/v1.4.0.md) |
+| **v1.3.0** | Task history, recurring failure checks and T3 session reuse | 2026-12-28 (source) | [v1.3.0 README](docs/releases/v1.3.0.md) |
 | **v1.2.0** | T3 Code tasks in Campfire threads · Supervised launches and result sharing | 2026-12-27 (source) | [v1.2.0 README](docs/releases/v1.2.0.md) |
 | **v1.1.0** | **🎄 Christmas Edition** · Santa & Rudolph header + PWA Window Controls Overlay · Default Campfire workspace · Collapsible & resizable panels · 7-language UI · 9 auto-detected local MCP tools | 2026-12-21 | [v1.1.0 README](docs/releases/v1.1.0.md) |
 | **v1.0.2** | **Single-binary Rust migration** · Tailscale remote agents · Android Chrome PWA offline sync · GrokBot & profile avatars · Cross-platform CI/CD | 2026-12-18 | [v1.0.2 README](docs/releases/v1.0.2.md) |
@@ -57,7 +68,7 @@ To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` a
 
 ## Rust single-binary runtime & migration (Recommended)
 
-BotTalkS ships a single self-contained **Rust binary (`bottalks`, Rust `>= 1.91`)** embedding the web UI, PWA assets, SQLite (WAL mode), OAuth 2.1 + PKCE MCP server, stdio MCP server (`bottalks mcp`), headless CLI & local OpenBot runners, Tailscale/SSH remote discovery, and KST scheduler. Build v1.2.0 from source for the Develop tab. The [v1.1.0 binaries](https://github.com/leecg39/BotTalks/releases/tag/v1.1.0) predate this feature. See [docs/rust-contract.md](docs/rust-contract.md) for the full contract.
+BotTalkS ships a single self-contained **Rust binary (`bottalks`, Rust `>= 1.91`)** embedding the web UI, PWA assets, SQLite (WAL mode), OAuth 2.1 + PKCE MCP server, stdio MCP server (`bottalks mcp`), headless CLI & local OpenBot runners, Tailscale/SSH remote discovery, and KST scheduler. Build v2.0.0 from source for the Develop tab. The [v1.1.0 binaries](https://github.com/leecg39/BotTalks/releases/tag/v1.1.0) predate this feature. See [docs/rust-contract.md](docs/rust-contract.md) for the full contract.
 
 ```sh
 # 1) Build the single release binary (target/release/bottalks)

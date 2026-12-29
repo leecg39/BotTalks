@@ -40,14 +40,15 @@ pub fn html_escape_attr(val: &str) -> String {
 pub fn render_ui_html(old_ui: bool) -> String {
     let (ko, en) = app_names();
     let tmpl = if old_ui { UI_OLD_HTML } else { UI_CHAT_HTML };
-    tmpl.replace("%BOTTALKS_NAME_KO%", &html_escape_attr(&ko))
+    tmpl.replace("%BOTTALKS_RUNTIME%", "rust")
+        .replace("%BOTTALKS_NAME_KO%", &html_escape_attr(&ko))
         .replace("%BOTTALKS_NAME_EN%", &html_escape_attr(&en))
 }
 
 pub fn is_allowed_js_asset(name: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^(?:selfchat(?:outbox|push|media|composer|preview)?|roomscheduler|chatscroll|agentation|campfire|t3|locales)\.js$")
+        Regex::new(r"^(?:selfchat(?:outbox|push|media|composer|preview)?|roomscheduler|chatscroll|agentation|campfire|t3|dev-center|locales)\.js$")
             .unwrap()
     })
     .is_match(name)

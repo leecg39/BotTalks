@@ -5,6 +5,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use url::Url;
@@ -21,8 +22,16 @@ pub struct OAuth(Mutex<Session>);
 #[derive(Default)]
 struct Session {
     pending: Option<Challenge>,
-    grant: Option<(String, Instant)>,
+    grant: Option<Arc<Access>>,
     generation: u64,
+}
+
+// A new authorization always starts with a fresh MCP transport, even if
+// the server issues the same bearer token twice.
+pub(super) struct Access {
+    pub token: String,
+    until: Instant,
+    pub transport: Mutex<Option<Arc<super::McpSession>>>,
 }
 
 struct Challenge {
@@ -209,12 +218,16 @@ impl OAuth {
             .json::<Grant>()
             .await
             .map_err(|_| EXCHANGE)?;
-        let validated = grant.validate(pending.write)?;
+        let (token, until) = grant.validate(pending.write)?;
         let mut session = self.0.lock().await;
         if session.generation != start_gen {
             return Err(INVALID.into());
         }
-        session.grant = Some(validated);
+        session.grant = Some(Arc::new(Access {
+            token,
+            until,
+            transport: Mutex::default(),
+        }));
         Ok(())
     }
 
@@ -232,16 +245,31 @@ impl OAuth {
         }
     }
 
-    pub async fn token(&self) -> Option<String> {
+    pub async fn access(&self) -> Option<Arc<Access>> {
         let mut session = self.0.lock().await;
         if session
             .grant
             .as_ref()
-            .is_some_and(|(_, until)| Instant::now() >= *until)
+            .is_some_and(|access| Instant::now() >= access.until)
         {
             session.grant = None;
         }
-        session.grant.as_ref().map(|(token, _)| token.clone())
+        session.grant.clone()
+    }
+
+    pub async fn current(&self, access: &Arc<Access>) -> bool {
+        self.access().await.is_some_and(|a| Arc::ptr_eq(&a, access))
+    }
+
+    pub async fn revoke(&self, access: &Arc<Access>) {
+        let mut session = self.0.lock().await;
+        if session
+            .grant
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(a, access))
+        {
+            session.grant = None;
+        }
     }
 
     pub async fn clear(&self) {
@@ -293,6 +321,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delayed_unauthorized_response_does_not_revoke_a_new_grant() {
+        let auth = OAuth::default();
+        let new_grant = || {
+            Arc::new(Access {
+                token: "fixture".into(),
+                until: Instant::now() + Duration::from_secs(60),
+                transport: Mutex::default(),
+            })
+        };
+        auth.0.lock().await.grant = Some(new_grant());
+        let old = auth.access().await.unwrap();
+        auth.clear().await;
+        auth.0.lock().await.grant = Some(new_grant());
+        auth.revoke(&old).await;
+        assert!(!auth.current(&old).await);
+        assert!(auth.access().await.is_some());
+    }
+
+    #[tokio::test]
     async fn wrong_state_and_issuer_leave_challenge_intact() {
         let auth = OAuth::default();
         let origin = "http://127.0.0.1:29476";
@@ -323,6 +370,6 @@ mod tests {
         assert!(auth.0.lock().await.pending.is_none());
         auth.clear().await;
         assert!(auth.0.lock().await.pending.is_none());
-        assert!(auth.token().await.is_none());
+        assert!(auth.access().await.is_none());
     }
 }

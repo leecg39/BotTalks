@@ -1,19 +1,38 @@
 //! A single local T3 installation, with one operator-selected project.
 mod oauth;
-use oauth::OAuth;
+use oauth::{Access, OAuth};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 use url::Url;
 
 const INVALID: &str = "T3 응답 형식을 확인할 수 없습니다.";
 const AUTH: &str = "T3 연결을 다시 승인하세요.";
 const NETWORK: &str = "T3 서버가 응답하지 않습니다. 연결을 확인하세요.";
+const EXPIRED: &str = "T3 세션이 만료되었습니다. 연결을 확인하세요.";
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const LIST: &str = "t3_thread_list";
 const READ: &str = "t3_thread_read";
 const LAUNCH: &str = "t3_thread_launch";
+
+pub fn failure_code(message: &str) -> &'static str {
+    match message {
+        NETWORK => "network",
+        AUTH => "auth",
+        INVALID => "invalid",
+        _ => "rejected",
+    }
+}
+
+struct McpSession {
+    id: Option<String>,
+    next_id: AtomicU64,
+}
 
 pub struct Connector {
     http: Client,
@@ -31,6 +50,8 @@ pub struct Thread {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +114,10 @@ fn parse_thread(v: &Value, project: &str) -> Result<Thread, String> {
         status,
         url: v["link"].as_str().and_then(|s| thread_url(s, id)),
         summary: None,
+        run_id: v["latestRunId"]
+            .as_str()
+            .filter(|s| valid_id(s))
+            .map(str::to_owned),
     })
 }
 
@@ -104,6 +129,7 @@ impl Connector {
         let http = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|_| NETWORK)?;
@@ -125,7 +151,7 @@ impl Connector {
         self.write
     }
     pub async fn connected(&self) -> bool {
-        self.auth.token().await.is_some()
+        self.auth.access().await.is_some()
     }
     pub async fn begin(&self, port: u16) -> Result<String, String> {
         self.auth
@@ -155,14 +181,17 @@ impl Connector {
     }
     async fn rpc(
         &self,
-        token: &str,
+        access: &Arc<Access>,
         session: &mut Option<String>,
         body: Value,
     ) -> Result<Value, String> {
+        if !self.auth.current(access).await {
+            return Err(AUTH.into());
+        }
         let mut request = self
             .http
             .post(format!("{}/mcp", self.origin))
-            .bearer_auth(token)
+            .bearer_auth(&access.token)
             .header("accept", "application/json, text/event-stream")
             .header("T3-Mode-Limit", "approval-required/default");
         if body["method"] != "initialize" {
@@ -173,13 +202,21 @@ impl Connector {
         }
         let mut response = request.json(&body).send().await.map_err(|_| NETWORK)?;
         if response.status() == StatusCode::UNAUTHORIZED {
-            self.disconnect().await;
+            self.auth.revoke(access).await;
             return Err(AUTH.into());
+        }
+        if response.status() == StatusCode::NOT_FOUND && session.is_some() {
+            return Err(EXPIRED.into());
+        }
+        if response.status().is_server_error() {
+            return Err(NETWORK.into());
         }
         if !response.status().is_success() {
             return Err("T3에서 요청을 거부했습니다. 권한을 확인하세요.".into());
         }
-        if let Some(s) = response.headers().get("mcp-session-id") {
+        if body["method"] == "initialize"
+            && let Some(s) = response.headers().get("mcp-session-id")
+        {
             *session = Some(s.to_str().map_err(|_| INVALID)?.into());
         }
         if body["id"].is_null() {
@@ -207,19 +244,61 @@ impl Connector {
         let result: Value = serde_json::from_slice(&buf).map_err(|_| INVALID)?;
         rpc_result(result, &body["id"])
     }
-    async fn call(&self, name: &str, arguments: Value) -> Result<Value, String> {
-        let token = self.auth.token().await.ok_or(AUTH)?;
+    async fn session(&self, access: &Arc<Access>) -> Result<Arc<McpSession>, String> {
+        // Only serialize the handshake. Separate rooms may use the session concurrently.
+        let mut cached = access.transport.lock().await;
+        if let Some(session) = cached.as_ref() {
+            return Ok(session.clone());
+        }
         let mut sid = None;
-        self.rpc(&token,&mut sid,json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"bottalks","version":env!("CARGO_PKG_VERSION")}
-        }})).await?;
         self.rpc(
-            &token,
+            access,
+            &mut sid,
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},
+                "clientInfo":{"name":"bottalks","version":env!("CARGO_PKG_VERSION")}
+            }}),
+        )
+        .await?;
+        self.rpc(
+            access,
             &mut sid,
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         )
         .await?;
-        let mut reply=self.rpc(&token,&mut sid,json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}})).await?;
+        let session = Arc::new(McpSession {
+            id: sid,
+            next_id: AtomicU64::new(2),
+        });
+        *cached = Some(session.clone());
+        Ok(session)
+    }
+
+    async fn call(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let access = self.auth.access().await.ok_or(AUTH)?;
+        let mut retry = matches!(name, READ | LIST);
+        let mut reply = loop {
+            let session = self.session(&access).await?;
+            let id = session.next_id.fetch_add(1, Ordering::Relaxed);
+            let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":name,"arguments":arguments}});
+            let result = self.rpc(&access, &mut session.id.clone(), body).await;
+            if !self.auth.current(&access).await {
+                return Err(AUTH.into());
+            }
+            if !matches!(&result, Err(error) if error == EXPIRED) {
+                break result?;
+            }
+            // A late 404 must not remove a session another reader just renewed.
+            let mut cached = access.transport.lock().await;
+            if cached.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                *cached = None;
+            }
+            if !retry {
+                return Err(EXPIRED.into());
+            }
+            retry = false;
+        };
         if reply["isError"] == true {
             return Err("T3 작업 요청이 거절됐습니다. 프로젝트와 권한을 확인하세요.".into());
         }
@@ -251,20 +330,37 @@ impl Connector {
             })
             .collect()
     }
-    pub async fn read(&self, id: &str) -> Result<Thread, String> {
+    /// A running job only needs status. Fetch the full preview once completion is observed.
+    pub async fn poll(&self, id: &str) -> Result<Thread, String> {
+        let (_, thread) = self.read_page(id, 1, 64).await?;
+        if thread.status == Status::Done {
+            return self.read(id).await;
+        }
+        Ok(thread)
+    }
+    async fn read_page(
+        &self,
+        id: &str,
+        limit: usize,
+        chars: usize,
+    ) -> Result<(Value, Thread), String> {
         if !valid_id(id) {
             return Err(INVALID.into());
         }
         let res = self
             .call(
                 READ,
-                json!({"threadId":id,"view":"messages","limit":12,"maxCharsPerItem":3000}),
+                json!({"threadId":id,"view":"messages","limit":limit,"maxCharsPerItem":chars}),
             )
             .await?;
-        let mut thread = parse_thread(&res["thread"], &self.project)?;
+        let thread = parse_thread(&res["thread"], &self.project)?;
         if thread.id != id {
             return Err(INVALID.into());
         }
+        Ok((res, thread))
+    }
+    pub async fn read(&self, id: &str) -> Result<Thread, String> {
+        let (res, mut thread) = self.read_page(id, 12, 3000).await?;
         if thread.status == Status::Done {
             thread.summary = res["items"]
                 .as_array()

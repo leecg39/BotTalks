@@ -6,6 +6,8 @@ pub mod owner_routes;
 pub mod pickle;
 pub mod push;
 pub mod state;
+mod t3_audit;
+mod t3_history;
 mod t3_routes;
 
 use bottalks_core::config::AppPaths;

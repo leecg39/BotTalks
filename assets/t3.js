@@ -12,6 +12,12 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   message.setAttribute('role', 'status')
   const card = E('div', 't3-card')
   const picker = E('div', 't3-actions')
+  const log = E('details', 't3-history')
+  log.hidden = true
+  const logTitle = E('summary')
+  const logBody = E('div', 't3-history-body')
+  log.append(logTitle, logBody)
+  log.ontoggle = showHistory
   const preview = E('label', 't3-field')
   const summary = E('textarea')
   summary.rows = 5
@@ -53,7 +59,8 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   const note = E('small', 't3-note')
   const disconnect = button('t3-text', '', () => { if (confirm(t().disconnectAll)) request('disconnect') })
   manual.append(copy, home, draft)
-  pane.append(connection, message, card, actions, picker, preview, share, promptLabel, launch, manual, note, disconnect)
+  pane.append(connection, message, card, actions, picker, log, preview, share, promptLabel, launch, manual, note, disconnect)
+  const pollMs = 7000
   let session = null, timer
   const t = () => words[region().slice(0,2)] || words.en
   function external(href) {
@@ -73,7 +80,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     if (!open) return
     if (!session) {
       const {room, n, text} = source()
-      session = { path:'rooms/' + encodeURIComponent(room) + '/t3/' + n, n, state:{mode:'offline'} }
+      session = { path:'rooms/' + encodeURIComponent(room) + '/t3/' + n, n, delay:pollMs, state:{mode:'offline'} }
       prompt.value = text || ''
       message.textContent = ''
       pane.scrollTop = 0
@@ -83,6 +90,8 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   function close() {
     select(false)
     session = null
+    log.open = false
+    showHistory()
     prompt.value = summary.value = message.textContent = connection.textContent = ''
     card.replaceChildren()
     actions.replaceChildren()
@@ -93,7 +102,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     const link = session?.state.link
     if (pane.hidden || pane.inert || session?.busy || document.hidden || !navigator.onLine ||
         !link?.id || link.status !== 'running' || session.state.mode === 'offline') return
-    timer = setTimeout(() => request('refresh'), 7000)
+    timer = setTimeout(() => request('refresh'), session.delay)
   }
   document.addEventListener('visibilitychange', schedule)
   function reconnect() { render(); schedule() }
@@ -108,6 +117,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
     }
     clearTimeout(timer)
     s.busy = true
+    let refreshFailed = false
     message.textContent = action === 'refresh' ? '' : t().waiting
     render()
     try {
@@ -134,6 +144,8 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
       s.authUrl = null
       if (!['read','write','offline'].includes(data?.mode)) throw Error()
       const before = s.state.link
+      if (before?.id !== data.link?.id) s.delay = pollMs
+      refreshFailed = !!data.error
       s.state = data
       // Status is local-only and omits private summaries. Keep this tab's preview on return.
       if (before?.id !== data.link?.id || data.mode === 'offline' || data.link?.shared || data.link?.status !== 'done') {
@@ -146,6 +158,8 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
       if (action === 'share' && data.link?.shared) refresh()
     } catch (err) {
       if (session !== s) return
+      refreshFailed = true
+      if (err.history) s.state.history = err.history
       // The legacy Node server has no development endpoint. Manual drafts still work.
       const missingEndpoint = action === 'status' && err.status === 404
       message.textContent = missingEndpoint ? '' : t().error
@@ -155,7 +169,12 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
         s.state = {...s.state, mode:'offline', canConnect:false}
       }
     } finally {
-      if (session === s) { s.busy = false; render(); schedule() }
+      if (session === s) {
+        if (action === 'refresh') s.delay = refreshFailed ? Math.min(s.delay * 2, 60000) : pollMs
+        s.busy = false
+        render()
+        schedule()
+      }
     }
   }
   function validate() {
@@ -170,11 +189,52 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   }
   prompt.oninput = validate
   summary.oninput = () => { if (session) session.edited = true; validate() }
+  function showHistory() {
+    const record = session?.state.history
+    log.hidden = !Array.isArray(record?.events) || !Array.isArray(record?.alerts)
+    logBody.replaceChildren()
+    if (log.hidden) { logTitle.textContent = ''; return }
+    const w = t()
+    const active = record.alerts.some(a => !a.recovered)
+    logTitle.textContent = active ? w.history + ' · ' + w.repeated : w.history
+    logTitle.dataset.active = String(active)
+    if (!log.open) return
+
+    const describe = row => [
+      row.action === 'launch' ? w.start : w[row.action],
+      (w[row.outcome] || w.unknown) + (row.count > 1 ? ' ×' + row.count : ''),
+    ].join(' · ')
+    const advice = {network:w.checkServer, auth:w.checkLogin, invalid:w.checkVersion, rejected:w.checkAccess}
+    for (const alert of record.alerts) {
+      const item = E('div', 't3-eval')
+      item.dataset.active = String(!alert.recovered)
+      item.append(E('b','',alert.recovered ? w.recovered : w.repeated), E('div','',describe(alert)))
+      if (!alert.recovered) item.append(E('small','',advice[alert.outcome] || w.checkTask))
+      logBody.append(item)
+    }
+    if (!record.events.length) {
+      logBody.append(E('small','',w.noHistory))
+      return
+    }
+    const date = new Intl.DateTimeFormat(region(), {dateStyle:'short',timeStyle:'medium'})
+    const seconds = new Intl.NumberFormat(region(), {maximumFractionDigits:1})
+    const duration = ms => ms < 1000 ? ms + ' ms' : seconds.format(ms/1000) + ' s'
+    const rows = E('ol')
+    for (const event of record.events) {
+      const row = E('li')
+      const timing = [date.format(event.at), w.request + ' ' + duration(event.durationMs)]
+      if (event.elapsedMs != null) timing.push(w.elapsed + ' ' + duration(event.elapsedMs))
+      row.append(E('div','',describe(event)), E('small','',timing.join(' · ')))
+      rows.append(row)
+    }
+    logBody.append(rows)
+  }
   function render() {
     if (!session) return
     const {state, n, busy} = session
     const {mode, environment, project, link, threads} = state
     const w = t()
+    if (!busy) showHistory()
     const uncertain = link?.status === 'starting'
     const online = mode !== 'offline'
     const short = project?.length > 16 ? project.slice(0,8) + '…' + project.slice(-4) : project
@@ -272,7 +332,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   dictionary('notice', '비공개 내용은 복사한 뒤 T3에 직접 붙여 넣으세요.', 'For private text, copy and paste into T3.', '私密内容请复制后粘贴到 T3。', 'Copia y pega el texto privado en T3.', 'Prywatny tekst skopiuj i wklej w T3.', 'Hãy sao chép và dán nội dung riêng tư vào T3.', '非公開の内容はコピーして T3 に貼り付けてください。')
   dictionary('offline', '수동 연결', 'Manual', '手动', 'Manual', 'Ręcznie', 'Thủ công', '手動')
   dictionary('read', '읽기 전용', 'Read only', '只读', 'Solo lectura', 'Tylko odczyt', 'Chỉ đọc', '読み取り専用')
-  dictionary('write', '승인 필요', 'Supervised', '需批准', 'Supervisado', 'Z zatwierdzeniem', 'Cần duyệt', '承認が必要')
+  dictionary('write', '승인형 실행', 'Supervised', '需批准', 'Supervisado', 'Z zatwierdzeniem', 'Cần duyệt', '承認が必要')
   dictionary('list', '기존 작업 찾기', 'Find a thread', '查找任务', 'Buscar tarea', 'Znajdź wątek', 'Tìm tác vụ', 'タスクを探す')
   dictionary('empty', '작업이 없어요.', 'No threads.', '暂无任务。', 'Sin tareas.', 'Brak wątków.', 'Chưa có tác vụ.', 'タスクがありません。')
   dictionary('link', '연결', 'Link', '关联', 'Vincular', 'Powiąż', 'Liên kết', '紐付け')
@@ -290,6 +350,22 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   dictionary('clearPending', '대기 기록 해제', 'Clear pending request', '清除待处理请求', 'Quitar solicitud pendiente', 'Wyczyść oczekujące żądanie', 'Xóa yêu cầu chờ', '保留を解除')
   dictionary('verifyMissing', 'T3에서 작업이 시작되지 않았는지 직접 확인하셨나요? 해제 후 새 작업을 시작하면 중복될 수 있습니다.', 'Have you checked in T3 that this did not start? A new launch could duplicate it.', '请先在 T3 确认任务尚未启动，否则可能重复。', '¿Confirmaste en T3 que no empezó? Iniciar otra tarea podría duplicarla.', 'Czy sprawdzono w T3, że zadanie nie ruszyło? Kolejne może je powielić.', 'Bạn đã kiểm tra trong T3 chưa? Tác vụ mới có thể bị trùng.', 'T3 で開始していないことを確認しましたか？ 再実行すると重複する場合があります。')
   dictionary('starting', '시작 여부 확인 필요', 'Check if started', '请确认是否已启动', 'Verifica si se inició', 'Sprawdź uruchomienie', 'Kiểm tra khởi động', '開始状況を確認')
+  dictionary('history', '작업 이력', 'Task history', '任务记录', 'Historial de tareas', 'Historia zadań', 'Lịch sử tác vụ', '作業履歴')
+  dictionary('noHistory', '이 글에 기록된 작업이 없어요.', 'No activity for this message yet.', '这条消息还没有任务记录。', 'Este mensaje aún no tiene actividad.', 'Ta wiadomość nie ma jeszcze historii.', 'Tin nhắn này chưa có hoạt động.', 'この投稿にはまだ履歴がありません。')
+  dictionary('repeated', '반복 실패', 'Repeated failures', '重复失败', 'Fallos repetidos', 'Powtarzające się błędy', 'Lỗi lặp lại', '繰り返し失敗')
+  dictionary('recovered', '복구됨', 'Recovered', '已恢复', 'Recuperado', 'Przywrócono', 'Đã khôi phục', '復旧済み')
+  dictionary('request', '응답', 'Request', '请求', 'Solicitud', 'Żądanie', 'Yêu cầu', 'リクエスト')
+  dictionary('elapsed', '경과', 'Elapsed', '已用时间', 'Tiempo transcurrido', 'Upłynęło', 'Đã qua', '経過')
+  dictionary('ok', '성공', 'Success', '成功', 'Correcto', 'Sukces', 'Thành công', '成功')
+  dictionary('network', '통신 오류', 'Network error', '网络错误', 'Error de red', 'Błąd sieci', 'Lỗi mạng', '通信エラー')
+  dictionary('auth', '인증 오류', 'Authentication error', '认证错误', 'Error de autenticación', 'Błąd logowania', 'Lỗi xác thực', '認証エラー')
+  dictionary('invalid', '형식 오류', 'Invalid data', '格式错误', 'Datos no válidos', 'Nieprawidłowe dane', 'Dữ liệu không hợp lệ', '形式エラー')
+  dictionary('rejected', '요청 거절', 'Request denied', '请求被拒绝', 'Solicitud denegada', 'Odrzucono żądanie', 'Yêu cầu bị từ chối', 'リクエスト拒否')
+  dictionary('checkServer', 'T3 서버가 실행 중인지 확인하세요.', 'Check that the T3 server is running.', '请检查 T3 服务器是否在运行。', 'Comprueba si el servidor T3 está activo.', 'Sprawdź, czy serwer T3 działa.', 'Kiểm tra xem máy chủ T3 có đang chạy không.', 'T3 サーバーが起動しているか確認してください。')
+  dictionary('checkLogin', 'T3 인증을 다시 진행하세요.', 'Sign in to T3 again.', '请重新登录 T3。', 'Vuelve a iniciar sesión en T3.', 'Zaloguj się ponownie do T3.', 'Đăng nhập lại vào T3.', 'T3 に再度ログインしてください。')
+  dictionary('checkVersion', 'T3 버전과 요청 형식을 확인하세요.', 'Check the T3 version and request format.', '请检查 T3 版本及请求格式。', 'Revisa la versión de T3 y el formato de la solicitud.', 'Sprawdź wersję T3 i format żądania.', 'Kiểm tra phiên bản T3 và định dạng yêu cầu.', 'T3 のバージョンとリクエスト形式を確認してください。')
+  dictionary('checkAccess', '프로젝트와 접근 권한을 확인하세요.', 'Check the project and access permissions.', '请检查项目和访问权限。', 'Revisa el proyecto y los permisos.', 'Sprawdź projekt i uprawnienia.', 'Kiểm tra dự án và quyền truy cập.', 'プロジェクトと権限を確認してください。')
+  dictionary('checkTask', 'T3에서 해당 작업의 실행 기록을 확인하세요.', 'Check the run history in T3.', '请在 T3 中检查运行记录。', 'Revisa el historial de ejecución en T3.', 'Sprawdź historię uruchomień w T3.', 'Kiểm tra lịch sử chạy trong T3.', 'T3 で実行履歴を確認してください。')
   dictionary('unknown', '상태 미확인', 'Unknown', '未知', 'Sin confirmar', 'Brak danych', 'Chưa rõ', '状態不明')
   dictionary('refresh', '새로고침', 'Refresh', '刷新', 'Actualizar', 'Odśwież', 'Làm mới', '更新')
   dictionary('checked', '마지막 확인', 'Last checked', '上次检查', 'Última consulta', 'Sprawdzono', 'Kiểm tra lần cuối', '最終確認')
@@ -302,5 +378,20 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   dictionary('shared', '방에 공유됨', 'Shared', '已分享', 'Compartido', 'Udostępniono', 'Đã chia sẻ', '共有済み')
   dictionary('waiting', '처리 중…', 'Working…', '处理中…', 'Procesando…', 'Przetwarzanie…', 'Đang xử lý…', '処理中…')
   dictionary('error', '연결 상태와 작업을 다시 확인하세요.', 'Check the connection and task.', '请检查连接和任务。', 'Revisa la conexión y la tarea.', 'Sprawdź połączenie i zadanie.', 'Kiểm tra kết nối và tác vụ.', '接続とタスクを確認してください。')
-  return { close, labels, cover:open => { tabs.inert = pane.inert = open; schedule() } }
+  function open(suggestion) {
+    select(true)
+    if (suggestion && typeof suggestion === 'string') {
+      const ask = region().startsWith('ko')
+        ? '현재 지시문을 개선 제안으로 바꿀까요? 실행 전에 편집할 수 있습니다.'
+        : 'Replace the draft with this suggestion? You can edit before starting.'
+      if (!prompt.value || confirm(ask)) {
+        prompt.value = suggestion
+        validate()
+        prompt.focus()
+        return
+      }
+    }
+    dev.focus()
+  }
+  return { open, close, labels, cover:open => { tabs.inert = pane.inert = open; schedule() } }
 }

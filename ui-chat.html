@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko" class="bottalks campfire" data-app-name-ko="%BOTTALKS_NAME_KO%" data-app-name-en="%BOTTALKS_NAME_EN%">
+<html lang="ko" class="bottalks campfire" data-runtime="%BOTTALKS_RUNTIME%" data-app-name-ko="%BOTTALKS_NAME_KO%" data-app-name-en="%BOTTALKS_NAME_EN%">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -141,7 +141,8 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 #gdlg{width:min(520px,calc(100vw - 24px))}.gbody{overflow:auto;padding:4px 18px 18px}.gsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:14px;line-height:1.6;word-break:keep-all}.gsteps li>span{display:block}.gsteps .btn{display:inline-flex;margin-top:8px;text-decoration:none;color:var(--fg)}.gcode .btn{flex:none}.gcode.gtext span{flex:1;min-width:0;font-size:13px;line-height:1.55}.gcode{display:flex;gap:8px;align-items:center;margin-top:8px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--mut)}.gcode code{flex:1;min-width:0;font-size:12px;overflow-wrap:anywhere;font-family:var(--mono,ui-monospace,Menlo,monospace)}.gnote{display:block;margin-top:16px;color:var(--mutfg);line-height:1.6;word-break:keep-all}.srow.ctr{gap:12px}.srow.ctr input{flex:1;min-width:0;accent-color:var(--fg);cursor:pointer}.ctrl{font-size:12px;color:var(--mutfg);white-space:nowrap}.toolhint{margin:-2px 8px 8px;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}#stardlg{width:min(400px,calc(100vw - 24px))}.star{display:grid;justify-items:center;gap:10px;padding:28px 26px 22px;text-align:center}.star svg{width:110px;height:auto;fill:currentColor;color:var(--fg);margin-bottom:8px}.star b{font-size:17px;font-weight:600}.star p{margin:0;color:var(--mutfg);font-size:13px;line-height:1.6;word-break:keep-all}.sbtns{display:flex;gap:8px;margin-top:10px}#stardlg{position:relative}#stardlg .sx{position:absolute;top:10px;right:10px}.pair{position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--wall,var(--bg));color:var(--fg)}.pair svg{width:120px;height:auto;fill:currentColor;margin-bottom:12px}.pair p{margin:0;font-size:17px;font-weight:600}.pair small{max-width:320px;color:var(--mutfg);font-size:14px;line-height:1.6;word-break:keep-all}.tsqr{display:flex;gap:14px;align-items:center;padding:4px 8px 12px 42px}.tsqr img{width:132px;height:132px;flex:none;background:#fff;border-radius:10px;padding:6px}.tsq{display:grid;gap:6px;min-width:0}.tsq small{color:var(--mutfg);font-size:12px}.tsq code{font:12px/1.4 var(--mono);word-break:break-all}.tsq .btn{justify-self:start}.pkqr{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;padding:12px;margin:4px 0 10px 0;border:1px solid var(--line);border-radius:12px;background:var(--mut)}.pkbox{width:148px;height:148px;flex:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;place-items:center;color:var(--mutfg)}.pkbox.hasqr{background:#fff;border-color:transparent;color:#52525b}.pkbox img{width:100%;height:100%;display:block}.pkbox .spin{width:22px;height:22px}.pkq{flex:1 1 180px;display:grid;gap:6px;min-width:0;align-content:start}.pkst{font-size:13px;font-weight:600;color:var(--fg);line-height:1.45;word-break:keep-all}.pkst.bad{color:#dc2626}@media(prefers-color-scheme:dark){html:not(.light) .pkst.bad{color:#f87171}}html.dark .pkst.bad{color:#f87171}.pkguide{margin:0;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}.pkbtns{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}.pkbtns .btn{white-space:nowrap}.empty{justify-items:stretch}.hm{display:block;width:0;min-width:100%}.hm .logo{display:block;width:100%;height:auto;color:var(--fg);fill:currentColor}.empty{gap:20px}
 @media(hover:none){.more{opacity:1}}
 </style>
-<link rel="stylesheet" href="assets/bottalks.css?v=19">
+<link rel="stylesheet" href="assets/bottalks.css?v=21">
+<link rel="stylesheet" href="assets/dev-center.css?v=5">
 </head>
 <body>
 <div class="xmas-titlebar" id="xmas-titlebar">
@@ -300,8 +301,9 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 <script src="assets/roomscheduler.js?v=2"></script>
 <script src="assets/chatscroll.js?v=2"></script>
 <script src="assets/agentation.js?v=3"></script>
-<script src="assets/t3.js?v=2"></script>
-<script src="assets/campfire.js?v=9"></script>
+<script src="assets/t3.js?v=4"></script>
+<script src="assets/dev-center.js?v=5"></script>
+<script src="assets/campfire.js?v=10"></script>
 <script>
 // ---- 언어: 오르카 설정(패널) 또는 브라우저 언어를 따른다 ----
 const locales = window.botLocales
@@ -338,7 +340,7 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();INSTALL_PRO
 window.addEventListener('appinstalled',()=>{INSTALL_PROMPT=null;if(setOpen())drawSet()})
 async function triggerPwaInstall(){const p=INSTALL_PROMPT;if(!p)return;INSTALL_PROMPT=null;drawSet();try{await p.prompt();await p.userChoice}catch{}}
 async function api(p,b,{signal}={}){if(PANEL){const r=await orca.plugin.request('at',b===undefined?{path:p}:{path:p,body:b});if(!r.ok)throw Error(r.data&&(r.data.code&&S['e_'+r.data.code]||r.data.error)||S.disc);return r.data}
-const r=await fetch('/api/'+p,{method:b===undefined?'GET':'POST',headers:{'x-agenttalk':T,'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b),signal});const j=await r.json();if(!r.ok)throw Object.assign(Error(j.code&&S['e_'+j.code]||j.error),{status:r.status,code:j.code});return j}
+const r=await fetch('/api/'+p,{method:b===undefined?'GET':'POST',headers:{'x-agenttalk':T,'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b),signal});const j=await r.json();if(!r.ok)throw Object.assign(Error(j.code&&S['e_'+j.code]||j.error),{status:r.status,code:j.code,history:j.history});return j}
 const ASSET=PANEL?'assets/':'/assets/',IMG={}
 // 결과를 약속(Promise)으로도 돌려준다: 성공이면 주소, 못 받으면 null(오르카 패널은 700KB 넘는 파일을 넘기지 못함: tooBig)
 function media(n,img){if(IMG[n]){if(img)img.src=IMG[n];return Promise.resolve(IMG[n])}const p=PANEL?orca.plugin.request('media',{name:n}).then(r=>r&&r.ok?r.url:Promise.reject(r&&r.tooBig?'big':'fail')):fetch('/api/media/'+n,{headers:{'x-agenttalk':T}}).then(r=>r.ok?r.blob():Promise.reject('fail')).then(b=>URL.createObjectURL(b))
@@ -1241,6 +1243,7 @@ window.botPanels = (() => {
 window.campfire = window.setupCampfire?.({
   $, E, api, pn, tm, short,
   camp, region, current: () => cur, enableDev: !PANEL,
+  goToRoom: pick,
   toggleSet, closeSet, icon: participantIcon,
   refresh: () => { last = rl = ''; tick() },
 })

@@ -1,0 +1,75 @@
+/* Shared theme tokens keep the project view in sync with the messenger. */
+dialog.dc { width:min(960px,calc(100vw - 32px)); height:min(740px,calc(100dvh - 40px)); overflow:hidden; font-variant-numeric:tabular-nums }
+.dc h2,.dc h3 { margin:0; font-weight:680; letter-spacing:-.025em }
+.dc h2 { font-size:19px }
+.dc h3 { font-size:15px }
+.dc button { display:inline-flex; gap:7px; min-height:34px; align-items:center; justify-content:center; padding:6px 11px; font-size:13px; font-weight:550; border-radius:8px; background:var(--sec); color:var(--secfg) }
+.dc button:hover { background:var(--acc); color:var(--accfg) }
+.dc button.dc-primary { background:var(--pri); color:var(--prifg) }
+.dc button.dc-primary:hover { filter:brightness(1.12) }
+.dc button.dc-close { width:36px; height:36px; background:transparent }
+.dc button.dc-close:hover { background:var(--sec) }
+.dc-top,.dc-section { display:flex; align-items:center; gap:10px }
+.dc-top { padding:15px 20px; border-bottom:1px solid var(--line) }
+.dc-top .dc-info { flex-basis:0 }
+.dc-top .dc-meta { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.dc-top .dc-primary { min-height:36px; padding-inline:16px }
+.dc-section { justify-content:space-between }
+.dc-layout { flex:1; display:grid; min-height:0; grid-template-columns:178px minmax(0,1fr) }
+.dc-nav { padding:18px 10px; display:flex; flex-direction:column; gap:4px; background:var(--bg); border-right:1px solid var(--line); overflow:auto }
+.dc-nav button { background:transparent; min-height:42px; flex:none; justify-content:start; gap:11px; font-size:14px; padding-inline:15px }
+.dc-nav button[aria-current="page"] { color:var(--ring); font-weight:680; background:color-mix(in srgb,var(--ring) 11%,var(--bg)) }
+.dc-main { display:flex; flex-direction:column; min-height:0 }
+.dc-message:not(:empty) { padding:8px 22px; background:var(--sec); color:var(--secfg); font-size:13px; max-height:30%; overflow:auto }
+.dc-message[data-error="true"] { color:var(--err) }
+.dc-body { flex:1; overflow:auto; overscroll-behavior:contain; padding:20px 24px 30px; outline-offset:-2px }
+.dc-body > * + * { margin-top:13px }
+.dc-body > h3,.dc-body > .dc-section { margin-top:22px }
+.dc-meta,.dc-empty { color:var(--mutfg); font-size:13px; line-height:1.6 }
+.dc-empty { padding:16px; border-radius:var(--r); border:1px dashed var(--input); text-align:center }
+.dc-metrics { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:10px }
+.dc .dc-tile { display:flex; align-items:start; justify-content:space-between; flex-direction:column; padding:14px 16px; background:var(--card); border:1px solid var(--line); border-radius:var(--r); color:var(--mutfg); font-size:13px; font-weight:550; box-shadow:var(--shadow); gap:6px; text-align:left }
+.dc .dc-tile[aria-pressed="true"] { border-color:var(--ring); background:var(--sec) }
+.dc-tile b { font-size:24px; letter-spacing:-.025em; line-height:1.25; color:var(--fg) }
+.dc .dc-tile[aria-pressed="true"] b { color:var(--ring) }
+.dc-group { background:var(--card); border:1px solid var(--line); border-radius:var(--r); box-shadow:var(--shadow) }
+.dc-row { padding:13px 15px; display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.dc-row + .dc-row { border-top:1px solid var(--line) }
+.dc-info { flex:1 1 175px; min-width:0; overflow-wrap:anywhere }
+.dc-info strong { font-weight:620 }
+.dc-row code { font-size:13px; unicode-bidi:plaintext }
+.dc-badge { display:inline-block; padding:3px 8px; background:var(--sec); border-radius:6px; font-size:12px; font-weight:600; color:var(--secfg) }
+.dc-warn { color:var(--err); background:color-mix(in srgb,var(--err) 10%,var(--card)) }
+.dc-draft { width:100%; min-height:90px }
+.dc meter { width:min(24%,150px); height:13px; accent-color:var(--ring) }
+.dc meter::-webkit-meter-optimum-value { background:var(--ring) }
+.dc-p95 { font-size:13px; text-align:right; min-width:101px }
+.dc form { align-items:flex-end }
+.dc input,.dc textarea { display:block; margin-top:7px; min-width:0; width:100%; padding:7px 10px; border-radius:8px; border:1px solid var(--input); font:inherit; background:var(--bg); color:var(--fg) }
+.dc form button { min-height:38px }
+@media (max-width:730px) {
+  dialog.dc { width:calc(100vw - 12px); max-width:none; height:calc(100dvh - 16px); max-height:none }
+  .dc-top { padding:10px 12px; gap:5px }
+  .dc-top .dc-primary { padding-inline:10px }
+  .dc-layout { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) }
+  .dc-nav { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:6px; gap:3px; border:0; border-bottom:1px solid var(--line) }
+  .dc-nav button { justify-content:center; padding:5px 0; font-size:12px; min-height:36px; letter-spacing:-.02em; overflow-wrap:anywhere }
+  .dc-nav .i { display:none }
+  .dc-body { padding:14px 12px 22px }
+  .dc h2 { font-size:17px }
+  .dc-row { padding:12px; gap:7px }
+  .dc-row .dc-info { flex-basis:100% }
+  .dc-row meter { flex:1 }
+  .dc-metrics { gap:6px }
+  .dc .dc-tile { padding:10px 8px; font-size:12px }
+  .dc-tile b { font-size:20px }
+  .dc input { font-size:16px }
+}
+@media (max-height:450px) and (max-width:730px) {
+  .dc-nav { display:flex; flex-direction:row; padding:4px }
+  .dc-nav button { padding-inline:10px }
+}
+
+.dc-prompt { white-space:pre-wrap; padding:8px 0; overflow-wrap:anywhere }
+.dc-info summary { cursor:pointer; color:var(--ring); padding:6px 0 }
+.dc-row form { max-width:100%; flex-wrap:wrap }

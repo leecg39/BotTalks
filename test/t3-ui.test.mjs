@@ -21,7 +21,8 @@ function mount(reply) {
   const window = {open:url => opened.push(url), addEventListener(){}}
   vm.runInNewContext(script, {
     window, document:{ addEventListener(){} }, navigator:{onLine:true}, URL,
-    confirm:() => host.confirm, setTimeout:fn => timers.add(fn) && fn, clearTimeout:fn => timers.delete(fn),
+    confirm:() => host.confirm, clearTimeout:fn => timers.delete(fn),
+    setTimeout:(fn,ms) => { fn.delay = ms; timers.add(fn); return fn },
   })
   const dev = window.setupT3({
     api:async (path,body) => {
@@ -208,4 +209,86 @@ test('expired OAuth keeps Connect T3 available and validation errors do not drop
   await ui.click('Refresh')
   // Expired auth (t3_auth_required) must keep Connect T3 accessible immediately
   assert.ok(ui.find('Connect T3'))
+})
+
+test('refresh errors slow down polling, recovery restores cadence and completion stops it', async () => {
+  const active = {mode:'write', link:{id:'abc',status:'running',title:'Build'}}
+  let polls = 0
+  const ui = mount(({action}) => {
+    if (action === 'status') return active
+    assert.equal(action,'refresh')
+    polls++
+    if (polls <= 2) throw new Error('network')
+    if (polls <= 5) return {...active,error:'unavailable'}
+    if (polls === 6) return active
+    return {...active,link:{...active.link,status:'done'}}
+  })
+  await ui.click('Develop')
+  for (const delay of [7000,14000,28000,56000,60000,60000,7000]) {
+    assert.equal(ui.timers.size,1)
+    const [poll] = ui.timers
+    assert.equal(poll.delay,delay)
+    ui.timers.delete(poll)
+    await poll()
+  }
+  assert.equal(ui.timers.size,0)
+  assert.equal(polls,7)
+  assert.ok(!ui.calls.some(([,r]) => r.action === 'launch'))
+})
+
+test('history shows scoped timings, repeated errors and recovery in the selected language', async () => {
+  const failure = {action:'refresh',outcome:'network',count:3}
+  const ui = mount(({action},path) => ({
+    mode:'read', link:{id:'abc',status:'running',title:'Build'},
+    history:path.endsWith('/7') ? {
+      events:[{...failure,at:1700000000000,durationMs:240,elapsedMs:3500}],
+      alerts:[{...failure,recovered:action==='refresh'}],
+    } : undefined,
+  }))
+  await ui.click('Develop')
+  const log = ui.all().find(n => n.tag === 'details')
+  assert.ok(log && !log.open)
+  assert.ok(ui.all().some(n => n.tag==='summary' && n.textContent.includes('Repeated failures')))
+  log.open = true
+  log.ontoggle()
+  assert.ok(ui.find('Check that the T3 server is running.'))
+  assert.ok(ui.find('Refresh · Network error ×3'))
+  assert.ok(ui.all().some(n => n.textContent?.includes('240 ms') && n.textContent.includes('3.5 s')))
+  await ui.click('Refresh')
+  assert.ok(log.open)
+  assert.ok(ui.find('Recovered'))
+  assert.ok(!ui.find('Check that the T3 server is running.'))
+  ui.host.lang = 'ko-KR'
+  ui.dev.labels('대화')
+  assert.ok(ui.find('복구됨') && ui.find('새로고침 · 통신 오류 ×3'))
+  ui.dev.close()
+  ui.host.n = 8
+  await ui.click('개발')
+  assert.ok(!log.open && !ui.find('복구됨'))
+  assert.ok(!ui.all().some(n => n.tag==='details'))
+})
+
+test('an expired session retains server diagnostics without scheduling another attempt', async () => {
+  const ui = mount(({action}) => {
+    if (action === 'status') return {mode:'read',link:{id:'x',status:'running'},history:{events:[],alerts:[]}}
+    const failure = {action:'refresh',outcome:'auth',count:2}
+    throw Object.assign(new Error(), {
+      status:403, code:'t3_auth_required',
+      history:{events:[{...failure,at:1700000000000,durationMs:10}],alerts:[{...failure,recovered:false}]},
+    })
+  })
+  await ui.click('Develop')
+  const log = ui.all().find(n => n.tag === 'details')
+  log.open = true
+  log.ontoggle()
+  assert.ok(ui.find('No activity for this message yet.'))
+  await ui.click('Refresh')
+  assert.ok(ui.find('Connect T3') && ui.find('Sign in to T3 again.'))
+  assert.equal(ui.timers.size,0)
+  for (const lang of ['es-ES','zh-CN','vi-VN','pl-PL','ja-JP']) {
+    ui.host.lang = lang
+    ui.dev.labels('Chat')
+    assert.ok(ui.all().some(n => n.tag === 'summary' && n.textContent && !n.textContent.includes('undefined')))
+    assert.ok(ui.all().some(n => n.textContent?.includes(' ×2')))
+  }
 })

@@ -1,12 +1,13 @@
 // Default channel layout. The ordinary message stream stays authoritative.
 // A reply starts with a visible ↳ #N reference, also readable by older clients.
-window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, region, current, toggleSet, closeSet, icon, refresh, enableDev }) {
+window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, region, current, toggleSet, closeSet, icon, refresh, enableDev, goToRoom }) {
   const root = document.documentElement
   const active = () => root.classList.contains('campfire')
   const side = document.querySelector('.side')
   const main = document.querySelector('main')
   root.classList.add('campfire')
   const paths = {
+    code: 'M8 6l-6 6 6 6m8-12 6 6-6 6M14 3l-4 18',
     search: 'M17 17l4 4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0',
     thread: 'M5 16a8 8 0 1 1 4 3L3 21Z',
     chevron: 'm6 9 6 6 6-6',
@@ -143,6 +144,29 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
     api, E, button, history, form, region, refresh,
     source: () => ({ room:roomId, n:selected, text:rows.get(selected)?.m.text }),
   }) : null
+  // A room can load on a later tick. Only the selected room may consume this jump.
+  let pendingDev = null
+  function revealTask({room,n,suggestion}) {
+    if (room !== current() || !rows.has(n)) return
+    if (selected !== n) showThread(n, centerButton)
+    dev.open(suggestion)
+  }
+  function openTask(room,n,suggestion) {
+    const next = {room,n,suggestion}
+    if (roomId === room && current() === room && rows.has(n)) return revealTask(next)
+    goToRoom(room)
+    pendingDev = next
+  }
+  const center = dev && root.dataset.runtime === 'rust'
+    ? window.setupDevCenter?.({api,region,openTask}) : null
+  const centerButton = button('cf-only cf-dev-center',svg('code'),()=>center.open())
+  const centerLabel = E('span')
+  if (center) {
+    centerButton.id = 'open-dev-center'
+    centerButton.setAttribute('aria-haspopup','dialog')
+    centerButton.append(centerLabel)
+    search.after(centerButton)
+  }
   function setPicker(open, focus = true) {
     picker.hidden = !open
     history.inert = form.inert = open
@@ -291,6 +315,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
     if (focus) choose.focus()
   }
   function leave() {
+    pendingDev = null
     closeThread()
     hideEmoji()
     rows.clear()
@@ -374,6 +399,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
     label(emoji,camp().emoji)
     label(mention,camp().mention)
     dev?.labels(camp().thread)
+    centerLabel.textContent = ({ko:'개발센터',zh:'开发中心',ja:'開発センター',es:'Desarrollo',pl:'Centrum rozwoju',vi:'Trung tâm phát triển'})[region().slice(0,2)] || 'Development center'
     panel.ariaLabel = camp().thread
     threadTitle.textContent = picker.ariaLabel = camp().select
     findThread.placeholder = findThread.ariaLabel = camp().find
@@ -436,7 +462,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
   }
   function timeline(r) {
     const entering = roomId !== r.id
-    if (entering) leave()
+    if (entering && roomId) leave()
     roomId = r.id
     rows = new Map()
     responses = new Map()
@@ -526,7 +552,11 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, camp, 
         row.node.querySelector('.msg-content').append(launch)
       }
       threadButton.hidden = !rows.size
-      if (selected) renderThread()
+      if (pendingDev && pendingDev.room === r.id) {
+        const next = pendingDev
+        pendingDev = null
+        revealTask(next)
+      } else if (selected) renderThread()
       else if (entering && latest && !mobile.matches && !$('app').classList.contains('set-open')) {
         // Open once per channel. Polling must not reopen a dismissed thread or take focus.
         showThread(latest, threadButton, false)

@@ -24,6 +24,14 @@ fn tighten_sqlite_sidecars(db_path: &Path) {
     }
 }
 
+/// A project-scoped snapshot, including roots that have only history after unlink.
+pub struct DevelopmentRecord {
+    pub key: String,
+    pub binding: Option<String>,
+    pub history: Option<String>,
+    pub pilot: Option<String>,
+}
+
 /// SQLite-backed persistence layer (WAL mode, 0600 permissions) that also stays compatible
 /// with legacy `~/.bottalks` JSON files so existing data is preserved safely.
 pub struct Store {
@@ -281,6 +289,44 @@ impl Store {
         )
         .map_err(|e| CoreError::internal(format!("프로필 저장 실패: {e}")))?;
         Ok(())
+    }
+
+    pub fn development_records(
+        &self,
+        suffix: &str,
+        limit: u32,
+    ) -> CoreResult<Vec<DevelopmentRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let query = || -> rusqlite::Result<Vec<DevelopmentRecord>> {
+            // Join both values in one SQLite snapshot, without reading any chat messages.
+            let mut stmt = conn.prepare(
+                "WITH roots AS (
+                    SELECT CASE WHEN substr(key,-length(?1)-8)=?1||':history' THEN substr(key,1,length(key)-8)
+                                WHEN substr(key,-length(?1)-6)=?1||':pilot' THEN substr(key,1,length(key)-6)
+                                ELSE key END AS root, updated_at
+                    FROM kv_store WHERE key GLOB 't3:*'
+                ), recent AS (
+                    SELECT root, MAX(updated_at) AS last FROM roots
+                    WHERE substr(root,-length(?1))=?1 GROUP BY root
+                    ORDER BY last DESC, root LIMIT ?2
+                )
+                SELECT r.root, b.json, h.json, p.json FROM recent r
+                LEFT JOIN kv_store b ON b.key=r.root
+                LEFT JOIN kv_store h ON h.key=r.root||':history'
+                LEFT JOIN kv_store p ON p.key=r.root||':pilot'
+                ORDER BY r.last DESC, r.root",
+            )?;
+            stmt.query_map(params![suffix, limit], |row| {
+                Ok(DevelopmentRecord {
+                    key: row.get(0)?,
+                    binding: row.get(1)?,
+                    history: row.get(2)?,
+                    pilot: row.get(3)?,
+                })
+            })?
+            .collect()
+        };
+        query().map_err(|_| CoreError::internal("개발센터 기록을 읽지 못했습니다."))
     }
 
     pub fn load_kv(&self, key: &str) -> CoreResult<Option<Value>> {
@@ -571,6 +617,40 @@ mod tests {
     }
 
     #[test]
+    fn development_records_group_history_by_project_and_server_before_limiting() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let store = Store {
+            home: PathBuf::new(),
+            db_path: PathBuf::new(),
+            conn: Mutex::new(conn),
+        };
+        let scope = ":http://127.0.0.1:1234:history";
+        let key = format!("t3:aa:1{scope}");
+        let unlinked = format!("t3:aa:2{scope}");
+        for (key, value) in [
+            (key.clone(), 1),
+            (format!("{key}:history"), 2),
+            (format!("{unlinked}:history"), 3),
+            ("t3:aa:1:http://127.0.0.1:1234:other:history".into(), 4),
+            ("t3:aa:1:http://127.0.0.1:4567:history".into(), 5),
+        ] {
+            store.save_kv(&key, &serde_json::json!(value)).unwrap();
+        }
+        let rows = store.development_records(scope, 200).unwrap();
+        assert_eq!(rows.len(), 2);
+        let linked = rows.iter().find(|r| r.key == key).unwrap();
+        assert_eq!(linked.binding.as_deref(), Some("1"));
+        assert_eq!(linked.history.as_deref(), Some("2"));
+        let other = rows.iter().find(|r| r.key == unlinked).unwrap();
+        assert!(other.binding.is_none());
+        assert_eq!(other.history.as_deref(), Some("3"));
+        let first = store.development_records(scope, 1).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].key, rows[0].key);
+    }
+
+    #[test]
     fn store_does_not_resurrect_deleted_legacy_rooms_on_restart() {
         let dir = std::env::temp_dir().join(format!("bt-store-res-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join("rooms")).unwrap();
@@ -585,13 +665,15 @@ mod tests {
             assert_eq!(store.load_all_rooms().unwrap().len(), 1);
             let own = format!("t3:{}:1:server:one", hex::encode("r1"));
             let other = format!("t3:{}:1:server:one", hex::encode("r12"));
-            for key in [&own, &other] {
+            let history = format!("{own}:history");
+            for key in [&own, &other, &history] {
                 store
                     .save_kv(key, &serde_json::json!({"phase":"Starting"}))
                     .unwrap();
             }
             store.delete_room("r1").unwrap();
             assert!(store.load_kv(&own).unwrap().is_none());
+            assert!(store.load_kv(&history).unwrap().is_none());
             assert!(store.load_kv(&other).unwrap().is_some());
             assert_eq!(store.load_all_rooms().unwrap().len(), 0);
         }

@@ -1,8 +1,12 @@
 //! Bind a Campfire root message to one project-scoped T3 thread.
 //! The stored value contains no prompt, tool log, message text or credential.
+mod center;
+mod github;
+
 use crate::{
     extractors::{ApiError, ExtractOwner, json_no_store},
     state::AppState,
+    t3_history::{History, Operation, Outcome},
 };
 use axum::{
     Json, Router,
@@ -23,11 +27,14 @@ use std::{
     env,
     hash::{BuildHasher, RandomState},
     sync::Arc,
+    time::Instant,
 };
 use tokio::sync::Mutex;
 
 pub(crate) struct Development {
     target: Option<Connector>,
+    audit_root: Option<std::path::PathBuf>,
+    audit_guard: Arc<Mutex<()>>,
     stripes: [Mutex<()>; 64],
     hashes: RandomState,
 }
@@ -47,9 +54,19 @@ impl Development {
             });
         Self {
             target,
+            audit_root: env::var_os("BOTTALKS_T3_AUDIT_ROOT")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_absolute()),
+            audit_guard: Arc::new(Mutex::new(())),
             stripes: std::array::from_fn(|_| Mutex::new(())),
             hashes: RandomState::new(),
         }
+    }
+    fn lock_root(&self, key: &str) -> Result<tokio::sync::MutexGuard<'_, ()>, ApiError> {
+        let slot = self.hashes.hash_one(key) as usize % self.stripes.len();
+        self.stripes[slot]
+            .try_lock()
+            .map_err(|_| ApiError::bad("요청을 처리 중입니다."))
     }
     fn connector(&self) -> Result<&Connector, ApiError> {
         self.target
@@ -60,6 +77,7 @@ impl Development {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/t3/center", post(center::handle))
         .route("/api/t3/connect", post(connect))
         .route("/api/t3/disconnect", post(disconnect))
         .route("/api/t3/callback", get(callback))
@@ -163,11 +181,42 @@ enum Action {
     Unlink { thread_id: String },
     Share { thread_id: String, text: String },
 }
+impl Action {
+    fn operation(&self) -> Option<Operation> {
+        Some(match self {
+            Self::Status => return None,
+            Self::List => Operation::List,
+            Self::Link { .. } => Operation::Link,
+            Self::Refresh { .. } => Operation::Refresh,
+            Self::Launch { .. } => Operation::Launch,
+            Self::Share { .. } => Operation::Share,
+            Self::Unlink { .. } => Operation::Unlink,
+            Self::ClearPending { .. } => Operation::ClearPending,
+        })
+    }
+}
+
+fn failure(message: &str) -> Outcome {
+    match bottalks_t3::failure_code(message) {
+        "network" => Outcome::Network,
+        "auth" => Outcome::Auth,
+        "invalid" => Outcome::Invalid,
+        _ => Outcome::Rejected,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "phase")]
 enum Binding {
-    Starting { request: String },
-    Linked { thread: Thread, checked: i64 },
+    Starting {
+        request: String,
+    },
+    Linked {
+        thread: Thread,
+        checked: i64,
+        #[serde(default)]
+        review: Box<center::Review>,
+    },
 }
 
 fn validate_root(room: Option<&Room>, n: usize, allow_archived: bool) -> Result<&Room, ApiError> {
@@ -204,6 +253,7 @@ async fn record(
     room: &str,
     n: usize,
     key: &str,
+    previous: Option<&Binding>,
     mut thread: Thread,
 ) -> Result<Binding, ApiError> {
     // Never recreate metadata if the room disappeared during the network call,
@@ -211,7 +261,24 @@ async fn record(
     let rooms = state.rooms.read().await;
     validate_root(rooms.get(room), n, true)?;
     let summary = thread.summary.take();
+    // Never carry a decision across runs, unlink/relink, or an ambiguous result.
+    let review = match previous {
+        Some(Binding::Linked {
+            thread: old,
+            review,
+            ..
+        }) if thread.status == Status::Done
+            && old.status == Status::Done
+            && old.id == thread.id
+            && old.run_id.is_some()
+            && old.run_id == thread.run_id =>
+        {
+            review.clone()
+        }
+        _ => Box::new(center::Review::new()),
+    };
     let mut entry = Binding::Linked {
+        review,
         thread,
         checked: now_ms(),
     };
@@ -221,6 +288,15 @@ async fn record(
     }
     Ok(entry)
 }
+fn binding_key(room: &str, n: usize, t: &Connector) -> String {
+    format!(
+        "t3:{}:{n}:{}:{}",
+        hex::encode(room),
+        t.origin(),
+        t.project()
+    )
+}
+
 async fn task(
     _: ExtractOwner,
     State(state): State<Arc<AppState>>,
@@ -234,21 +310,72 @@ async fn task(
         }
         return Ok(json_no_store(json!({"mode":"offline","link":null})));
     };
-    let key = format!(
-        "t3:{}:{n}:{}:{}",
-        hex::encode(&room),
-        t.origin(),
-        t.project()
-    );
+    let key = binding_key(&room, n, t);
     // Bound memory independently of the number of archived threads.
-    let slot = development.hashes.hash_one(&key) as usize % development.stripes.len();
-    let _lock = development.stripes[slot]
-        .try_lock()
-        .map_err(|_| ApiError::bad("요청을 처리 중입니다."))?;
+    let _lock = development.lock_root(&key)?;
     validate(state.rooms.read().await.get(&room), n)?;
+    let op = action.operation();
+    let started = Instant::now();
+    let result = execute(&state, &room, n, &key, t, action).await;
+    let duration = started.elapsed().as_millis() as u64;
+    let (mut data, outcome, status) = match result {
+        Ok((body, outcome)) => (body, outcome, StatusCode::OK),
+        Err(ApiError(e)) => {
+            let outcome = if e.code.as_deref() == Some("t3_auth_required") {
+                Outcome::Auth
+            } else {
+                failure(&e.message)
+            };
+            let mut body = json!({"error":e.message});
+            if let Some(code) = e.code {
+                body["code"] = json!(code);
+            }
+            (
+                body,
+                outcome,
+                StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+            )
+        }
+    };
+
+    // The stripe covers both updates. A deleted room must not regain history after a slow call.
+    let rooms = state.rooms.read().await;
+    validate_root(rooms.get(&room), n, true)?;
+    let history_key = format!("{key}:history");
+    let history = state.store.load_kv(&history_key).and_then(|raw| {
+        let mut history: History = raw
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| CoreError::internal("작업 기록을 읽지 못했습니다."))?
+            .unwrap_or_default();
+        if let Some(op) = op {
+            history.record(now_ms(), op, outcome, duration);
+            state.store.save_kv(&history_key, &json!(history))?;
+        }
+        Ok(history)
+    });
+    drop(rooms);
+    // A bookkeeping error must never prompt a second launch or share.
+    match history {
+        Ok(history) => data["history"] = history.report(),
+        Err(_) => tracing::warn!("T3 history unavailable"),
+    }
+    let mut response = json_no_store(data);
+    *response.status_mut() = status;
+    Ok(response)
+}
+
+async fn execute(
+    state: &Arc<AppState>,
+    room: &str,
+    n: usize,
+    key: &str,
+    t: &Connector,
+    action: Action,
+) -> Result<(Value, Outcome), ApiError> {
     let mut binding: Option<Binding> = state
         .store
-        .load_kv(&key)?
+        .load_kv(key)?
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| ApiError::bad("연결 기록을 읽지 못했습니다."))?;
@@ -261,6 +388,11 @@ async fn task(
         )));
     }
     let mut error = None;
+    let mut failed = None;
+    let observes_thread = matches!(
+        action,
+        Action::Refresh { .. } | Action::Link { .. } | Action::Launch { .. }
+    );
     match action {
         Action::Status => {}
         Action::List => {
@@ -289,13 +421,24 @@ async fn task(
                 return Err(ApiError::forbidden("허용된 작업 목록에서 선택하세요."));
             }
             let row = t.read(&thread_id).await.map_err(ApiError::bad)?;
-            binding = Some(record(&state, &room, n, &key, row).await?);
+            binding = Some(record(state, room, n, key, binding.as_ref(), row).await?);
         }
         Action::Refresh { thread_id } => {
             linked(&thread_id, &binding)?;
-            match t.read(&thread_id).await {
-                Ok(row) => binding = Some(record(&state, &room, n, &key, row).await?),
-                Err(e) => error = Some(e),
+            let result = match &binding {
+                Some(Binding::Linked { thread, .. }) if thread.status == Status::Running => {
+                    t.poll(&thread_id).await
+                }
+                _ => t.read(&thread_id).await,
+            };
+            match result {
+                Ok(row) => {
+                    binding = Some(record(state, room, n, key, binding.as_ref(), row).await?)
+                }
+                Err(e) => {
+                    failed = Some(failure(&e));
+                    error = Some(e);
+                }
             }
         }
         Action::Launch { prompt } => {
@@ -311,12 +454,13 @@ async fn task(
             });
             {
                 let rooms = state.rooms.read().await;
-                validate(rooms.get(&room), n)?;
-                state.store.save_kv(&key, &json!(binding))?;
+                validate(rooms.get(room), n)?;
+                state.store.save_kv(key, &json!(binding))?;
             }
             match t.launch(&prompt, &request).await {
-                Ok(thread) => binding = Some(record(&state, &room, n, &key, thread).await?),
+                Ok(thread) => binding = Some(record(state, room, n, key, None, thread).await?),
                 Err(e) => {
+                    failed = Some(failure(&e));
                     error = Some(format!(
                         "{e} 시작 여부를 확인하세요. 자동으로 재실행하지 않습니다."
                     ))
@@ -335,12 +479,12 @@ async fn task(
             {
                 return Err(ApiError::bad("기존 작업을 다시 확인하세요."));
             }
-            state.store.delete_kv(&key)?;
+            state.store.delete_kv(key)?;
             binding = None;
         }
         Action::Unlink { thread_id } => {
             linked(&thread_id, &binding)?;
-            state.store.delete_kv(&key)?;
+            state.store.delete_kv(key)?;
             binding = None;
         }
         Action::Share { thread_id, text } => {
@@ -352,7 +496,7 @@ async fn task(
                 return Err(ApiError::bad("완료된 작업과 공유 내용을 확인하세요."));
             }
             let mut rooms = state.rooms.write().await;
-            let mut copy = validate(rooms.get(&room), n)?.clone();
+            let mut copy = validate(rooms.get(room), n)?.clone();
             let tag = format!("{n}:{thread_id}");
             let mut posted = false;
             if !shared(&copy, &tag) {
@@ -369,25 +513,41 @@ async fn task(
                     .extra
                     .insert("t3Share".into(), json!(tag));
                 state.store.save_room(&copy)?;
-                rooms.insert(room.clone(), copy);
+                rooms.insert(room.to_owned(), copy);
                 posted = true;
             }
             drop(rooms);
             if posted {
-                state.bump_room(&room).await;
+                state.bump_room(room).await;
             } else {
-                state.room_notifier(&room).await.notify_waiters();
+                state.room_notifier(room).await.notify_waiters();
             }
         }
     }
     let rooms = state.rooms.read().await;
-    let r = validate_root(rooms.get(&room), n, true)?;
+    let r = validate_root(rooms.get(room), n, true)?;
+    let outcome = match (&binding, failed) {
+        (_, Some(reason)) => reason,
+        (Some(Binding::Linked { thread, .. }), None) if observes_thread => match thread.status {
+            Status::Running => Outcome::Running,
+            Status::NeedsInput => Outcome::NeedsInput,
+            Status::Done => Outcome::Done,
+            Status::Failed => Outcome::Failed,
+            Status::Unknown => Outcome::Unknown,
+        },
+        _ => Outcome::Ok,
+    };
     data["link"] = match binding {
         Some(Binding::Starting { request }) => {
             let short: String = request.chars().take(8).collect();
             json!({"id":"","requestId":request,"title":format!("BotTalks · {short}"),"status":"starting"})
         }
-        Some(Binding::Linked { thread, checked }) => {
+        Some(Binding::Linked {
+            mut thread,
+            checked,
+            ..
+        }) => {
+            thread.run_id = None;
             let mut row = json!(thread);
             row["checkedAt"] = json!(checked);
             row["shared"] = json!(shared(r, &format!("{n}:{}", thread.id)));
@@ -406,5 +566,5 @@ async fn task(
         "read"
     });
     data["error"] = json!(error);
-    Ok(json_no_store(data))
+    Ok((data, outcome))
 }

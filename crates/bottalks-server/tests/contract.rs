@@ -205,6 +205,8 @@ async fn static_ui_headers_and_host_guard() {
     let worker = sw.text().await.unwrap();
     for (prefix, marker) in [
         ("assets/campfire.js?", "resize-thread"),
+        ("assets/dev-center.js?", "setupDevCenter"),
+        ("assets/dev-center.css?", ".dc"),
         ("assets/locales.js?", "Tiếng Việt"),
         ("assets/bottalks.css?", "[data-edition=\"christmas\"]"),
     ] {
