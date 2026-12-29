@@ -3,7 +3,7 @@
   <img src="assets/santareindeer.png" width="168" alt="BotTalks winter theme with Santa and Rudolph">
 </p>
 
-# BotTalks v2.0.0 · Supervised improvements
+# BotTalks v2.1.0 · In-app updates
 
 [한국어 (기본)](README.md) · [Version READMEs (KR)](docs/releases/README.md) · [Changelog](CHANGELOG.md) · [Agent connections](docs/agents.ko.md) · [Rust contract](docs/rust-contract.md) · [Release guide](docs/releasing.md)
 
@@ -11,7 +11,7 @@
 
 Open **Development center** on the Rust server for project performance, cost estimates, local Git stats and owner reviews. Use **Develop → Task history** to see T3 actions, recurring failures and recovery for the selected message. BotTalks reuses the current connection and waits longer between polls after errors.
 
-[Supervised improvements (KR)](docs/releases/v2.0.0.md) · [GitHub reviewer setup (KR)](docs/releases/v1.6.0.md)
+[In-app updates (KR)](docs/releases/v2.1.0.md) · [Supervised improvements (KR)](docs/releases/v2.0.0.md) · [GitHub reviewer setup (KR)](docs/releases/v1.6.0.md)
 
 **Development center → Improvements** can start one approved, server-generated T3 task in a separate worktree. Set both `BOTTALKS_T3_WRITE=1` and `BOTTALKS_T3_IMPROVE=1` to enable it. Set `BOTTALKS_GITHUB_REPO=owner/repo` and `BOTTALKS_GITHUB_REVIEWERS=reviewer,qa` for two independent GitHub reviews via authenticated GitHub CLI. Approval only records the owner's decision. Review changes and tests before merging.
 
@@ -29,6 +29,7 @@ To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` a
 
 | Version | Edition / Highlights | Date | Notes |
 | --- | --- | --- | --- |
+| **v2.1.0** | In-app updates with automatic return to the old version | 2026-12-29 | [v2.1.0 README](docs/releases/v2.1.0.md) |
 | **v2.0.0** | Supervised improvements | 2026-12-28 (source) | [v2.0.0 README](docs/releases/v2.0.0.md) |
 | **v1.6.0** | Agent reviews and GitHub approvals | 2026-12-28 (source) | [v1.6.0 README](docs/releases/v1.6.0.md) |
 | **v1.5.0** | Performance and cost comparisons | 2026-12-28 (source) | [v1.5.0 README](docs/releases/v1.5.0.md) |

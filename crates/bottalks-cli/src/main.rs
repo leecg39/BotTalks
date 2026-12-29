@@ -53,6 +53,24 @@ enum Commands {
         /// 내장 로컬 CLI/OpenBot 러너를 끔
         #[arg(long)]
         no_builtin_runners: bool,
+        /// 업데이트가 새 버전이 켜지는지만 볼 때 사용. 이전 버전이 부르므로 이름을 바꾸지 않음
+        #[arg(long, hide = true)]
+        trial: bool,
+    },
+    /// 앱 안 업데이트의 뒷부분. 서버가 스스로 실행하며 직접 부르는 명령이 아님
+    #[cfg(unix)]
+    #[command(hide = true)]
+    ApplyUpdate {
+        #[arg(long)]
+        exe: PathBuf,
+        #[arg(long)]
+        staged: PathBuf,
+        #[arg(long)]
+        to: bottalks_server::update::Version,
+        #[arg(long)]
+        no_guest: bool,
+        #[arg(long)]
+        no_builtin_runners: bool,
     },
     /// Stdio JSON-RPC 2.0 MCP 서버 실행 (Claude/Codex/Antigravity/Gemini/Cursor/Kimi/OpenBot용)
     Mcp,
@@ -242,16 +260,39 @@ async fn main() -> Result<()> {
     match cli.command.unwrap_or(Commands::Serve {
         no_guest: false,
         no_builtin_runners: false,
+        trial: false,
     }) {
         Commands::Serve {
             no_guest,
             no_builtin_runners,
+            trial,
         } => {
             run_server(ServerOptions {
                 paths,
                 port,
                 start_guest_server: !no_guest,
                 enable_builtin_runners: !no_builtin_runners,
+                trial,
+            })
+            .await?;
+        }
+        #[cfg(unix)]
+        Commands::ApplyUpdate {
+            exe,
+            staged,
+            to,
+            no_guest,
+            no_builtin_runners,
+        } => {
+            use bottalks_server::update::{ApplyUpdate, apply_update};
+            apply_update(ApplyUpdate {
+                home: paths.home,
+                port,
+                exe,
+                staged,
+                version: to,
+                no_guest,
+                no_builtin_runners,
             })
             .await?;
         }

@@ -51,6 +51,7 @@ use crate::state::{
     is_valid_media_name, plug_harness, prompts_of, read_dots_config, room_logo_harnesses,
     self_codes,
 };
+use crate::update;
 
 pub fn build_owner_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -3354,83 +3355,20 @@ async fn post_setup_star(
     })))
 }
 
-fn is_newer_semver(candidate: &str, current: &str) -> bool {
-    let parse = |s: &str| -> Option<(u64, u64, u64)> {
-        let base = s.trim().trim_start_matches('v').split('-').next()?;
-        let mut it = base.split('.');
-        let major = it.next()?.parse().ok()?;
-        let minor = it.next().unwrap_or("0").parse().ok()?;
-        let patch = it.next().unwrap_or("0").parse().ok()?;
-        Some((major, minor, patch))
-    };
-    match (parse(candidate), parse(current)) {
-        (Some(c), Some(cur)) => c > cur,
-        _ => false,
-    }
-}
-
 async fn get_setup_update(
     _owner: ExtractOwner,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
-    let pinned = state.config.read().await.app.is_some();
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(10))
-        .user_agent("bottalks-updater")
-        .build()
-        .ok();
-    let latest = if let Some(c) = client {
-        match c
-            .get("https://api.github.com/repos/leecg39/BotTalks/releases/latest")
-            .header("accept", "application/vnd.github+json")
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().map(|j| {
-                let tag = j
-                    .get("tag_name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim_start_matches('v')
-                    .to_string();
-                let url = j
-                    .get("html_url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("https://github.com/leecg39/BotTalks/releases")
-                    .to_string();
-                (tag, url)
-            }),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let (latest_ver, release_url, available) = match latest {
-        Some((tag, url)) if !tag.is_empty() => {
-            let newer = is_newer_semver(&tag, VERSION);
-            (Some(tag), url, newer)
-        }
-        _ => (
-            None,
-            "https://github.com/leecg39/BotTalks/releases".to_string(),
-            false,
-        ),
-    };
-    Ok(json_no_store(json!({
-        "manual": true,
-        "pinned": pinned,
-        "available": available,
-        "current": { "version": VERSION },
-        "latest": { "version": latest_ver, "url": release_url },
-    })))
+    let status = update::status(&state).await.map_err(ApiError)?;
+    Ok(json_no_store(status))
 }
 
-async fn post_setup_update(_owner: ExtractOwner) -> Result<Response, ApiError> {
-    Err(ApiError(CoreError::with_status(
-        409,
-        "Rust 바이너리는 자동 덮어쓰기를 하지 않습니다. GitHub Releases에서 최신 버전을 받아 교체해 주세요.",
-    )))
+async fn post_setup_update(
+    _owner: ExtractOwner,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, ApiError> {
+    let started = update::start(state).await.map_err(ApiError)?;
+    Ok(json_no_store(started))
 }
 
 async fn get_setup_web(

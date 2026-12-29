@@ -29,6 +29,8 @@ Pushing a version tag matching `v*` (for example `v1.0.2`) or triggering `.githu
 - `bottalks-<version>-source.tar.gz` + `.sha256`
 - `SHA256SUMS.txt` covering all binaries and the source archive
 
+The in-app update button reads the latest published release, so a release reaches users as soon as it is published. It needs the asset names above, `SHA256SUMS.txt`, and a plain `X.Y.Z` version. Pre-releases are not offered.
+
 ## 3. Verification on target hosts
 
 - Verify the archive or binary SHA-256 checksum before distribution.

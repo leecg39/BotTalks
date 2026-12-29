@@ -2195,6 +2195,28 @@ async fn phase3_meeting_mode_setup_parity_body_limits_and_plugin_wake() {
         .await
         .unwrap();
     assert_eq!(upd_post.status(), 409);
+    let upd_post: Value = upd_post.json().await.unwrap();
+    assert_eq!(upd_post["code"], "upd_pinned", "a build in target/");
+    let upd_no_key = h
+        .client
+        .post(format!("{base}/api/setup/update"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upd_no_key.status(), 403);
+    let upd_get: Value = h
+        .client
+        .get(format!("{base}/api/setup/update"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(upd_get["pinned"], true);
+    assert_eq!(upd_get["available"], false);
     let peers_legacy: Value = h
         .client
         .get(format!("{base}/api/peers"))

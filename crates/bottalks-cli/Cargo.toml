@@ -31,3 +31,5 @@ libc.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+hex.workspace = true
+sha2.workspace = true

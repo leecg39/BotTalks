@@ -9,8 +9,14 @@ pub mod state;
 mod t3_audit;
 mod t3_history;
 mod t3_routes;
+pub mod update;
 
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use bottalks_core::config::AppPaths;
+use bottalks_core::error::CoreError;
+use extractors::ApiError;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 
@@ -23,6 +29,8 @@ pub struct ServerOptions {
     pub port: u16,
     pub start_guest_server: bool,
     pub enable_builtin_runners: bool,
+    /// Only show that this version starts with this data: no schedules, no agents, no changes.
+    pub trial: bool,
 }
 
 pub async fn run_server(opts: ServerOptions) -> anyhow::Result<()> {
@@ -39,8 +47,16 @@ pub async fn run_server(opts: ServerOptions) -> anyhow::Result<()> {
         Err(e) => return Err(e.into()),
     };
     let state = AppState::new(opts.paths, opts.port, opts.enable_builtin_runners)?;
-    let _bg_handles = state.spawn_background_tasks();
-    let owner_router = build_owner_router(state.clone());
+    let _ = state
+        .updater
+        .start_guest_server
+        .set(opts.start_guest_server);
+    let mut owner_router = build_owner_router(state.clone());
+    if opts.trial {
+        owner_router = owner_router.layer(axum::middleware::from_fn(only_hello));
+    } else {
+        state.spawn_background_tasks();
+    }
 
     tracing::info!(
         port = opts.port,
@@ -48,7 +64,7 @@ pub async fn run_server(opts: ServerOptions) -> anyhow::Result<()> {
         "BotTalkS Rust server listening on 127.0.0.1"
     );
 
-    if opts.start_guest_server {
+    if opts.start_guest_server && !opts.trial {
         let guest_addr = SocketAddr::from(([127, 0, 0, 1], state.guest_port));
         match TcpListener::bind(guest_addr).await {
             Ok(guest_listener) => {
@@ -69,6 +85,17 @@ pub async fn run_server(opts: ServerOptions) -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+async fn only_hello(request: Request, next: Next) -> Response {
+    if request.uri().path() == "/api/hello" {
+        return next.run(request).await;
+    }
+    ApiError(CoreError::with_status(
+        503,
+        "업데이트하는 중입니다. 잠시 후 다시 시도해 주세요.",
+    ))
+    .into_response()
 }
 
 async fn shutdown_signal() {

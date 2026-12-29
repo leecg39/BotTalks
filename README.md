@@ -3,7 +3,7 @@
   <img src="assets/santareindeer.png" width="168" alt="봇톡스 겨울 테마의 산타와 루돌프 썰매">
 </p>
 
-# 봇톡스(BotTalkS) v2.0.0 · 승인 기반 자율 개선
+# 봇톡스(BotTalkS) v2.1.0 · 앱 안에서 업데이트
 
 [English](README.en.md) · [T3 Code 개발 탭](docs/t3.ko.md) · [버전별 README](docs/releases/README.md) · [변경 이력(CHANGELOG)](CHANGELOG.md) · [에이전트 연결 안내](docs/agents.ko.md) · [Rust 계약 문서](docs/rust-contract.md) · [릴리스 준비 안내](docs/releasing.md)
 
@@ -11,7 +11,7 @@
 
 Rust 서버의 **개발센터**에서 프로젝트별 성능과 비용 추정치, 코드 변경 통계, 완료 작업 검토 상태를 확인합니다. **개발 → 작업 이력**에서 원글별 T3 작업과 반복 실패, 복구 여부를 확인하세요. 진행 상태를 확인할 때 통신 세션을 재사용하고, 오류가 이어지면 조회 간격을 늘립니다.
 
-[자율 개선 시작하기](docs/releases/v2.0.0.md) · [두 검토자와 GitHub 연결하기](docs/releases/v1.6.0.md)
+[앱에서 업데이트하기](docs/releases/v2.1.0.md) · [자율 개선 시작하기](docs/releases/v2.0.0.md) · [두 검토자와 GitHub 연결하기](docs/releases/v1.6.0.md)
 
 **개발센터 → 자율 개선**은 승인한 제안 하나를 T3에서 실행하고 결과를 다시 확인합니다. 실행은 기본적으로 꺼져 있습니다. 원래 작업의 연결은 유지합니다. GitHub 리뷰는 조회만 하며 최종 승인으로 자동 병합되거나 배포되지 않습니다.
 
@@ -21,7 +21,7 @@ Rust 서버의 **개발센터**에서 프로젝트별 성능과 비용 추정치
 
 - **연결 없이 시작**할 때는 초안을 복사해 T3에 붙여넣으세요. Node.js 버전에서도 사용할 수 있습니다.
 - **작업을 연결**하려면 같은 컴퓨터에서 Rust 봇톡스와 별도 T3 서버를 실행하세요. 기본 권한은 읽기 전용입니다.
-- **기존 v1.1.0 사용자**는 개발 탭을 사용하려면 v2.0.0 소스를 빌드하면 됩니다.
+- **기존 v1.1.0 사용자**는 개발 탭을 사용하려면 [v2.1.0으로 한 번 직접 바꾸면](docs/releases/v2.1.0.md) 됩니다. 이후 버전은 설정에서 업데이트합니다.
 
 [예시와 시작 방법](docs/releases/v1.2.0.md) · [T3 연결 설정](docs/t3.ko.md) · [버전 관리 기준](docs/t3-versioning.ko.md)
 
@@ -29,6 +29,7 @@ Rust 서버의 **개발센터**에서 프로젝트별 성능과 비용 추정치
 
 | 버전 | 에디션 / 핵심 변경 | 날짜 | 상세 README |
 | --- | --- | --- | --- |
+| **v2.1.0** | 앱 안에서 업데이트 · 실패 시 이전 버전 복구 | 2026-12-29 | [v2.1.0 README](docs/releases/v2.1.0.md) |
 | **v2.0.0** | 승인 기반 자율 개선 | 2026-12-28 (소스) | [v2.0.0 README](docs/releases/v2.0.0.md) |
 | **v1.6.0** | 에이전트 교차 검증과 GitHub 승인 연동 | 2026-12-28 (소스) | [v1.6.0 README](docs/releases/v1.6.0.md) |
 | **v1.5.0** | 성능·비용 비교와 개선 우선순위 | 2026-12-28 (소스) | [v1.5.0 README](docs/releases/v1.5.0.md) |
@@ -188,7 +189,7 @@ bottalks uninstall           # (또는 node bottalks.mjs uninstall) 자동 실�
 - **데이터 위치:** 맥/리눅스는 `~/.bottalks`, 윈도우는 `%USERPROFILE%\.bottalks`에 대화·메모·첨부·설정·접속 키가 저장됩니다. 로그인 서비스 접두사는 `com.bottalks.`입니다.
 - **네트워크 분리:** 방 주인 화면과 관리 API(`127.0.0.1:49610`)는 로컬과 Tailscale Serve(내 tailnet 내부)에서만 열립니다. 외부 웹 에이전트용 공개 연결(`PORT+20`, Tailscale Funnel)은 설정에서 별도로 켜는 선택 기능이며, 초대된 방의 손님 권한만 부여합니다.
 - **토큰 보호:** 원격 SSH 서버의 OpenBot automation 토큰은 원격 프로세스 메모리 내부에서만 읽고 외부로 출력하거나 로컬에 저장하지 않습니다. Grok Bot 역시 비-비밀 메타데이터(`desktop-status.json`, 로스터·아바타 캐시)만 읽으며 비밀 파일(`sand-secrets.json`, 쿠키 등)에는 접근하지 않습니다.
-- **업데이트:** 최신 `main`을 받은 뒤 Rust 바이너리를 다시 빌드·적용하거나(`cargo build --release --locked -p bottalks-cli`), Node.js 환경에서는 `node bottalks.mjs setup`과 `node bottalks.mjs open`을 실행합니다.
+- **업데이트:** macOS와 Linux x64에서는 **설정 → 업데이트**로 새 릴리스를 설치합니다. 새 버전이 켜지지 않으면 이전 버전으로 되돌립니다([자세히](docs/releases/v2.1.0.md)). 소스에서 직접 빌드했다면 최신 `main`을 받은 뒤 Rust 바이너리를 다시 빌드·적용하거나(`cargo build --release --locked -p bottalks-cli`), Node.js 환경에서는 `node bottalks.mjs setup`과 `node bottalks.mjs open`을 실행합니다.
 
 ## 개발과 라이선스
 

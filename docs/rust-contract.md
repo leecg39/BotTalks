@@ -87,7 +87,7 @@
 - `GET/POST /api/setup/tailscale[/serve|qr|add|remove]`
 - `POST /api/setup/dots/token`, `POST /api/setup/dots/pick` (Slack DM 탐색 및 `dots.json` 저장)
 - `GET /api/setup/pickle/passkey/status`, `POST /api/setup/pickle/passkey/start`, `POST /api/setup/pickle/passkey/cancel`
-- `GET/POST /api/setup/update` (`POST`는 수동 교체 안내 HTTP `409`), `GET/POST /api/setup/star`, `POST /api/setup/autostart`, `POST /api/setup/connect`, `POST /api/setup/disconnect`
+- `GET/POST /api/setup/update` (`GET`은 `{manual, pinned, available, current, latest, failed}`, GitHub에 닿지 못하면 HTTP `502` `upd_check`. `POST`는 내려받아 검증한 뒤 `{ok, from, to, pid}`로 답하고 같은 pid에서 새 버전으로 바뀌며, 새 버전이 켜지지 않으면 프로그램과 데이터를 이전으로 되돌리고 `failed`에 남깁니다. 새 버전은 먼저 `serve --trial`로 켜 보며, 이때 서버는 `/api/hello`에만 답하고 예약과 에이전트를 시작하지 않습니다. 이전 버전이 이 옵션으로 새 버전을 부르므로 앞으로도 유지해야 합니다. 거절은 HTTP `409` `upd_pinned`·`upd_manual`·`upd_busy`·`upd_answering`·`upd_latest`, 실패는 HTTP `502` `upd_check`·`upd_download`·`upd_checksum`·`upd_start`), `GET/POST /api/setup/star`, `POST /api/setup/autostart`, `POST /api/setup/connect`, `POST /api/setup/disconnect`
 
 ## 3. Guest / MCP Server HTTP API 계약 (`127.0.0.1:PORT+20`)
 

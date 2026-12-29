@@ -45,6 +45,7 @@ use tokio::sync::{Mutex, Notify, RwLock};
 
 use crate::link_preview::SelfChatLinks;
 use crate::push::SelfChatPush;
+use crate::update::Updater;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -240,6 +241,7 @@ pub struct AppState {
     pub local_computer_name: String,
     pub ts_host_cache: Mutex<(i64, Option<String>)>,
     pub enable_builtin_runners: bool,
+    pub updater: Updater,
 }
 
 fn detect_computer_name() -> String {
@@ -310,6 +312,7 @@ impl AppState {
         let links = SelfChatLinks::new();
         let push = SelfChatPush::new(&paths.home);
 
+        let updater = Updater::new(cfg.app.is_some());
         let state = Arc::new(Self {
             t3: crate::t3_routes::Development::from_env(),
             paths,
@@ -342,6 +345,7 @@ impl AppState {
             local_computer_name: local_name,
             ts_host_cache: Mutex::new((0, None)),
             enable_builtin_runners,
+            updater,
         });
 
         Ok(state)
@@ -1948,7 +1952,9 @@ impl AppState {
         for (pid, machine_id, agent_name, remote_ref, prompt) in tasks_remote {
             let state = self.clone();
             let rid = room_id.to_string();
+            let job = self.updater.agent_jobs.clone();
             tokio::spawn(async move {
+                let _job = job;
                 let machine_opt = state
                     .machines
                     .read()
@@ -2051,7 +2057,9 @@ impl AppState {
         for (pid, agent_name, tool_id, prompt) in tasks_tool {
             let state = self.clone();
             let rid = room_id.to_string();
+            let job = self.updater.agent_jobs.clone();
             tokio::spawn(async move {
+                let _job = job;
                 let call_ms = std::env::var("TOOL_CALL_MS")
                     .ok()
                     .and_then(|s| s.parse().ok())
@@ -2107,7 +2115,9 @@ impl AppState {
         for (pid, agent_name, agent_id, prompt) in tasks_local_ob {
             let state = self.clone();
             let rid = room_id.to_string();
+            let job = self.updater.agent_jobs.clone();
             tokio::spawn(async move {
+                let _job = job;
                 let agent_lock = {
                     let mut locks = state.openbot_locks.lock().await;
                     locks
