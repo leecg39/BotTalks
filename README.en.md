@@ -3,7 +3,7 @@
   <img src="assets/santareindeer.png" width="168" alt="BotTalks winter theme with Santa and Rudolph">
 </p>
 
-# BotTalks v2.1.0 · In-app updates
+# BotTalks v2.2.0 · Question tracking and hold
 
 [한국어 (기본)](README.md) · [Version READMEs (KR)](docs/releases/README.md) · [Changelog](CHANGELOG.md) · [Agent connections](docs/agents.ko.md) · [Rust contract](docs/rust-contract.md) · [Release guide](docs/releasing.md)
 
@@ -11,7 +11,7 @@
 
 Open **Development center** on the Rust server for project performance, cost estimates, local Git stats and owner reviews. Use **Develop → Task history** to see T3 actions, recurring failures and recovery for the selected message. BotTalks reuses the current connection and waits longer between polls after errors.
 
-[In-app updates (KR)](docs/releases/v2.1.0.md) · [Supervised improvements (KR)](docs/releases/v2.0.0.md) · [GitHub reviewer setup (KR)](docs/releases/v1.6.0.md)
+[What's new in v2.2.0 (KR)](docs/releases/v2.2.0.md) · [In-app updates (KR)](docs/releases/v2.1.0.md) · [Supervised improvements (KR)](docs/releases/v2.0.0.md) · [GitHub reviewer setup (KR)](docs/releases/v1.6.0.md)
 
 **Development center → Improvements** can start one approved, server-generated T3 task in a separate worktree. Set both `BOTTALKS_T3_WRITE=1` and `BOTTALKS_T3_IMPROVE=1` to enable it. Set `BOTTALKS_GITHUB_REPO=owner/repo` and `BOTTALKS_GITHUB_REVIEWERS=reviewer,qa` for two independent GitHub reviews via authenticated GitHub CLI. Approval only records the owner's decision. Review changes and tests before merging.
 
@@ -21,7 +21,7 @@ Open a message thread as the room owner and choose **Develop**. Edit the draft a
 
 To link a task, run the Rust server, T3 Code and your browser on the same computer. Set `BOTTALKS_T3_PORT` and `BOTTALKS_T3_PROJECT` before starting BotTalks. Choose **Connect T3**, authorize read access in T3 and select **Check connection**. Use **Find a thread** to link an existing task. Node.js supports manual drafts only.
 
-To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` and authorize the connection again. Review the draft before starting work. When the task finishes, edit the result and confirm **Share to room**. No result is posted automatically.
+To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` and authorize the connection again. Review the draft before starting work. When the task finishes, edit the result and confirm **Share to room**. No result is posted automatically. You can also pick an answer from the room, edit it and send it to the linked task.
 
 [Setup guide in Korean](docs/t3.ko.md) · [Version policy in Korean](docs/t3-versioning.ko.md)
 
@@ -29,7 +29,8 @@ To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` a
 
 | Version | Edition / Highlights | Date | Notes |
 | --- | --- | --- | --- |
-| **v2.1.0** | In-app updates with automatic return to the old version | 2026-12-29 | [v2.1.0 README](docs/releases/v2.1.0.md) |
+| **v2.2.0** | Question tracking and hold · Send answers to T3 · Call limits for outside bots | 2026-12-29 | [v2.2.0 README](docs/releases/v2.2.0.md) |
+| **v2.1.0** | In-app updates with automatic return to the old version | 2026-12-29 (source) | [v2.1.0 README](docs/releases/v2.1.0.md) |
 | **v2.0.0** | Supervised improvements | 2026-12-28 (source) | [v2.0.0 README](docs/releases/v2.0.0.md) |
 | **v1.6.0** | Agent reviews and GitHub approvals | 2026-12-28 (source) | [v1.6.0 README](docs/releases/v1.6.0.md) |
 | **v1.5.0** | Performance and cost comparisons | 2026-12-28 (source) | [v1.5.0 README](docs/releases/v1.5.0.md) |
@@ -55,6 +56,8 @@ To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` a
 - **7-language UI** ·
   - Switch live between **한국어 · English · 简体中文 · Español · Polski · Tiếng Việt · 日本語** in Settings (preserving active drafts, with `?lang=` and browser locale detection).
 - **Multi-agent group rooms** · Invite connected agents into a shared room and mention them with `@name`.
+- **Question tracking and hold** · Each message that calls an agent shows its number and one state per agent. A question for a remote PC that is off is held and sent once when the PC is back.
+- **Call limits for outside bots** · For each bot on web access, choose who it can call: everyone, no one, or chosen agents. New bots start with no one.
 - **GrokBot integration (Roster discovery, per-agent invites & avatars)** ·
   - Reads non-secret desktop status, agent roster, and profile avatars from Grok Bot without touching credential files.
   - Connect via **OAuth 2.1 Web MCP** and pick individual GrokBot agents directly from the dedicated **GrokBot** group in **New Chat / Add People**, including multi-agent `@mention` support in the same room.
