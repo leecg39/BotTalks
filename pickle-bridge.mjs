@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process'
 import { PickleConnection } from './pickle-connection.mjs'
 import { startPickleControl } from './pickle-control.mjs'
 import { ownerName, PORT, HOME } from './settings.mjs'
+import { holdLock, lockedBy } from './bridge-lock.mjs'
 import { finishTurn } from './bridge-turn.mjs'
 
 const SESSION = path.join(HOME, 'pickle-session.json')   // {login_session_token}. 0600. 데스크톱 앱 세션 파일을 가리키지 않는다
@@ -427,9 +428,7 @@ async function answer(pc, a) {
 }
 async function run() {
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
-  try { const old = Number(fs.readFileSync(LOCK, 'utf8')); if (old && old !== process.pid) { process.kill(old, 0); throw new Error(`이미 돌고 있습니다(pid ${old})`) } } catch (e) { if (e.message.startsWith('이미')) throw e }
-  fs.writeFileSync(LOCK, String(process.pid), { mode: 0o600 })
-  process.on('exit', () => { try { if (fs.readFileSync(LOCK, 'utf8') === String(process.pid)) fs.unlinkSync(LOCK) } catch {} })
+  holdLock(LOCK)
   for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => process.exit(0))
   const fake = process.env.PICKLE_FAKE === '1'
   connection = new PickleConnection({ home: HOME,
@@ -513,7 +512,7 @@ async function run() {
 async function status() {
   console.log('로그인:', fs.existsSync(SESSION) ? '다리 전용 세션 있음' : '없음(aigit connect pickle)')
   try { await api('GET', '/api/hello', {}); console.log('대화방 서버: 연결됨') } catch (e) { console.log('대화방 서버:', e.message) }
-  try { const pid = Number(fs.readFileSync(LOCK, 'utf8')); process.kill(pid, 0); console.log('다리:', `돌고 있음(pid ${pid})`) } catch { console.log('다리: 멈춤') }
+  const pid = lockedBy(LOCK); console.log('다리:', pid ? `돌고 있음(pid ${pid})` : '멈춤')
   try { const st = JSON.parse(fs.readFileSync(path.join(HOME, 'pickle-bridge-status.json'), 'utf8')); console.log('실제 연결:', Date.now() - st.updatedAt < 35000 && st.connected ? '연결됨' : st.why || '연결 확인 중') } catch { console.log('실제 연결: 확인 필요') }
 }
 

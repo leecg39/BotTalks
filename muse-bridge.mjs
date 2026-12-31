@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ownerName, PORT, HOME } from './settings.mjs'
+import { holdLock, lockedBy } from './bridge-lock.mjs'
 import { finishTurn } from './bridge-turn.mjs'
 import { EgoBrowser } from './integrations/ego-browser.mjs'
 import { uploadMuseMedia } from './integrations/muse-media.mjs'
@@ -297,9 +298,7 @@ async function watchFree() {
 
 async function run() {
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
-  try { const old = Number(fs.readFileSync(LOCK, 'utf8')); if (old && old !== process.pid) { process.kill(old, 0); throw new Error(`이미 돌고 있습니다(pid ${old})`) } } catch (e) { if (e.message.startsWith('이미')) throw e }
-  fs.writeFileSync(LOCK, String(process.pid), { mode: 0o600 })
-  process.on('exit', () => { try { if (fs.readFileSync(LOCK, 'utf8') === String(process.pid)) fs.unlinkSync(LOCK) } catch {} })
+  holdLock(LOCK)
   for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => { try { browser.stop() } catch {}; process.exit(0) })
   log('뮤즈 다리 시작')
   try { if (await ensure()) for (const m of await browser.run(READ)) seen.add(m.id) } catch (e) { log('처음 화면 열기 실패', e.message) }
@@ -314,7 +313,7 @@ async function run() {
 }
 async function status() {
   try { await api('GET', '/api/muse'); console.log('대화방 서버: 연결됨') } catch (e) { console.log('대화방 서버:', e.message) }
-  try { const pid = Number(fs.readFileSync(LOCK, 'utf8')); process.kill(pid, 0); console.log('다리:', `돌고 있음(pid ${pid})`) } catch { console.log('다리: 멈춤') }
+  const pid = lockedBy(LOCK); console.log('다리:', pid ? `돌고 있음(pid ${pid})` : '멈춤')
   try { const r = await browser.run(ENSURE); console.log('muse.ai:', r.ok ? '로그인됨' : '로그인 필요') } catch (e) { console.log('muse.ai:', e.message) }
   browser.stop()
 }
