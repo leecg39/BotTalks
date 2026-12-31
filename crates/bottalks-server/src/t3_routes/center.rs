@@ -1,5 +1,6 @@
 //! Owner decisions are local annotations on one observed run. They grant no execution rights.
 use super::*;
+mod ledger;
 mod pilot;
 mod scan;
 use crate::t3_history::analyze;
@@ -119,6 +120,20 @@ pub(super) enum Request {
         request: String,
         unit_cost: Option<u32>,
     },
+    /// The owner put an approved change to use just now.
+    Applied {
+        room: String,
+        n: usize,
+        request: String,
+        unit_cost: Option<u32>,
+    },
+    /// Allows further attempts at a problem that the loop gave up on.
+    Resume {
+        room: String,
+        n: usize,
+        problem: String,
+        unit_cost: Option<u32>,
+    },
     Github {
         number: u32,
     },
@@ -136,7 +151,9 @@ pub(super) async fn handle(
         | Request::Review { unit_cost, .. }
         | Request::Improve { unit_cost, .. }
         | Request::Inspect { unit_cost, .. }
-        | Request::Close { unit_cost, .. } => *unit_cost,
+        | Request::Close { unit_cost, .. }
+        | Request::Applied { unit_cost, .. }
+        | Request::Resume { unit_cost, .. } => *unit_cost,
         Request::Github { number } => {
             let policy = github::Policy::configured()?
                 .ok_or_else(|| ApiError::bad("GitHub 연동이 꺼져 있습니다."))?;
@@ -170,19 +187,31 @@ pub(super) async fn handle(
         if !confirm {
             return Err(ApiError::bad("실행 승인이 필요합니다."));
         }
-        pilot::run(&state, room, *n, proposal, true).await?;
+        pilot::start(&state, room, *n, proposal).await?;
     }
     if let Request::Inspect {
         room, n, request, ..
     } = &request
     {
-        pilot::run(&state, room, *n, request, false).await?;
+        pilot::inspect(&state, room, *n, request).await?;
     }
     if let Request::Close {
         room, n, request, ..
     } = &request
     {
         pilot::close(&state, room, *n, request).await?;
+    }
+    if let Request::Applied {
+        room, n, request, ..
+    } = &request
+    {
+        pilot::apply(&state, room, *n, request).await?;
+    }
+    if let Request::Resume {
+        room, n, problem, ..
+    } = &request
+    {
+        pilot::resume(&state, room, *n, problem).await?;
     }
     if let Request::Review {
         room,
@@ -230,7 +259,8 @@ pub(super) async fn handle(
                     "실행 식별자가 확인되지 않은 작업은 승인할 수 없습니다. 다시 조회하세요.",
                 ));
             }
-            decide(&state, &key, review, &revision, decision, proposed).await?;
+            let blocked = history_for(&state, &key)?.blocked();
+            decide(blocked, review, &revision, decision, proposed).await?;
             let rooms = state.rooms.read().await;
             validate(rooms.get(&room), n)?;
             state.store.save_kv(&key, &json!(binding))?;
@@ -296,15 +326,14 @@ fn root_of(key: &str, suffix: &str) -> Option<(String, usize)> {
 }
 
 async fn decide(
-    state: &AppState,
-    key: &str,
+    blocked: bool,
     review: &mut Review,
     revision: &str,
     decision: Transition,
     proposed: Option<github::Evidence>,
 ) -> Result<(), ApiError> {
     review.change(revision, decision)?;
-    if matches!(decision, Transition::Approved) && history_for(state, key)?.blocked() {
+    if blocked && matches!(decision, Transition::Approved) {
         return Err(ApiError::bad(
             "미해결 반복 실패가 있습니다. 자동 평가에서 원인을 확인하세요.",
         ));
@@ -350,19 +379,27 @@ fn report(state: &AppState, mode: &str, unit_cost: Option<u32>) -> Result<Value,
     let mut tasks = Vec::new();
     let mut histories = Vec::new();
     let mut truncated = false;
+    let mut improvement = pilot::Tally::default();
+    // Improvements that wait in archived rooms, and records that cannot be read.
+    let (mut archived, mut unreadable) = (0, 0);
     let target = state.t3.target.as_ref();
     if let Some(t) = target {
         let suffix = suffix(t);
         let records = state
             .store
-            .development_records(&suffix, MAX_ROOTS as u32 + 1)?;
+            .development_records(&suffix, ledger::MAX_RECORDS)?;
         truncated = records.len() > MAX_ROOTS;
+        let ledger = ledger::Ledger::of(&records);
         let rooms = state.rooms.blocking_read();
         for row in records.into_iter().take(MAX_ROOTS) {
             let Some((room, n)) = root_of(&row.key, &suffix) else {
                 continue;
             };
             let Ok(root) = validate(rooms.get(&room), n) else {
+                let open = row.pilot.as_deref().is_some_and(pilot::undecided);
+                if open && validate_root(rooms.get(&room), n, true).is_ok() {
+                    archived += 1;
+                }
                 continue;
             };
             let binding: Option<Binding> =
@@ -370,6 +407,7 @@ fn report(state: &AppState, mode: &str, unit_cost: Option<u32>) -> Result<Value,
                     Ok(v) => v,
                     Err(_) => {
                         tracing::warn!(key = %row.key, "skipping corrupted T3 binding record");
+                        unreadable += 1;
                         continue;
                     }
                 };
@@ -378,21 +416,45 @@ fn report(state: &AppState, mode: &str, unit_cost: Option<u32>) -> Result<Value,
                     Ok(v) => v.unwrap_or_default(),
                     Err(_) => {
                         tracing::warn!(key = %row.key, "skipping corrupted T3 history record");
+                        unreadable += 1;
                         continue;
                     }
                 };
-            let pilot: Option<pilot::Run> =
-                match row.pilot.as_deref().map(serde_json::from_str).transpose() {
-                    Ok(v) => v,
-                    Err(_) => {
-                        tracing::warn!(key = %row.key, "skipping corrupted T3 pilot record");
-                        None
-                    }
-                };
+            let pilot: Result<Option<pilot::Run>, _> =
+                row.pilot.as_deref().map(pilot::Run::read).transpose();
             let mut item = json!({"room":room,"n":n,"status":"unlinked","checkedAt":0,"shared":false,
-                                "revision":"","decision":"pending","decidedAt":null,"checks":history.checks(),"history":history.report()});
-            item["pilot"] = pilot.as_ref().map_or(Value::Null, |r| r.view());
-            item["proposal"] = json!(pilot::proposal(&row.key, &history, pilot.as_ref()));
+                                "revision":"","decision":"pending","decidedAt":null,"checks":history.checks(),"blocked":history.blocked(),"history":history.report()});
+            match &pilot {
+                Ok(run) => {
+                    if let Some(run) = run {
+                        improvement.add(&row.key, run, &ledger);
+                    }
+                    let (proposal, held) =
+                        pilot::propose(&row.key, &history, run.as_ref(), &ledger);
+                    item["pilot"] = run
+                        .as_ref()
+                        .map_or(Value::Null, |r| r.view(&row.key, &history, &ledger));
+                    item["elsewhere"] = proposal.as_ref().map_or(json!([]), |p| {
+                        let others = ledger.elsewhere(&row.key, p.problem());
+                        let others = others.into_iter().filter_map(|k| root_of(k, &suffix));
+                        others
+                            .map(|(room, n)| {
+                                let title = rooms.get(&room).and_then(|r| r.title.as_deref());
+                                json!({"room":room,"n":n,"roomTitle":title.unwrap_or(&room)})
+                            })
+                            .collect()
+                    });
+                    item["proposal"] = json!(proposal);
+                    item["held"] = json!(held);
+                }
+                // An attempt may still be running, so nothing is proposed until the owner decides.
+                Err(_) => {
+                    tracing::warn!(key = %row.key, "unreadable T3 improvement record");
+                    item["pilot"] = json!({"status":pilot::UNREADABLE});
+                    item["proposal"] = Value::Null;
+                    item["held"] = json!([]);
+                }
+            }
             item["roomTitle"] = json!(root.title.as_deref().unwrap_or(&room));
             match binding {
                 Some(Binding::Linked {
@@ -418,7 +480,7 @@ fn report(state: &AppState, mode: &str, unit_cost: Option<u32>) -> Result<Value,
         }
     }
     Ok(
-        json!({"improveEnabled":pilot::enabled(),"mode":mode,"project":target.map(Connector::project),
+        json!({"improveEnabled":pilot::enabled(),"improvement":improvement,"hidden":{"archived":archived,"unreadable":unreadable},"mode":mode,"project":target.map(Connector::project),
         "githubRequired":!matches!(github::Policy::configured(),Ok(None)),"auditEnabled":state.t3.audit_root.is_some(),"truncated":truncated,
         "tasks":tasks,"analysis":analyze(&histories,unit_cost)}),
     )

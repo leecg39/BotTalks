@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const MAX_GROUPS: usize = 50;
+pub(crate) const SLOW_MS: u64 = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +47,22 @@ struct Event {
     elapsed_ms: Option<u64>,
 }
 
+/// One kind of trouble under one name, for example `list:network` or `list:slow`.
+fn problem(op: Operation, cause: impl Serialize) -> String {
+    let text = |v: Value| v.as_str().unwrap_or_default().to_owned();
+    format!("{}:{}", text(json!(op)), text(json!(cause)))
+}
+/// The problem that a request without its name was about. Its text has the advice for the cause.
+pub(crate) fn problem_of(op: Operation, slow: bool, prompt: &str) -> Option<String> {
+    use Outcome::*;
+    if slow {
+        return Some(problem(op, "slow"));
+    }
+    [Network, Auth, Invalid, Rejected, Failed]
+        .into_iter()
+        .find(|cause| prompt.contains(advice(*cause).1))
+        .map(|cause| problem(op, cause))
+}
 enum Verdict {
     Success,
     Failure(u32),
@@ -75,6 +92,21 @@ struct Check {
     recovered: bool,
     recurrences: u32,
     at: i64,
+    /// `at` moves when the check recovers. This one does not.
+    #[serde(default)]
+    failed_at: i64,
+}
+/// The last two slow answers of one operation. Like a failure, one alone is no evidence.
+#[derive(Default, Serialize, Deserialize)]
+struct Slow {
+    at: i64,
+    before: i64,
+}
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Seen {
+    pub last: i64,
+    /// It is certain that the problem was there again after any time before this.
+    pub sure: i64,
 }
 
 // One bounded counter per operation and failure type, independent of the event window.
@@ -102,6 +134,7 @@ fn observe(checks: &mut Vec<Check>, e: &Event, verdict: Verdict) {
                 c.recovered = false;
                 c.count = c.count.saturating_add(n);
                 c.at = e.at;
+                c.failed_at = e.at;
             } else {
                 checks.push(Check {
                     action: e.action,
@@ -110,6 +143,7 @@ fn observe(checks: &mut Vec<Check>, e: &Event, verdict: Verdict) {
                     recovered: false,
                     recurrences: 0,
                     at: e.at,
+                    failed_at: e.at,
                 });
             }
         }
@@ -125,6 +159,8 @@ pub(crate) struct History {
     clock: Option<Clock>,
     #[serde(default)]
     task_failed: bool,
+    #[serde(default)]
+    slow: BTreeMap<Operation, Slow>,
 }
 
 impl History {
@@ -191,6 +227,10 @@ impl History {
         }
         observe(&mut checks, &event, verdict);
         self.checks = Some(checks);
+        if duration_ms >= SLOW_MS {
+            let slow = self.slow.entry(action).or_default();
+            slow.before = std::mem::replace(&mut slow.at, at);
+        }
         if action == Refresh
             && let Some(last) = self.events.first_mut()
             && last.action == action
@@ -275,6 +315,40 @@ impl History {
                     e.duration_ms,
                 )
             })
+    }
+
+    /// When each problem was last seen, if it was seen more than once. It outlives the events.
+    pub(crate) fn evidence(&self) -> BTreeMap<String, Seen> {
+        let mut found: BTreeMap<String, Seen> = self
+            .registered()
+            .map(|c| {
+                // Older records only have the events, or the time of a check that is still open.
+                let shown = self
+                    .events
+                    .iter()
+                    .find(|e| e.action == c.action && e.outcome == c.outcome);
+                let at = match (c.failed_at, shown) {
+                    (0, Some(e)) => e.at,
+                    (0, None) if !c.recovered => c.at,
+                    (at, _) => at,
+                };
+                (problem(c.action, c.outcome), Seen { last: at, sure: at })
+            })
+            .collect();
+        for (&op, slow) in self.slow.iter().filter(|(_, s)| s.before > 0) {
+            let seen = Seen {
+                last: slow.at,
+                sure: slow.before,
+            };
+            found.insert(problem(op, "slow"), seen);
+        }
+        found
+    }
+
+    /// Whether a repeated failure still waits for a success of its operation.
+    pub(crate) fn open(&self, name: &str) -> bool {
+        self.registered()
+            .any(|c| !c.recovered && problem(c.action, c.outcome) == name)
     }
 
     pub(crate) fn recover_action(&mut self, at: i64, action: Operation) {
@@ -475,25 +549,32 @@ pub(crate) fn analyze(histories: &[History], unit_cost: Option<u32>) -> Value {
             "action": op, "attempts": totals.attempts, "failures": errors,
             "samples": samples, "medianMs": median(&totals.durations), "p95Ms": tail,
         }));
-        if let Some((&outcome, count)) = totals
+        // The worst cause, and every other one that is still open: one must not hide another.
+        let mut causes: Vec<_> = totals
             .failures
             .iter()
-            .max_by_key(|(cause, count)| (unresolved.contains_key(&(op, **cause)), **count))
-        {
+            .map(|(&cause, &count)| (unresolved.contains_key(&(op, cause)), count, cause))
+            .collect();
+        causes.sort_unstable_by(|a, b| b.cmp(a));
+        let worst = causes.first().map(|c| c.2);
+        for (open, count, outcome) in causes {
+            if !open && Some(outcome) != worst {
+                continue;
+            }
             let (cause, mut tip) = advice(outcome);
             if op == Operation::Launch && matches!(outcome, Outcome::Network | Outcome::Invalid) {
                 tip = "다시 시작하기 전에 T3 작업 목록에서 이미 생성된 작업이 있는지 확인하세요.";
             }
             suggestions.push(json!({
-                "operation":op, "cause":outcome, "priority": if unresolved.contains_key(&(op,outcome)){1}else{3},
+                "operation":op, "cause":outcome, "problem":problem(op,outcome), "priority": if open {1} else {3},
                 "title":format!("{name} 오류 점검"),
                 "reason": format!("시도 {}회 중 {cause} {count}건", totals.attempts),
                 "action": tip,
             }));
         }
-        if let Some(ms) = tail.filter(|&ms| ms >= 1000) {
+        if let Some(ms) = tail.filter(|&ms| ms >= SLOW_MS) {
             suggestions.push(json!({
-                "operation":op,"priority":2, "title": format!("{name} 지연 점검"),
+                "operation":op,"problem":problem(op,"slow"),"priority":2, "title": format!("{name} 지연 점검"),
                 "reason": format!("최근 묶음 {samples}개에서 마지막 응답 시간의 P95가 {ms}ms입니다."),
                 "action": "작업 이력에서 오류가 발생한 시점과 정상 처리된 시점의 응답 시간을 비교하세요.",
             }));
@@ -501,7 +582,7 @@ pub(crate) fn analyze(histories: &[History], unit_cost: Option<u32>) -> Value {
     }
     if repeats >= 3 {
         suggestions.push(json!({
-            "operation":Operation::Refresh,"priority":4, "title": "상태 조회 간격 점검",
+            "operation":Operation::Refresh,"problem":problem(Operation::Refresh,"polling"),"priority":4, "title": "상태 조회 간격 점검",
             "reason": format!("실행 중 상태가 이어진 묶음에서 첫 조회 이후 추가로 {repeats}회 조회했습니다."),
             "action": "진행 상황을 볼 필요가 없으면 채팅 탭으로 전환해 자동 조회를 멈추세요.",
         }));
