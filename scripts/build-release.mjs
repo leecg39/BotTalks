@@ -59,7 +59,7 @@ const files = [
   'integrations/browser-agent-bridge.mjs', 'integrations/browser-agents.mjs', 'integrations/ego-browser.mjs',
   'integrations/ego-workspace.mjs', 'integrations/muse-media.mjs',
 ]
-for (const [directory, pattern] of [['test', /^[a-z0-9-]+\.test\.mjs$/], ['vendor/openpickle/src', /^[a-z-]+\.ts$/]]) {
+for (const [directory, pattern] of [['test', /^[a-z0-9-]+\.test\.mjs$/], ['test/helpers', /^[a-z0-9-]+\.mjs$/], ['vendor/openpickle/src', /^[a-z-]+\.ts$/]]) {
   files.push(...fs.readdirSync(path.join(root, directory)).filter(file => pattern.test(file)).map(file => `${directory}/${file}`))
 }
 function collectRustWorkspaceFiles(relDir) {
