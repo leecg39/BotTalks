@@ -123,6 +123,20 @@ fn refusal(failure: &Value) -> Option<Refusal> {
     })
 }
 
+/// Why no task is known after a launch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaunchError {
+    /// One of the fixed texts of this module.
+    pub text: &'static str,
+    /// T3 has no such task for certain. Otherwise it may still appear there.
+    pub refused: bool,
+}
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text)
+    }
+}
+
 fn receipt(reply: Value, thread: &str) -> Result<Sent, SendError> {
     let failed = reply["isError"] == true;
     let result = content(reply).map_err(|_| SendError::Uncertain)?;
@@ -181,6 +195,11 @@ pub enum Status {
     Done,
     Failed,
     Unknown,
+}
+
+/// The name of a task in T3 that was started with this request number.
+pub fn task_title(request: &str) -> String {
+    format!("BotTalks · {}", request.chars().take(8).collect::<String>())
 }
 
 fn valid_id(value: &str) -> bool {
@@ -574,18 +593,51 @@ impl Connector {
         }
         Ok(thread)
     }
-    pub async fn launch(&self, prompt: &str, request: &str) -> Result<Thread, String> {
+    pub async fn launch(&self, prompt: &str, request: &str) -> Result<Thread, LaunchError> {
+        let refused = |text| LaunchError {
+            text,
+            refused: true,
+        };
+        let unsure = |fault: Fault| LaunchError {
+            text: fault.text(),
+            refused: false,
+        };
         if !self.write || !valid_text(prompt) {
-            return Err(CHECK_INPUT.into());
+            return Err(refused(CHECK_INPUT));
         }
-        let title = format!("BotTalks · {}", request.chars().take(8).collect::<String>());
+        let title = task_title(request);
         let args = json!({
             "projectId": self.project, "clientRequestId": request, "title": title,
             "runtimeMode": SUPERVISED, "workspaceStrategy": {"type":"worktree"},
             "message": prompt
         });
-        let res = self.call(LAUNCH, args).await?;
-        let mut t = parse_thread(&res, &self.project)?;
+        let access = self.auth.access().await.ok_or(refused(AUTH))?;
+        let session = self.session(&access).await.map_err(|f| refused(f.text()))?;
+        let result = self.tool(&access, &session, LAUNCH, &args).await;
+        if !self.auth.current(&access).await {
+            return Err(LaunchError {
+                text: AUTH,
+                refused: matches!(result, Err(Fault::Auth)),
+            });
+        }
+        let reply = result.map_err(|fault| LaunchError {
+            refused: matches!(
+                fault,
+                Fault::Unreachable | Fault::Auth | Fault::Expired | Fault::Denied
+            ),
+            ..unsure(fault)
+        })?;
+        let failed = reply["isError"] == true;
+        let content = content(reply);
+        if failed {
+            let certain = content.is_ok_and(|v| refusal(&v).is_some());
+            return Err(LaunchError {
+                refused: certain,
+                ..unsure(Fault::Rejected)
+            });
+        }
+        let mut t = parse_thread(&content.map_err(unsure)?, &self.project)
+            .map_err(|_| unsure(Fault::Invalid))?;
         t.title = title;
         Ok(t)
     }

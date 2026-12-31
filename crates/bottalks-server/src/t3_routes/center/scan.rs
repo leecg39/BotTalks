@@ -1,9 +1,12 @@
 //! One press of the analysis button: ask T3 once what became of the linked tasks. It only reads there.
 use super::*;
 use std::collections::HashSet;
+use std::time::Duration;
 
 const MAX_LOOKUPS: usize = 10;
 const MAX_OTHERS: usize = 20;
+/// No further question to T3 after this time. The owner waits for the answer.
+const BUDGET: Duration = Duration::from_secs(60);
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +20,11 @@ pub(super) struct Scan {
     found: usize,
     /// Linked tasks that are not in T3's list of recent ones.
     missing: usize,
+    /// Improvements whose state is known again, those that T3 did not answer for, and those that
+    /// have to wait for the next analysis.
+    improvements: usize,
+    improvements_failed: usize,
+    improvements_left: usize,
     /// Tasks of the project that no message is linked to.
     others: Vec<Value>,
     others_total: usize,
@@ -55,14 +63,48 @@ async fn update(state: &Arc<AppState>, scan: &mut Scan) -> Result<(), ApiError> 
     .await
     .map_err(|_| CoreError::internal("작업 기록을 읽지 못했습니다."))??;
 
+    // One record that cannot be read must not end the analysis of the others.
+    let (records, broken): (Vec<_>, Vec<_>) = records.into_iter().partition(|row| {
+        fn readable<T: serde::de::DeserializeOwned>(raw: &Option<String>) -> bool {
+            raw.as_deref()
+                .is_none_or(|s| serde_json::from_str::<T>(s).is_ok())
+        }
+        readable::<Binding>(&row.binding) && readable::<History>(&row.history)
+    });
     let mut known = HashSet::new();
+    for row in &broken {
+        tracing::warn!(key = %row.key, "skipping unreadable T3 record in scan");
+        known.extend(
+            row.pilot
+                .as_deref()
+                .map(pilot::thread_ids)
+                .unwrap_or_default(),
+        );
+        if let Some(Ok(Binding::Linked { thread, .. })) =
+            row.binding.as_deref().map(serde_json::from_str)
+        {
+            known.insert(thread.id);
+        }
+    }
+    // The one that waits longest for its turn comes first.
+    let mut runs: Vec<_> = records
+        .iter()
+        .filter_map(|row| {
+            let (asked, request) = row.pilot.as_deref().and_then(pilot::unsettled)?;
+            Some((asked, root_of(&row.key, &suffix)?, request))
+        })
+        .collect();
+    runs.sort_unstable();
     let mut lookups = 0;
     let mut failure = None;
     // The report shows the latest record first. Saving in this order keeps the tasks in their places.
     for row in records.into_iter().rev() {
-        if let Some(id) = row.pilot.as_deref().and_then(pilot::thread_id) {
-            known.insert(id);
-        }
+        known.extend(
+            row.pilot
+                .as_deref()
+                .map(pilot::thread_ids)
+                .unwrap_or_default(),
+        );
         let Some((room, n)) = root_of(&row.key, &suffix) else {
             continue;
         };
@@ -101,7 +143,7 @@ async fn update(state: &Arc<AppState>, scan: &mut Scan) -> Result<(), ApiError> 
                 (now.clone(), (!same).then_some(Operation::Refresh), took)
             }
             Binding::Starting { request } => {
-                if !open || failure.is_some() || lookups == MAX_LOOKUPS {
+                if !open || lookups == MAX_LOOKUPS || started.elapsed() > BUDGET {
                     continue;
                 }
                 lookups += 1;
@@ -117,7 +159,7 @@ async fn update(state: &Arc<AppState>, scan: &mut Scan) -> Result<(), ApiError> 
                     }
                     Ok(_) => continue,
                     Err(e) => {
-                        failure = Some(e);
+                        failure.get_or_insert(e);
                         continue;
                     }
                 }
@@ -162,5 +204,34 @@ async fn update(state: &Arc<AppState>, scan: &mut Scan) -> Result<(), ApiError> 
         .take(MAX_OTHERS)
         .map(|r| json!({"title":r.title,"status":r.status,"url":r.url}))
         .collect();
+    improvements(state, scan, runs, started).await?;
     failure.map_or(Ok(()), |e| Err(ApiError::bad(e)))
+}
+
+/// The same check as the owner's button for one improvement. One that fails does not stop the rest.
+async fn improvements(
+    state: &Arc<AppState>,
+    scan: &mut Scan,
+    runs: Vec<(i64, (String, usize), String)>,
+    started: Instant,
+) -> Result<(), ApiError> {
+    let mut asked = 0;
+    for (_, (room, n), request) in runs {
+        if validate(state.rooms.read().await.get(&room), n).is_err() {
+            continue;
+        }
+        if asked == MAX_LOOKUPS || started.elapsed() > BUDGET {
+            scan.improvements_left += 1;
+            continue;
+        }
+        asked += 1;
+        match pilot::inspect(state, &room, n, &request).await {
+            Ok(()) => scan.improvements += 1,
+            Err(ApiError(e)) if e.status >= 500 => return Err(ApiError(e)),
+            // Nothing works without a login.
+            Err(ApiError(e)) if failure(&e.message) == Outcome::Auth => return Err(ApiError(e)),
+            Err(_) => scan.improvements_failed += 1,
+        }
+    }
+    Ok(())
 }

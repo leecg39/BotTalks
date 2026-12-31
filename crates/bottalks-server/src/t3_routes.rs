@@ -682,7 +682,7 @@ async fn execute(
             match t.launch(&prompt, &request).await {
                 Ok(thread) => binding = Some(record(state, room, n, key, None, thread).await?),
                 Err(e) => {
-                    failed = Some(failure(&e));
+                    failed = Some(failure(e.text));
                     error = Some(format!(
                         "{e} 시작 여부를 확인하세요. 자동으로 재실행하지 않습니다."
                     ))
