@@ -208,7 +208,7 @@ async fn static_ui_headers_and_host_guard() {
         ("assets/dev-center.js?", "setupDevCenter"),
         ("assets/dev-center.css?", ".dc"),
         ("assets/locales.js?", "Tiếng Việt"),
-        ("assets/bottalks.css?", "[data-edition=\"christmas\"]"),
+        ("assets/bottalks.css?", "[data-edition=\"newyear\"]"),
     ] {
         let asset = html.split('"').find(|s| s.starts_with(prefix)).unwrap();
         assert!(worker.contains(&format!("'/{asset}'")));
@@ -232,7 +232,7 @@ async fn static_ui_headers_and_host_guard() {
     );
     assert_eq!(
         h.client
-            .get(format!("{base}/assets/santareindeer.png"))
+            .get(format!("{base}/assets/newyear.svg"))
             .send()
             .await
             .unwrap()

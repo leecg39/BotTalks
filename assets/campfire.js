@@ -56,7 +56,7 @@ window.setupCampfire = function setupCampfire({ $, E, api, pn, tm, short, askLin
     faces.hidden = !faces.hidden
     emoji.setAttribute('aria-expanded', String(!faces.hidden))
   })
-  for (const item of ['👍','✅','👀','👏','💡','🎉','🙂','❤️','🎄','❄️','🎁','🎅']) {
+  for (const item of ['👍','✅','👀','👏','💡','🎉','🙂','❤️','🌅','🐑','🎊','🙏']) {
     faces.append(button('ib', item, () => { hideEmoji(); insert(item) }))
   }
   function insert(text) {

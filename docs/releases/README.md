@@ -1,6 +1,6 @@
 <p align="center">
   <img src="../../assets/bottalksiconsmall.png" width="84" alt="봇톡스(BotTalkS) 아이콘">&nbsp;&nbsp;
-  <img src="../../assets/santareindeer.png" width="150" alt="크리스마스 에디션 산타와 루돌프 썰매">
+  <img src="../../assets/newyear.svg" width="133" alt="바다 위로 떠오르는 해가 0이 되는 숫자 2027과 양떼구름">
 </p>
 
 # 봇톡스(BotTalkS) 버전별 README 아카이브
