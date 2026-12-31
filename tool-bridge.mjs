@@ -8,6 +8,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { HOME, ownerName, PORT } from './settings.mjs'
+import { holdLock } from './bridge-lock.mjs'
 import { finishTurn } from './bridge-turn.mjs'
 
 const LOCK = path.join(HOME, 'tool-bridge.pid'), LOG = path.join(HOME, 'tool-bridge.log')
@@ -132,9 +133,7 @@ const seats = new Map()
 
 async function run() {
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
-  try { const old = Number(fs.readFileSync(LOCK, 'utf8')); if (old && old !== process.pid) { process.kill(old, 0); throw new Error(`이미 돌고 있습니다(pid ${old})`) } } catch (e) { if (e.message.startsWith('이미')) throw e }
-  fs.writeFileSync(LOCK, String(process.pid), { mode: 0o600 })
-  process.on('exit', () => { try { if (fs.readFileSync(LOCK, 'utf8') === String(process.pid)) fs.unlinkSync(LOCK) } catch {} })
+  holdLock(LOCK)
   for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => process.exit(0))
   log('도구 다리 시작', available().map((a) => a.tool).join(', ') || '(돌릴 도구 없음)')
   let listedAt = 0, list = []

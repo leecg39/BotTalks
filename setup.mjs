@@ -14,6 +14,7 @@ import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { DIR, HOME, settings, PORT, BOTTALKS_DISTRIBUTION } from './settings.mjs'
+import { bridgePid } from './bridge-lock.mjs'
 import { openBotStore, testOpenBotWebhook } from './openbot-webhook.mjs'
 import { readOpenBotConnection } from './openbot-bridge.mjs'
 import { readGrokBotInfo } from './grok-bot.mjs'
@@ -213,13 +214,14 @@ function install(k) {
 function remove(k, { keepFile = false } = {}) {
   if (MAC) { spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/${label(k)}`], { stdio: 'ignore' }); fs.rmSync(plistPath(k), { force: true }) }
   else if (WIN) {
-    const pidf = path.join(HOME, k === 'server' ? 'server.pid' : `${k}-bridge.pid`)   // 돌고 있는 것은 pid 파일로 끈다
-    try { process.kill(Number(fs.readFileSync(pidf, 'utf8'))) } catch {}
+    const pid = livePid(k, { sure: true })   // 돌고 있는 것은 pid 파일로 끈다. 그 번호가 우리 것이 확실할 때만
+    try { if (pid) process.kill(pid) } catch {}
     if (!keepFile) fs.rmSync(vbsPath(k), { force: true })
   } else { spawnSync('systemctl', ['--user', 'disable', '--now', label(k)], { stdio: 'ignore' }); fs.rmSync(unitPath(k), { force: true }) }
 }
 export function installed(k) { return fs.existsSync(MAC ? plistPath(k) : WIN ? vbsPath(k) : unitPath(k)) }
-const running = (k) => { const f = path.join(HOME, `${k}-bridge.pid`); try { process.kill(Number(fs.readFileSync(f, 'utf8')), 0); return true } catch { return false } }
+const livePid = (k, opts) => bridgePid(path.join(HOME, k === 'server' ? 'server.pid' : `${k}-bridge.pid`), [path.basename(SERVICES[k].file), ...SERVICES[k].args].join(' '), opts)
+const running = (k) => !!livePid(k)
 export async function hello() { try { const r = await fetch(`http://127.0.0.1:${PORT}/api/hello`, { signal: AbortSignal.timeout(2000) }); const j = await r.json(); return j.app === 'agenttalk' ? j : null } catch { return null } }
 const serverUp = async () => !!(await hello())
 async function waitServer() { for (let i = 0; i < 60; i++) { if (await serverUp()) return true; await new Promise((k) => setTimeout(k, 250)) } return false }

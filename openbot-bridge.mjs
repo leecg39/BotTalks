@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { ownerName, PORT, HOME } from './settings.mjs'
+import { holdLock } from './bridge-lock.mjs'
 import { finishTurn } from './bridge-turn.mjs'
 
 const LOCK = path.join(HOME, 'openbot-bridge.pid')
@@ -237,12 +238,7 @@ async function seat(s) {
 
 async function run() {
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
-  try {
-    const old = Number(fs.readFileSync(LOCK, 'utf8'))
-    if (old && old !== process.pid) { process.kill(old, 0); throw new Error(`이미 돌고 있습니다(pid ${old})`) }
-  } catch (e) { if (e.message.startsWith('이미')) throw e }
-  fs.writeFileSync(LOCK, String(process.pid), { mode: 0o600 })
-  process.on('exit', () => { try { if (fs.readFileSync(LOCK, 'utf8') === String(process.pid)) fs.unlinkSync(LOCK) } catch {} })
+  holdLock(LOCK)
   for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => process.exit(0))
   log('OpenBot 로컬 다리 시작')
 
