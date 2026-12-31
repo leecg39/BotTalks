@@ -31,7 +31,7 @@ const ownerToken = () => fs.readFileSync(path.join(HOME, 'owner.token'), 'utf8')
 const sleep = (ms) => new Promise((k) => setTimeout(k, ms))
 const noAnsi = (t) => String(t || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
 async function api(method, p, { token = ownerToken(), body } = {}) {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(35000) })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
   return j
@@ -134,7 +134,7 @@ async function run() {
   let list = [], listedAt = 0
   for (;;) {
     if (Date.now() - listedAt > 20000) { const l = await listSessions(); if (l) list = l; listedAt = Date.now() }
-    try { const { seats: got } = await api('POST', '/api/aside', { body: { sessions: list } }); for (const s of got) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s) } }
+    try { const { seats: got } = await api('POST', '/api/aside', { body: { sessions: list } }); for (const s of got) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s).catch((e) => { log('자리 오류', s.room, e?.message ?? String(e)); seats.delete(s.pid) }) } }
     catch (e) { log('대화방 서버 연결 실패', e.message) }
     await sleep(3000)
   }

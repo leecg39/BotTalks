@@ -40,7 +40,7 @@ const logFirst = (what, e) => { const key = String(e.message).replace(/\d+/g, 'N
 const ownerToken = () => fs.readFileSync(path.join(HOME, 'owner.token'), 'utf8').trim()
 const sleep = (ms) => new Promise((k) => setTimeout(k, ms))
 async function api(method, p, { token = ownerToken(), body } = {}) {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(35000) })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
   return j
@@ -96,6 +96,7 @@ function pageClip(pageRich, id, k) {
   return { x: Math.max(0, r.x + scrollX), y: Math.max(0, r.y + scrollY), width: Math.min(r.width, innerWidth), height: Math.min(r.height, innerHeight), scale: 1 };
 }
 const READ = `return await mp.evaluate(() => (${pageRead})(${pageRich}))`
+const READ_WITH_URL = `return await mp.evaluate(() => ({ url: location.href, msgs: (${pageRead})(${pageRich}) }))`
 // 찍기 직전에 그 메시지를 id로 다시 찾아 화면 가운데로 옮기고 위치를 새로 잰다(화면 목록이 요소를 다시 쓰므로 미리 단 표시는 다른 글로 옮겨 갈 수 있음, 12-01 시험에서 엉뚱한 곳이 찍힘)
 const CAP = (id, k) => `
   const clip = await mp.evaluate(({ id, k }) => (${pageClip})(${pageRich}, id, k), { id: ${JSON.stringify(id)}, k: ${k} });
@@ -277,23 +278,40 @@ async function seat(s) {
 const seats = new Map()
 const target = () => (focus && rooms.has(focus) ? focus : [...rooms.entries()].sort((a, b) => (b[1].own || 0) - (a[1].own || 0) || b[1].at - a[1].at)[0]?.[0])
 
+function sameMuseThread(actualUrl, expectedUrl) {
+  try {
+    const a = new URL(actualUrl), e = new URL(expectedUrl)
+    if (a.origin !== e.origin) return false
+    const norm = (p) => p.replace(/\/+$/, '') || '/'
+    return norm(a.pathname) === norm(e.pathname)
+  } catch { return false }
+}
+
 // 차례 밖 혼잣말: 차례가 끝난 뒤 15분 안에 뮤즈가 이어서 한 말(맡긴 일의 결과)만 일하는 방에 올린다
+let watchingFree = false
 async function watchFree() {
   // 그 시간이 지나면 읽어도 올리지 않으므로 화면을 보러 가지 않는다(다음 차례가 시작될 때 이미 있던 글은 askMuse가 본 것으로 친다)
-  if (busyTurn || !rooms.size || ready !== true || Date.now() - lastTurnAt > FREE_MS) return
+  if (watchingFree || busyTurn || !rooms.size || ready !== true || Date.now() - lastTurnAt > FREE_MS) return
+  const room = target(), r = room && rooms.get(room); if (!r) return
+  const expectedUrl = threads()[room] || (OLD_MAIN.has(room) ? 'https://muse.ai/' : null)
+  watchingFree = true
   try {
-    const all = await browser.run(READ)
+    const snap = await browser.run(READ_WITH_URL)
     failing.delete('혼잣말 읽기 실패')
+    if (busyTurn || target() !== room) return
+    const all = Array.isArray(snap) ? snap : (Array.isArray(snap?.msgs) ? snap.msgs : [])
+    if (!Array.isArray(snap) && (!expectedUrl || !snap?.url || !sameMuseThread(snap.url, expectedUrl))) return
     const fresh = all.filter((m) => !seen.has(m.id) && m.role !== 'user' && !m.busy && (m.text || m.caps || m.media?.length))
     for (const m of all) if (m.role === 'user') seen.add(m.id)
     if (!fresh.length) return
     for (const m of fresh) seen.add(m.id)
     if (Date.now() - lastTurnAt > FREE_MS) return log('뮤즈 혼잣말(차례와 먼 알림) 건너뜀', `${fresh.length}건`)
-    const room = target(), r = room && rooms.get(room); if (!r) return
     const rs = []; for (const m of fresh) rs.push(await render(m)); const out = rs.filter(Boolean).join('\n\n'), src = fresh.filter((m, i) => rs[i]).map((m) => ({ id: m.id, n: m.acts?.length || 0 }))
+    if (busyTurn || target() !== room || !out) return
     await api('POST', `/api/rooms/${room}/aside`, { token: r.tok, body: { text: out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '…' : out, src } })
     log('뮤즈 혼잣말 올림', room, `${fresh.length}건`)
   } catch (e) { logFirst('혼잣말 읽기 실패', e) }
+  finally { watchingFree = false }
 }
 
 async function run() {
@@ -306,7 +324,7 @@ async function run() {
   setInterval(() => { if (!busyTurn) ensure().catch(() => {}) }, 5 * 60e3)
   setInterval(() => { if (!busyTurn && ready === true) profile() }, 30 * 60e3)
   for (;;) {
-    try { const { seats: list } = await api('GET', '/api/muse'); for (const s of list) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s) } }
+    try { const { seats: list } = await api('GET', '/api/muse'); for (const s of list) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s).catch((e) => { log('자리 오류', s.room, e?.message ?? String(e)); seats.delete(s.pid); rooms.delete(s.room); if (focus === s.room) focus = null }) } }
     catch (e) { log('대화방 서버 연결 실패', e.message) }
     await sleep(3000)
   }

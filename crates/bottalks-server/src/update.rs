@@ -28,6 +28,7 @@ pub use apply::{ApplyUpdate, apply_update};
 const REPO: &str = "leecg39/BotTalks";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const FAILURE_NOTE: &str = "update-failed.json";
+pub const UPDATE_LOCK: &str = ".update.lock";
 /// Replaces both GitHub addresses in debug builds, so the tests can use a local release server.
 const TEST_URL: &str = "BOTTALKS_UPDATE_TEST_URL";
 
@@ -257,6 +258,14 @@ struct GitHub {
     site: String,
 }
 
+fn is_allowed_github_redirect(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    url.scheme() == "https"
+        && (host == "github.com"
+            || host.ends_with(".github.com")
+            || host.ends_with(".githubusercontent.com"))
+}
+
 impl GitHub {
     fn new() -> anyhow::Result<Self> {
         let test_url = if cfg!(debug_assertions) {
@@ -264,9 +273,24 @@ impl GitHub {
         } else {
             None
         };
+        let redirect_policy = if test_url.is_none() {
+            reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 {
+                    return attempt.error("too many redirects");
+                }
+                if is_allowed_github_redirect(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.error("disallowed redirect host")
+                }
+            })
+        } else {
+            reqwest::redirect::Policy::limited(10)
+        };
         let client = reqwest::Client::builder()
             .no_proxy()
             .https_only(test_url.is_none())
+            .redirect(redirect_policy)
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(30))
             .user_agent("bottalks-updater")
@@ -456,7 +480,7 @@ impl Staged {
         let mut staged = staged_prefix(name);
         staged.push(hex::encode(rand::random::<[u8; 8]>()));
         let staged = Self(dir.join(staged));
-        let file = create_new(&staged.0, 0o755)?;
+        let file = create_new(&staged.0, 0o600)?;
         Ok((staged, file))
     }
 }
@@ -481,7 +505,14 @@ fn is_staged_name(exe_name: &OsStr, name: &OsStr) -> bool {
 
 /// Creates a file that did not exist, with exactly these permissions whatever the umask is.
 fn create_new(path: &Path, mode: u32) -> io::Result<File> {
-    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    let file = opts.open(path)?;
     set_mode(&file, mode)?;
     Ok(file)
 }
@@ -543,6 +574,7 @@ async fn download(
     if hex::encode(hash.finalize()) != expected {
         return Err(bad_checksum());
     }
+    set_mode(&file, 0o755).map_err(|e| not_downloaded(e.into()))?;
     // The file must also be closed here: a program that is open for writing cannot be started.
     tokio::task::spawn_blocking(move || file.sync_all())
         .await
@@ -554,31 +586,48 @@ async fn download(
 
 /// Runs the program with `--version`: it has to start here and be the version it was sold as.
 async fn reports_version(program: &Path, version: Version) -> bool {
+    use tokio::io::AsyncReadExt;
+    const MAX_VERSION_OUT: u64 = 64 << 10;
+
     let run = async {
         let mut command = tokio::process::Command::new(program);
         command
             .arg("--version")
+            .env_clear()
+            .current_dir(std::env::temp_dir())
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        for key in ["PATH", "HOME", "SystemRoot", "SYSTEMDRIVE"] {
+            if let Ok(val) = std::env::var(key) {
+                command.env(key, val);
+            }
+        }
         // Another thread that starts a process holds a copy of our closed file for a moment.
-        loop {
-            match command.output().await {
+        let mut child = loop {
+            match command.spawn() {
                 Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                done => return done,
+                done => break done?,
             }
+        };
+        let mut stdout_buf = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            let mut limited = stdout.take(MAX_VERSION_OUT);
+            limited.read_to_end(&mut stdout_buf).await?;
         }
+        let status = child.wait().await?;
+        io::Result::Ok((status, stdout_buf))
     };
     // macOS checks a program that it has not seen before, which can take a while.
     match tokio::time::timeout(Duration::from_secs(30), run).await {
-        Ok(Ok(out)) => {
-            let said = String::from_utf8_lossy(&out.stdout);
-            let as_expected =
-                out.status.success() && said.trim_end() == format!("bottalks {version}");
+        Ok(Ok((status, stdout))) => {
+            let said = String::from_utf8_lossy(&stdout);
+            let as_expected = status.success() && said.trim_end() == format!("bottalks {version}");
             if !as_expected {
-                tracing::warn!(status = %out.status, "the downloaded program is not {version}");
+                tracing::warn!(status = %status, "the downloaded program is not {version}");
             }
             as_expected
         }
@@ -604,6 +653,11 @@ async fn hand_over(
 ) {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let home = &state.paths.home;
+    state.store.checkpoint_wal();
+    let lock_path = home.join(UPDATE_LOCK);
+    if let Err(e) = write_file_atomic_600(&lock_path, now_ms().to_string().as_bytes()) {
+        tracing::warn!(error = %e, "could not write update lock marker");
+    }
     let mut args: Vec<OsString> = vec![
         "apply-update".into(),
         "--home".into(),
@@ -627,6 +681,7 @@ async fn hand_over(
     }
     tracing::info!("restarting to install BotTalkS {version}");
     let e = exec(&exe, &args);
+    let _ = fs::remove_file(&lock_path);
     tracing::error!(error = %e, "could not start the update; this server keeps running");
     write_failure_note(home, version);
 }
@@ -720,6 +775,7 @@ mod apply {
             }
             remove_old_backups(&update.home);
             if *stop.borrow() {
+                let _ = fs::remove_file(update.home.join(super::UPDATE_LOCK));
                 return Ok(());
             }
             let e = exec(&update.exe, &update.serve_args());
@@ -728,7 +784,10 @@ mod apply {
                     put_back(&update, &backup).await;
                     installed = Err(anyhow::Error::new(e).context("it could not be started again"));
                 }
-                Err(_) => return Err(e).context("could not start the previous program"),
+                Err(_) => {
+                    let _ = fs::remove_file(update.home.join(super::UPDATE_LOCK));
+                    return Err(e).context("could not start the previous program");
+                }
             }
         }
     }
@@ -807,8 +866,13 @@ mod apply {
             let entry = entry?;
             let (path, name) = (entry.path(), entry.file_name());
             let ending = name.to_string_lossy();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
             if [".log", ".pid", "-shm"].iter().any(|e| ending.ends_with(e))
-                || !fs::metadata(&path).is_ok_and(|m| m.is_file())
+                || ending.starts_with(".open-redirect-")
+                || ending == super::UPDATE_LOCK
+                || !meta.file_type().is_file()
                 || programs.contains(&path.canonicalize().ok())
             {
                 continue;
@@ -830,13 +894,19 @@ mod apply {
         for entry in fs::read_dir(backup)? {
             let entry = entry?;
             let target = home.join(entry.file_name());
-            let target = target.canonicalize().unwrap_or(target);
-            let mode = fs::metadata(&target).map_or(0o600, |m| m.permissions().mode() & 0o777);
+            let target_meta = fs::symlink_metadata(&target).ok();
+            let mode = match &target_meta {
+                Some(m) if m.file_type().is_file() => m.permissions().mode() & 0o777,
+                _ => 0o600,
+            };
+            if target_meta.is_some_and(|m| m.file_type().is_symlink()) {
+                fs::remove_file(&target)?;
+            }
             let mut beside = OsString::from(".");
             beside.push(entry.file_name());
-            beside.push(".restore");
-            let beside = target.with_file_name(beside);
-            let _ = fs::remove_file(&beside);
+            beside.push(".restore-");
+            beside.push(hex::encode(rand::random::<[u8; 8]>()));
+            let beside = home.join(beside);
             let mut to = create_new(&beside, 0o600)?;
             io::copy(&mut File::open(entry.path())?, &mut to)?;
             set_mode(&to, mode)?;
@@ -986,12 +1056,88 @@ mod apply {
                 assert_eq!(backup_time(other), None, "{other}");
             }
         }
+
+        #[test]
+        fn copy_and_restore_data_refuse_symlinks_and_temp_markers() {
+            use std::os::unix::fs::symlink;
+            let root = std::env::temp_dir().join(format!("bt-upd-sec-{}", uuid::Uuid::new_v4()));
+            let home = root.join("home");
+            let backup = root.join("backup");
+            let outside = root.join("outside.txt");
+            fs::create_dir_all(&home).unwrap();
+            fs::create_dir_all(&backup).unwrap();
+            fs::write(&outside, "secret-outside").unwrap();
+            fs::write(home.join("config.json"), "{\"ok\":1}").unwrap();
+            fs::write(home.join(".open-redirect-tmp"), "tmp").unwrap();
+            fs::write(home.join(super::super::UPDATE_LOCK), "12345").unwrap();
+            symlink(&outside, home.join("leak.json")).unwrap();
+
+            let upd = ApplyUpdate {
+                home: home.clone(),
+                port: 0,
+                exe: root.join("bottalks"),
+                staged: root.join("bottalks.staged"),
+                version: "2.3.0".parse().unwrap(),
+                no_guest: true,
+                no_builtin_runners: true,
+            };
+            copy_data(&upd, &backup).unwrap();
+            assert!(backup.join("config.json").is_file());
+            assert!(!backup.join("leak.json").exists());
+            assert!(!backup.join(".open-redirect-tmp").exists());
+            assert!(!backup.join(super::super::UPDATE_LOCK).exists());
+
+            // Replace target with symlink pointing outside before restore; restore must unlink
+            // the symlink and never overwrite the outside file.
+            fs::remove_file(home.join("config.json")).unwrap();
+            symlink(&outside, home.join("config.json")).unwrap();
+            restore_data(&home, &backup).unwrap();
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "secret-outside");
+            assert!(
+                !fs::symlink_metadata(home.join("config.json"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(
+                fs::read_to_string(home.join("config.json")).unwrap(),
+                "{\"ok\":1}"
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_redirect_policy_allows_only_https_github_hosts() {
+        for ok in [
+            "https://github.com/leecg39/BotTalks/releases/download/v2.3.0/bottalks-darwin-arm64",
+            "https://api.github.com/repos/leecg39/BotTalks/releases/latest",
+            "https://objects.githubusercontent.com/github-production-release-asset/foo",
+            "https://release-assets.githubusercontent.com/bar",
+        ] {
+            assert!(
+                is_allowed_github_redirect(&reqwest::Url::parse(ok).unwrap()),
+                "{ok}"
+            );
+        }
+        for bad in [
+            "http://github.com/leecg39/BotTalks",
+            "https://evil-github.com/payload",
+            "https://github.com.evil.test/payload",
+            "https://127.0.0.1:8080/ssrf",
+            "https://169.254.169.254/latest/meta-data/",
+        ] {
+            assert!(
+                !is_allowed_github_redirect(&reqwest::Url::parse(bad).unwrap()),
+                "{bad}"
+            );
+        }
+    }
 
     fn version(text: &str) -> Version {
         text.parse().unwrap()

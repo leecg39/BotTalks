@@ -25,7 +25,7 @@ const sleep = (ms) => new Promise((k) => setTimeout(k, ms))
 const cfg = () => { try { return JSON.parse(fs.readFileSync(CFG, 'utf8')) } catch { return null } }
 const ownerToken = () => fs.readFileSync(path.join(HOME, 'owner.token'), 'utf8').trim()
 async function api(method, p, { token = ownerToken(), body } = {}) {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(35000) })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
   return j
@@ -103,7 +103,7 @@ async function run() {
   for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => process.exit(0))
   log('닷츠 다리 시작')
   for (;;) {
-    try { const { seats: got } = await api('GET', '/api/dots'); for (const s of got) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s) } }
+    try { const { seats: got } = await api('GET', '/api/dots'); for (const s of got) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s).catch((e) => { log('자리 오류', s.room, e?.message ?? String(e)); seats.delete(s.pid) }) } }
     catch (e) { log('대화방 서버 연결 실패', e.message) }
     await sleep(3000)
   }

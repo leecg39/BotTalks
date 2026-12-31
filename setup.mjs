@@ -83,7 +83,7 @@ export const SERVICES = {
   ...(MAC ? { 'ego-workspace': { file: 'integrations/ego-workspace.mjs', args: ['watch'], label: 'Ego Browser 자동 재연결' } } : {}),
   ...Object.fromEntries(Object.entries(BROWSER_AGENTS).map(([id, { label }]) =>
     [id, { file: 'integrations/browser-agent-bridge.mjs', args: ['run', id], label }])),
-  toolbridge: { file: 'tool-bridge.mjs', args: ['run'], label: '도구 다리' },   // Claude Code·Codex·Gemini를 초대 목록에 띄우고 차례마다 돌린다(12-02)
+  toolbridge: { file: 'tool-bridge.mjs', args: ['run'], pidFile: 'tool-bridge.pid', label: '도구 다리' },   // Claude Code·Codex·Gemini를 초대 목록에 띄우고 차례마다 돌린다(12-02)
 }
 const prefix = () => settings().servicePrefix || 'com.aigit.'   // 서비스 이름 앞부분(만든 사람 PC는 옛 이름 com.lean.agenttalk- 를 설정으로 씀)
 const label = (k) => prefix() + (k === 'server' ? 'server' : k + '-bridge')
@@ -172,8 +172,23 @@ const startupDir = () => path.join(process.env.APPDATA || path.join(os.homedir()
 const vbsPath = (k) => path.join(startupDir(), `${label(k)}.vbs`)
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const sd = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`   // systemd 값(검수 낮음 2)
+const assertNoControl = (val, labelName) => {
+  if (/[\r\n\0]/.test(String(val))) throw new Error(`${labelName}에 제어 문자가 포함되어 서비스 등록을 거부했습니다.`)
+}
 function install(k) {
   const s = SERVICES[k], argv = [NODE, path.join(DIR, s.file), ...s.args], log = path.join(HOME, `${k === 'server' ? 'server' : k + '-bridge'}.out`)
+  const svcLabel = label(k), pathEnv = envPath()
+  assertNoControl(svcLabel, '서비스 이름')
+  if (/[\\/]|\.\./.test(svcLabel)) throw new Error('서비스 이름에 허용되지 않은 문자가 포함되어 있습니다.')
+  assertNoControl(pathEnv, 'PATH')
+  assertNoControl(DIR, '작업 폴더')
+  assertNoControl(log, '로그 경로')
+  for (const a of argv) assertNoControl(a, '실행 인자')
+  const extras = extraEnv()
+  for (const [n, v] of Object.entries(extras)) {
+    assertNoControl(n, '환경 변수 이름')
+    assertNoControl(v, `환경 변수 ${n}`)
+  }
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 })
   if (MAC) {
     const p = plistPath(k); fs.mkdirSync(path.dirname(p), { recursive: true })
@@ -181,10 +196,10 @@ function install(k) {
     fs.writeFileSync(p, `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
- <key>Label</key><string>${xml(label(k))}</string>
+ <key>Label</key><string>${xml(svcLabel)}</string>
  <key>ProgramArguments</key><array>${argv.map((a) => `<string>${xml(a)}</string>`).join('')}</array>
  <key>WorkingDirectory</key><string>${xml(DIR)}</string>
- <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(envPath())}</string>${Object.entries(extraEnv()).map(([n, v]) => `<key>${n}</key><string>${xml(v)}</string>`).join('')}</dict>
+ <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(pathEnv)}</string>${Object.entries(extras).map(([n, v]) => `<key>${xml(n)}</key><string>${xml(v)}</string>`).join('')}</dict>
  <key>RunAtLoad</key><true/>
  <key>KeepAlive</key>${k === 'server' ? '<dict><key>SuccessfulExit</key><false/></dict>' : '<true/>'}
  <key>ThrottleInterval</key><integer>30</integer>
@@ -193,21 +208,21 @@ function install(k) {
 </dict></plist>
 `)
     const uid = process.getuid()
-    spawnSync('launchctl', ['bootout', `gui/${uid}/${label(k)}`], { stdio: 'ignore' })
+    spawnSync('launchctl', ['bootout', `gui/${uid}/${svcLabel}`], { stdio: 'ignore' })
     const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, p], { encoding: 'utf8' })
     if (r.status !== 0) throw new Error(`${s.label} 자동 실행 등록 실패: ${(r.stderr || '').trim()}`)
   } else if (WIN) {   // 검수 중간 3: 작업 스케줄러(관리자 권한·콘솔 창) 대신 시작프로그램 폴더의 숨은 실행
     fs.mkdirSync(startupDir(), { recursive: true })
-    const q = (a) => `""${a}""`, env = Object.entries(extraEnv()).map(([n, v]) => `sh.Environment("Process")("${n}") = "${v.replace(/"/g, '""')}"\r\n`).join('')
+    const q = (a) => `""${String(a).replace(/"/g, '""')}""`, env = Object.entries(extras).map(([n, v]) => `sh.Environment("Process")("${n}") = "${String(v).replace(/"/g, '""')}"\r\n`).join('')
     // Windows Script Host uses the BOM to read non-ASCII profile and installation paths.
     fs.writeFileSync(vbsPath(k), `\uFEFFSet sh = CreateObject("WScript.Shell")\r\n${env}sh.CurrentDirectory = "${DIR.replace(/"/g, '""')}"\r\nsh.Run "${argv.map(q).join(' ')}", 0, False\r\n`, 'utf16le')
     remove(k, { keepFile: true })
     spawnSync('wscript', [vbsPath(k)], { stdio: 'ignore', windowsHide: true })
   } else {
     const p = unitPath(k); fs.mkdirSync(path.dirname(p), { recursive: true })
-    fs.writeFileSync(p, `[Unit]\nDescription=BotTalks ${k}\n\n[Service]\nExecStart=${argv.map(sd).join(' ')}\nWorkingDirectory=${sd(DIR)}\nEnvironment=${sd('PATH=' + envPath())}\n${Object.entries(extraEnv()).map(([n, v]) => `Environment=${sd(n + '=' + v)}\n`).join('')}Restart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n`)
+    fs.writeFileSync(p, `[Unit]\nDescription=BotTalks ${k}\n\n[Service]\nExecStart=${argv.map(sd).join(' ')}\nWorkingDirectory=${sd(DIR)}\nEnvironment=${sd('PATH=' + pathEnv)}\n${Object.entries(extras).map(([n, v]) => `Environment=${sd(n + '=' + v)}\n`).join('')}Restart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n`)
     spawnSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' })
-    const r = spawnSync('systemctl', ['--user', 'enable', '--now', label(k)], { encoding: 'utf8' })
+    const r = spawnSync('systemctl', ['--user', 'enable', '--now', svcLabel], { encoding: 'utf8' })
     if (r.status !== 0) throw new Error(`${s.label} systemd 등록 실패: ${(r.stderr || '').trim()}`)
   }
 }
@@ -220,7 +235,7 @@ function remove(k, { keepFile = false } = {}) {
   } else { spawnSync('systemctl', ['--user', 'disable', '--now', label(k)], { stdio: 'ignore' }); fs.rmSync(unitPath(k), { force: true }) }
 }
 export function installed(k) { return fs.existsSync(MAC ? plistPath(k) : WIN ? vbsPath(k) : unitPath(k)) }
-const livePid = (k, opts) => bridgePid(path.join(HOME, k === 'server' ? 'server.pid' : `${k}-bridge.pid`), [path.basename(SERVICES[k].file), ...SERVICES[k].args].join(' '), opts)
+const livePid = (k, opts) => bridgePid(path.join(HOME, SERVICES[k].pidFile || (k === 'server' ? 'server.pid' : `${k}-bridge.pid`)), [path.basename(SERVICES[k].file), ...SERVICES[k].args].join(' '), opts)
 const running = (k) => !!livePid(k)
 export async function hello() { try { const r = await fetch(`http://127.0.0.1:${PORT}/api/hello`, { signal: AbortSignal.timeout(2000) }); const j = await r.json(); return j.app === 'agenttalk' ? j : null } catch { return null } }
 const serverUp = async () => !!(await hello())

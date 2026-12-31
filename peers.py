@@ -58,17 +58,24 @@ if "--remote" in sys.argv[1:]:
         ob_dirs.append(os.path.join(os.environ["APPDATA"], "OpenBot", "automation"))
     def find_avatar_sig(auto_dir, aid):
         try:
-            av_dir = os.path.join(os.path.dirname(auto_dir), "avatars", "agents", aid)
-            if not os.path.isdir(av_dir):
+            import re as _re, stat as _stat
+            if not isinstance(aid, str) or not _re.match(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$', aid) or ".." in aid:
+                return None
+            av_root = os.path.realpath(os.path.join(os.path.dirname(auto_dir), "avatars", "agents"))
+            av_dir = os.path.join(av_root, aid)
+            if os.path.islink(av_dir) or not os.path.isdir(av_dir):
+                return None
+            real_ad = os.path.realpath(av_dir)
+            if os.path.commonpath([av_root, real_ad]) != av_root or real_ad == av_root:
                 return None
             best = None
-            for fn in os.listdir(av_dir):
+            for fn in os.listdir(real_ad):
                 low = fn.lower()
                 if not (low.endswith(".png") or low.endswith(".jpg") or low.endswith(".jpeg") or low.endswith(".webp")):
                     continue
-                fp = os.path.join(av_dir, fn)
-                st = os.stat(fp)
-                if not os.path.isfile(fp) or st.st_size <= 0 or st.st_size > 1500000:
+                fp = os.path.join(real_ad, fn)
+                st = os.lstat(fp)
+                if not _stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 1500000:
                     continue
                 cand = (st.st_mtime, fn, st.st_size)
                 if best is None or cand[0] > best[0]:
@@ -79,6 +86,26 @@ if "--remote" in sys.argv[1:]:
             pass
         return None
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    def _safe_loopback_url(raw_url):
+        import urllib.parse as _up
+        try:
+            p = _up.urlsplit(raw_url)
+            if p.scheme != "http" or p.username is not None or p.password is not None:
+                return None
+            host = (p.hostname or "").lower()
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                return None
+            port = p.port or 80
+            if not (1 <= port <= 65535):
+                return None
+            return f"http://{p.netloc}{p.path.rstrip('/')}"
+        except Exception:
+            return None
+
     def fetch_ob_agents(auto_dir):
         url_p, tok_p = os.path.join(auto_dir, "url"), os.path.join(auto_dir, "token")
         if not (os.path.isfile(url_p) and os.path.isfile(tok_p)):
@@ -87,14 +114,16 @@ if "--remote" in sys.argv[1:]:
             ob_url = uf.read().strip()
         with open(tok_p, "r", encoding="utf-8") as tf:
             ob_tok = tf.read().strip()
-        if not ob_url or not ob_tok:
+        clean_url = _safe_loopback_url(ob_url)
+        if not clean_url or not ob_tok:
             return None
         req = urllib.request.Request(
-            ob_url.rstrip("/") + "/v1/agents",
+            clean_url + "/v1/agents",
             headers={"Authorization": "Bearer " + ob_tok},
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=4) as resp:
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(req, timeout=4) as resp:
             agents = json.loads(resp.read().decode("utf-8"))
         found = []
         if isinstance(agents, list):
@@ -130,24 +159,33 @@ if "--remote" in sys.argv[1:]:
         try:
             svc_auto = os.path.join(svc_root, ".config", "OpenBot", "automation")
             helper = (
-                "import json,os,sys,urllib.request\n"
+                "import json,os,re,stat,sys,urllib.parse,urllib.request\n"
+                "class NR(urllib.request.HTTPRedirectHandler):\n"
+                " def redirect_request(self,req,fp,code,msg,headers,newurl): return None\n"
                 "d=sys.argv[1]\n"
                 "u=open(os.path.join(d,'url'),encoding='utf-8').read().strip()\n"
                 "t=open(os.path.join(d,'token'),encoding='utf-8').read().strip()\n"
-                "req=urllib.request.Request(u.rstrip('/')+'/v1/agents',headers={'Authorization':'Bearer '+t},method='GET')\n"
-                "agents=json.loads(urllib.request.urlopen(req,timeout=4).read().decode('utf-8'))\n"
-                "av_root=os.path.join(os.path.dirname(d),'avatars','agents')\n"
+                "p=urllib.parse.urlsplit(u)\n"
+                "if p.scheme!='http' or p.username is not None or p.password is not None or (p.hostname or '').lower() not in ('127.0.0.1','localhost','::1') or not (1<=(p.port or 80)<=65535): sys.exit(1)\n"
+                "cu=f'http://{p.netloc}{p.path.rstrip(\"/\")}'\n"
+                "req=urllib.request.Request(cu+'/v1/agents',headers={'Authorization':'Bearer '+t},method='GET')\n"
+                "agents=json.loads(urllib.request.build_opener(NR()).open(req,timeout=4).read().decode('utf-8'))\n"
+                "av_root=os.path.realpath(os.path.join(os.path.dirname(d),'avatars','agents'))\n"
+                "safe_re=re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$')\n"
                 "def av_sig(aid):\n"
+                " if not isinstance(aid,str) or not safe_re.match(aid) or '..' in aid: return None\n"
                 " ad=os.path.join(av_root,aid)\n"
-                " if not os.path.isdir(ad): return None\n"
+                " if os.path.islink(ad) or not os.path.isdir(ad): return None\n"
+                " rad=os.path.realpath(ad)\n"
+                " if os.path.commonpath([av_root,rad])!=av_root or rad==av_root: return None\n"
                 " best=None\n"
-                " for fn in os.listdir(ad):\n"
+                " for fn in os.listdir(rad):\n"
                 "  lo=fn.lower()\n"
                 "  if not (lo.endswith('.png') or lo.endswith('.jpg') or lo.endswith('.jpeg') or lo.endswith('.webp')): continue\n"
-                "  fp=os.path.join(ad,fn)\n"
+                "  fp=os.path.join(rad,fn)\n"
                 "  try:\n"
-                "   st=os.stat(fp)\n"
-                "   if os.path.isfile(fp) and 0<st.st_size<=1500000 and (best is None or st.st_mtime>best[0]): best=(st.st_mtime,fn,st.st_size)\n"
+                "   st=os.lstat(fp)\n"
+                "   if stat.S_ISREG(st.st_mode) and 0<st.st_size<=1500000 and (best is None or st.st_mtime>best[0]): best=(st.st_mtime,fn,st.st_size)\n"
                 "  except Exception: pass\n"
                 " return f'{best[1]}:{best[2]}:{int(best[0])}' if best else None\n"
                 "out=[]\n"

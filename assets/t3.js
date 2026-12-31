@@ -374,7 +374,7 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
       status.dataset.state = link.status
       card.append(status, E('b','',link.title))
       if (link.checkedAt) card.append(E('small','',w.checked + ' ' + new Date(link.checkedAt).toLocaleString(region())))
-      if (link.id && link.url?.endsWith('/' + link.id) && /^https:\/\/app\.t3\.codes\/threads\/[\w-]+\/[\w-]+$/.test(link.url)) {
+      if (link.id && link.url?.endsWith('/' + encodeURIComponent(link.id)) && /^https:\/\/app\.t3\.codes\/threads\/[\w-]+\/[\w%-]+$/.test(link.url)) {
         const a = external(link.url)
         a.textContent = w.open + ' ↗'
         card.append(a)

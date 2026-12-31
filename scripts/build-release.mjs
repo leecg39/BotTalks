@@ -130,7 +130,7 @@ try {
   const format = execFileSync('tar', ['--version'], { encoding: 'utf8' })
   const isBsdTar = /bsdtar/i.test(format)
   const tarFlags = isBsdTar
-    ? ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root']
+    ? ['--no-xattrs', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root']
     : ['--sort=name', '--owner=0', '--group=0', '--numeric-owner']
   const temporaryArchive = path.join(staging, archiveName)
   execFileSync('tar', ['-czf', temporaryArchive, ...tarFlags, '-C', staging, prefix], {

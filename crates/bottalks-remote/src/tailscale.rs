@@ -587,11 +587,7 @@ pub fn qr_svg(text: &str) -> Result<String, String> {
         .build())
 }
 
-pub async fn add_peer(
-    home: &Path,
-    dns: &str,
-    label: Option<&str>,
-) -> Result<Option<MachineConfig>, String> {
+pub async fn probe_peer_ssh(dns: &str) -> Result<String, String> {
     let dns = dns.trim();
     if !dns_re().is_match(dns) {
         return Err("기기 주소가 올바르지 않습니다".to_string());
@@ -624,6 +620,18 @@ pub async fn add_peer(
         return Err(format!(
             "SSH로 들어가지 못했습니다. 그 PC에서 원격 로그인(SSH)을 켜고, 이 PC의 SSH 키를 등록해 주세요. ({tail})"
         ));
+    }
+    Ok(dns.to_string())
+}
+
+pub fn persist_peer_config(
+    home: &Path,
+    dns: &str,
+    label: Option<&str>,
+) -> Result<Option<MachineConfig>, String> {
+    let dns = dns.trim();
+    if !dns_re().is_match(dns) {
+        return Err("기기 주소가 올바르지 않습니다".to_string());
     }
 
     let cfg_path = home.join("config.json");
@@ -673,6 +681,15 @@ pub async fn add_peer(
     cfg.machines.push(machine.clone());
     save_config(home, &cfg).map_err(|e| e.to_string())?;
     Ok(Some(machine))
+}
+
+pub async fn add_peer(
+    home: &Path,
+    dns: &str,
+    label: Option<&str>,
+) -> Result<Option<MachineConfig>, String> {
+    let validated = probe_peer_ssh(dns).await?;
+    persist_peer_config(home, &validated, label)
 }
 
 pub fn remove_peer(home: &Path, dns: Option<&str>, id: Option<&str>) -> Result<bool, String> {

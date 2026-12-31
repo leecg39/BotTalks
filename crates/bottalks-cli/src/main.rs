@@ -36,7 +36,7 @@ struct Cli {
     home: Option<PathBuf>,
 
     /// 서버 포트 (기본: 49610 또는 AGENTTALK_PORT)
-    #[arg(long, global = true)]
+    #[arg(long, global = true, value_parser = clap::value_parser!(u16).range(1..=65500))]
     port: Option<u16>,
 
     #[command(subcommand)]

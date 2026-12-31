@@ -191,6 +191,16 @@ fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
+/// T3 names threads and runs itself, for example `mcp:launch:<hash>` and
+/// `run:thread:mcp%3Alaunch%3A<hash>:ordinal:1`.
+fn valid_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 500
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:%".contains(&b))
+}
+
 /// A prompt or a message that T3 may get from here.
 pub fn valid_text(text: &str) -> bool {
     !text.trim().is_empty() && text.chars().count() <= MAX_TEXT
@@ -199,12 +209,14 @@ pub fn valid_text(text: &str) -> bool {
 fn thread_url(link: &str, id: &str) -> Option<String> {
     let u = Url::parse(link).ok()?;
     let p: Vec<_> = u.path_segments()?.collect();
+    // T3 escapes the name in a web link, but not in its own scheme.
+    let name = id.replace('%', "%25").replace(':', "%3A");
     let env = match (u.scheme(), u.host_str(), p.as_slice()) {
         ("t3-thread", Some("v2"), [env, t]) if *t == id => env,
-        ("https", Some("app.t3.codes"), ["threads", env, t]) if *t == id => env,
+        ("https", Some("app.t3.codes"), ["threads", env, t]) if *t == name => env,
         _ => return None,
     };
-    valid_id(env).then(|| format!("https://app.t3.codes/threads/{env}/{id}"))
+    valid_id(env).then(|| format!("https://app.t3.codes/threads/{env}/{name}"))
 }
 
 fn status(v: &Value) -> Status {
@@ -224,13 +236,13 @@ fn status(v: &Value) -> Status {
 }
 
 fn run_id(v: &Value) -> Option<String> {
-    v.as_str().filter(|s| valid_id(s)).map(str::to_owned)
+    v.as_str().filter(|s| valid_name(s)).map(str::to_owned)
 }
 
 fn parse_thread(v: &Value, project: &str) -> Result<Thread, String> {
     let id = v["threadId"]
         .as_str()
-        .filter(|x| valid_id(x))
+        .filter(|x| valid_name(x))
         .ok_or(INVALID)?;
     if v["projectId"] != project {
         return Err("허용된 T3 프로젝트가 아닙니다.".into());
@@ -355,6 +367,7 @@ impl Connector {
             return Ok(Value::Null);
         }
         let mut buf = Vec::new();
+        let mut sse_cursor = 0usize;
         let stream = response
             .headers()
             .get("content-type")
@@ -365,11 +378,13 @@ impl Connector {
                     .is_some_and(|p| p.eq_ignore_ascii_case("text/event-stream"))
             });
         while let Some(chunk) = response.chunk().await.map_err(broken)? {
-            if buf.len() + chunk.len() > MAX_BODY {
+            if buf.len().saturating_add(chunk.len()) > MAX_BODY {
                 return Err(Fault::Invalid);
             }
             buf.extend_from_slice(&chunk);
-            if stream && let Some(reply) = stream_reply(&buf, &body["id"]) {
+            if stream
+                && let Some(reply) = stream_reply_incremental(&buf, &mut sse_cursor, &body["id"])
+            {
                 return reply;
             }
         }
@@ -449,7 +464,7 @@ impl Connector {
     /// Gives a thread one more message without interrupting it. T3 keeps one message for all tries,
     /// because they have the same `request` and text.
     pub async fn send(&self, thread: &str, text: &str, request: &str) -> Result<Sent, SendError> {
-        if !self.write || !valid_id(thread) || !valid_text(text) {
+        if !self.write || !valid_name(thread) || !valid_text(text) {
             return Err(SendError::NotSent(CHECK_INPUT));
         }
         let access = self.auth.access().await.ok_or(SendError::NotSent(AUTH))?;
@@ -522,7 +537,7 @@ impl Connector {
         limit: usize,
         chars: usize,
     ) -> Result<(Value, Thread), String> {
-        if !valid_id(id) {
+        if !valid_name(id) {
             return Err(INVALID.into());
         }
         let res = self
@@ -586,11 +601,48 @@ fn rpc_result(mut reply: Value, id: &Value) -> Result<Value, Fault> {
     Ok(reply["result"].take())
 }
 
-fn stream_reply(data: &[u8], id: &Value) -> Option<Result<Value, Fault>> {
-    let input = std::str::from_utf8(data).ok()?;
-    let normalized = input.replace("\r\n", "\n");
-    let end = normalized.rfind("\n\n")?;
-    for block in normalized[..end].split("\n\n") {
+fn next_sse_frame(data: &[u8], cursor: &mut usize) -> Option<(usize, usize)> {
+    let slice = data.get(*cursor..)?;
+    let mut i = 0;
+    while i < slice.len() {
+        if slice[i] == b'\n' {
+            if i + 1 < slice.len() && slice[i + 1] == b'\n' {
+                let start = *cursor;
+                let end = start + i;
+                *cursor = end + 2;
+                return Some((start, end));
+            }
+            if i + 2 < slice.len() && slice[i + 1] == b'\r' && slice[i + 2] == b'\n' {
+                let start = *cursor;
+                let end = start + i;
+                *cursor = end + 3;
+                return Some((start, end));
+            }
+        } else if slice[i] == b'\r'
+            && i + 3 < slice.len()
+            && slice[i + 1] == b'\n'
+            && slice[i + 2] == b'\r'
+            && slice[i + 3] == b'\n'
+        {
+            let start = *cursor;
+            let end = start + i;
+            *cursor = end + 4;
+            return Some((start, end));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn stream_reply_incremental(
+    data: &[u8],
+    cursor: &mut usize,
+    id: &Value,
+) -> Option<Result<Value, Fault>> {
+    while let Some((start, end)) = next_sse_frame(data, cursor) {
+        let Ok(block) = std::str::from_utf8(&data[start..end]) else {
+            continue;
+        };
         let mut payload = String::new();
         for line in block.lines() {
             if let Some(rest) = line.strip_prefix("data:") {
@@ -616,6 +668,12 @@ fn stream_reply(data: &[u8], id: &Value) -> Option<Result<Value, Fault>> {
 }
 
 #[cfg(test)]
+fn stream_reply(data: &[u8], id: &Value) -> Option<Result<Value, Fault>> {
+    let mut cursor = 0;
+    stream_reply_incremental(data, &mut cursor, id)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -637,6 +695,23 @@ mod tests {
         assert!(thread_url("https://evil.invalid/threads/env/th", "th").is_none());
         assert!(thread_url("t3-thread://v2/env/another", "th").is_none());
         assert!(Connector::new(9, "bad?a", true).is_err());
+    }
+    #[test]
+    fn names_that_t3_makes_are_accepted_and_escaped_in_links() {
+        // As T3 0.1.18 answered.
+        let id = "mcp:launch:da9905159ff5c661";
+        let link = "https://app.t3.codes/threads/20040758-b7ea/mcp%3Alaunch%3Ada9905159ff5c661";
+        let run = "run:thread:mcp%3Alaunch%3Ada9905159ff5c661:ordinal:1";
+        let row = json!({"projectId":"alpha","threadId":id,"link":link,"latestRunId":run});
+        let t = parse_thread(&row, "alpha").unwrap();
+        assert_eq!((t.id.as_str(), t.run_id.as_deref()), (id, Some(run)));
+        assert_eq!(t.url.as_deref(), Some(link));
+        let own = format!("t3-thread://v2/20040758-b7ea/{id}");
+        assert_eq!(thread_url(&own, id).as_deref(), Some(link));
+        assert!(thread_url(link, "mcp:launch:another").is_none());
+        for bad in ["", "a/b", "a?b", "a#b", "a b", "a\\b", "가", ".."] {
+            assert!(!valid_name(bad), "{bad}");
+        }
     }
     #[test]
     fn a_thread_with_more_rights_than_ours_is_marked() {
@@ -705,5 +780,17 @@ mod tests {
         );
         let rpc_err = b"data: {\"id\":null,\"error\":{\"code\":-32600,\"message\":\"denied\"}}\n\n";
         assert!(stream_reply(rpc_err, &json!(2)).unwrap().is_err());
+
+        // Incremental SSE parsing handles split multibyte UTF-8 in trailing incomplete frames.
+        let mut buf = Vec::new();
+        let mut cursor = 0;
+        buf.extend_from_slice(b"data: {\"id\":99,\"result\":{\"ok\":true}}\n\ndata: ");
+        buf.push(0xEC); // Incomplete leading byte of Korean UTF-8 character in next event
+        assert_eq!(
+            stream_reply_incremental(&buf, &mut cursor, &json!(99))
+                .unwrap()
+                .unwrap()["ok"],
+            true
+        );
     }
 }

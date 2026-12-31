@@ -9,6 +9,7 @@ async function post(seat, act, body) {
     method: 'POST',
     headers: { 'x-agenttalk': seat.token, 'content-type': 'application/json' },
     body: JSON.stringify({ ...body, req: crypto.randomUUID() }),
+    signal: AbortSignal.timeout(35000),
   })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { status: r.status })
@@ -17,8 +18,15 @@ async function post(seat, act, body) {
 // seat: {room, token}. job: 답 약속 {text, failed, src}. 글이 없으면 넘기고, failed이거나 약속이 깨지면 실패로 알린다.
 export async function finishTurn(seat, { job, replyMs, progress, log }) {
   const end = job.then(
-    (r) => ({ failed: r?.failed, src: r?.src, text: String(r?.text || '').trim() }),
-    (e) => ({ failed: true, text: `답하지 못했습니다(${e.message})` }),
+    (r) => {
+      const text = String(r?.text || '').trim()
+      return {
+        ...(r?.failed ? { failed: true } : {}),
+        ...(r?.src !== undefined ? { src: r.src } : {}),
+        text: r?.failed && !text ? '답하지 못했습니다' : text,
+      }
+    },
+    (e) => ({ failed: true, text: `답하지 못했습니다(${e?.message ?? String(e)})` }),
   ).then((r) => (r.text.length > MAX_OUT ? { ...r, text: r.text.slice(0, MAX_OUT) + '…' } : r))
   const deliver = async (act, r) => {
     await post(seat, act, r)

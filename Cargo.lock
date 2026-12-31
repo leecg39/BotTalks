@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "bottalks-t3"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "rand 0.8.8",

@@ -37,6 +37,7 @@ dialog.dc { width:min(960px,calc(100vw - 32px)); height:min(740px,calc(100dvh - 
 .dc-row + .dc-row { border-top:1px solid var(--line) }
 .dc-info { flex:1 1 175px; min-width:0; overflow-wrap:anywhere }
 .dc-info strong { font-weight:620 }
+.dc-row a { color:var(--ring); font-size:13px }
 .dc-row code { font-size:13px; unicode-bidi:plaintext }
 .dc-badge { display:inline-block; padding:3px 8px; background:var(--sec); border-radius:6px; font-size:12px; font-weight:600; color:var(--secfg) }
 .dc-warn { color:var(--err); background:color-mix(in srgb,var(--err) 10%,var(--card)) }

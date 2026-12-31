@@ -58,7 +58,7 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
     const title = el('h2','',tr('개발센터','Development center'))
     title.id = 'dc-title'
     const project = muted('')
-    const reload = button(tr('분석 시작','Run analysis'), () => load('overview',{unitCost:session.unitCost}), 'dc-primary')
+    const reload = button(tr('분석 시작','Run analysis'), () => load('analyze',{unitCost:session.unitCost}), 'dc-primary')
     const exit = button(icon('M6 6l12 12M18 6L6 18'),close,'dc-close')
     exit.setAttribute('aria-label',tr('닫기','Close'))
     const top = el('div','dc-top',el('div','dc-info',title,project),reload,exit)
@@ -124,19 +124,24 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
     s.busy = true
     s.reload.disabled = true
     s.body.inert = s.nav.inert = true
-    notice(tr('불러오는 중…','Loading…'))
+    notice(action === 'analyze' ? tr('T3 작업과 코드를 확인하는 중…','Checking T3 tasks and the code…') : tr('불러오는 중…','Loading…'))
     try {
       const data = await api('t3/center',{action,...args})
       if (session !== s) return
       if (action === 'github') s.preview = {revision:s.previewFor,data}
-      else if (action === 'audit') s.audit = data
+      else if (action === 'audit') { s.audit = data; s.auditError = null }
       else {
-        if (s.report?.project !== data.project || action === 'overview') s.audit = null
+        if (s.report?.project !== data.project) s.audit = s.scan = s.auditError = null
         s.report = data
         s.unitCost = args.unitCost
+        if (action === 'analyze') {
+          Object.assign(s,{scan:data.scan,audit:data.audit,auditError:data.auditError,page:'tasks',filter:'all'})
+        }
       }
       render()
-      notice(action === 'review' ? tr('봇톡스에 결정을 기록했습니다.','Decision saved in BotTalks.') : '')
+      if (action === 'analyze') s.body.scrollTop = 0
+      notice(action === 'review' ? tr('봇톡스에 결정을 기록했습니다.','Decision saved in BotTalks.')
+        : action === 'analyze' ? tr('분석을 마쳤습니다. 확인할 일 ','Analysis finished. To check: ') + number(todo().length) + tr('건','') : '')
     } catch (err) {
       if (session !== s) return
       notice(err.message || tr('분석 시작을 눌러 다시 시도하세요.','Run analysis to retry.'), true)
@@ -164,6 +169,14 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
     openTask(task.room,task.n,draft)
   }
   const jump = task => button(tr('원글 열기','Open message'),() => original(task))
+  function inT3(url) {
+    if (typeof url !== 'string' || !/^https:\/\/app\.t3\.codes\/threads\/[\w-]+\/[\w%-]+$/.test(url)) return null
+    const link = el('a','',tr('T3에서 열기','View in T3'))
+    link.href = url
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    return link
+  }
   function metrics(items) {
     const grid = el('div','dc-metrics')
     for (const [name,value,select,selected] of items) {
@@ -174,8 +187,59 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
     }
     return grid
   }
+  // What only the owner can do next, the most urgent first.
+  function todo() {
+    const {report,audit,auditError} = session
+    const review = task => button(isPending(task) ? tr('검토','Review') : tr('승인 관리','Approvals'),() => navigate('approvals',task))
+    const kinds = [
+      [task => task.status === 'needs_input',tr('T3가 허락이나 답을 기다립니다. T3에서 확인하세요.','T3 is waiting for your permission or answer.')],
+      [task => task.status === 'failed',tr('작업이 실패했습니다. T3에서 이유를 확인하세요.','The task failed. See why in T3.')],
+      [task => task.status === 'starting',tr('시작됐는지 알 수 없습니다. 원글의 개발 탭에서 확인하세요.','The launch is uncertain. Check the message’s Develop tab.')],
+      [isPending,tr('작업이 끝났습니다. 결과를 검토하세요.','The task is done. Review the result.'),review],
+      [isReviewed,tr('검토가 끝났습니다. 승인할지 정하세요.','Reviewed. Decide on the approval.'),review],
+    ]
+    const items = kinds.flatMap(([test,text,action]) => report.tasks.filter(test).map(task => {
+      const ext = !action && task.url ? inT3(task.url) : null
+      return row(info(label(task),text),...(action ? [action(task)] : ext ? [ext] : []),jump(task))
+    }))
+    const failing = report.tasks.flatMap(task => task.checks).filter(c => !c.recovered).length
+    if (failing) items.push(row(info(tr('반복 실패 ','Repeated failures: ') + number(failing) + tr('건',''),tr('같은 실패가 이어지고 있습니다.','The same failure keeps happening.')),
+      button(tr('자동 평가','Evaluation'),() => navigate('evaluation'))))
+    const warnings = audit?.findings.filter(f => f.level === 'warn').length
+    if (warnings || auditError) items.push(row(info(auditError ? tr('코드 감사를 하지 못했습니다','The code audit did not run') : tr('코드에서 확인할 점 ','Code findings: ') + number(warnings) + tr('건',''),
+      auditError || audit.findings.find(f => f.level === 'warn').message),button(tr('코드 감사','Code audit'),() => navigate('audit'))))
+    return items
+  }
+  function results() {
+    const {body,scan,report,words} = session
+    body.append(heading(tr('분석 결과','Analysis') + ' · ' + when(scan.at)))
+    if (scan.error) {
+      body.append(muted([tr('T3의 최신 상태를 모두 확인하지 못해 저장된 기록으로 분석했습니다.','T3 could not be read completely, so this uses the saved records.'),scan.error,
+        report.project && report.mode === 'offline' ? tr('원글을 열고 개발 탭에서 연결할 수 있습니다.','Open a message and connect in Develop.') : ''].filter(Boolean).join(' ')))
+    }
+    if (!scan.error || scan.checked) {
+      body.append(muted([
+        tr('T3에서 확인한 작업 ','Tasks checked in T3: ') + number(scan.checked) + tr('건',''),
+        tr('상태가 바뀐 작업 ','Changed: ') + number(scan.changed) + tr('건',''),
+        scan.found ? tr('시작을 확인해 다시 연결한 작업 ','Launches found and linked: ') + number(scan.found) + tr('건','') : '',
+        scan.missing ? tr('T3 최근 목록에 없는 작업 ','Not in T3’s recent list: ') + number(scan.missing) + tr('건 (원글에서 새로고침하세요)',' (refresh in the message)') : '',
+      ].filter(Boolean).join(' · ')))
+    }
+    const items = todo()
+    body.append(items.length ? group(...items) : empty(tr('지금 확인할 일이 없습니다.','Nothing needs your attention now.')))
+    if (!scan.othersTotal) return
+    const rest = scan.othersTotal - scan.others.length
+    body.append(el('details','dc-info',
+      el('summary','',tr('봇톡스에 연결되지 않은 T3 작업 ','T3 tasks not linked here: ') + number(scan.othersTotal) + tr('건','')),
+      group(...scan.others.map(o => {
+        const ext = o.url ? inT3(o.url) : null
+        return row(info(o.title,words[o.status] || words.unknown),...(ext ? [ext] : []))
+      })),
+      muted((rest ? tr('외 ','And ') + number(rest) + tr('건. ',' more. ') : '') + tr('원글의 개발 탭에서 기존 작업 찾기로 연결할 수 있습니다.','Link one from a message’s Develop tab.'))))
+  }
   function tasks() {
-    const {body,words,report,filter} = session
+    const {body,words,report,filter,scan} = session
+    if (scan && filter === 'all') results()
     const filters = {
       current:[tr('진행 작업','In progress'),isCurrent],
       pending:[words.pending,isPending],
@@ -409,13 +473,8 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
         const closed = r.decision === 'rejected' && r.status !== 'done'
         const section = info(label(task) + ' · ' + r.title,(closed ? tr('추적 종료됨','Closed') : words[r.status]) + ' · ' + when(r.checkedAt || r.started))
         const item = row(section)
-        if (r.url) {
-          const link = el('a','',tr('T3에서 열기','View in T3'))
-          link.href = r.url
-          link.target = '_blank'
-          link.rel = 'noopener noreferrer'
-          item.append(link)
-        }
+        const ext = r.url ? inT3(r.url) : null
+        if (ext) item.append(ext)
         section.append(muted('BotTalks · ' + r.request.slice(0,8)))
         if (r.status === 'starting' && !closed) section.append(muted(tr('실행 여부가 불확실해 다시 시작하지 않습니다. 기존 요청을 확인하세요.','Launch uncertain. Check the existing request.')))
         if (r.status === 'done') {

@@ -142,7 +142,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 @media(hover:none){.more{opacity:1}}
 </style>
 <link rel="stylesheet" href="assets/bottalks.css?v=22">
-<link rel="stylesheet" href="assets/dev-center.css?v=5">
+<link rel="stylesheet" href="assets/dev-center.css?v=6">
 </head>
 <body>
 <div class="xmas-titlebar" id="xmas-titlebar">
@@ -301,8 +301,8 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 <script src="assets/roomscheduler.js?v=2"></script>
 <script src="assets/chatscroll.js?v=2"></script>
 <script src="assets/agentation.js?v=3"></script>
-<script src="assets/t3.js?v=5"></script>
-<script src="assets/dev-center.js?v=6"></script>
+<script src="assets/t3.js?v=6"></script>
+<script src="assets/dev-center.js?v=8"></script>
 <script src="assets/campfire.js?v=11"></script>
 <script>
 // ---- 언어: 오르카 설정(패널) 또는 브라우저 언어를 따른다 ----
@@ -341,9 +341,9 @@ window.addEventListener('appinstalled',()=>{INSTALL_PROMPT=null;if(setOpen())dra
 async function triggerPwaInstall(){const p=INSTALL_PROMPT;if(!p)return;INSTALL_PROMPT=null;drawSet();try{await p.prompt();await p.userChoice}catch{}}
 async function api(p,b,{signal}={}){if(PANEL){const r=await orca.plugin.request('at',b===undefined?{path:p}:{path:p,body:b});if(!r.ok)throw Error(r.data&&(r.data.code&&S['e_'+r.data.code]||r.data.error)||S.disc);return r.data}
 const r=await fetch('/api/'+p,{method:b===undefined?'GET':'POST',headers:{'x-agenttalk':T,'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b),signal});const j=await r.json();if(!r.ok)throw Object.assign(Error(j.code&&S['e_'+j.code]||j.error),{status:r.status,code:j.code,history:j.history});return j}
-const ASSET=PANEL?'assets/':'/assets/',IMG={}
+const ASSET=PANEL?'assets/':'/assets/',IMG={},MEDIA_RE=/^[0-9a-f]{24}\.[a-z0-9]{2,5}$/
 // 결과를 약속(Promise)으로도 돌려준다: 성공이면 주소, 못 받으면 null(오르카 패널은 700KB 넘는 파일을 넘기지 못함: tooBig)
-function media(n,img){if(IMG[n]){if(img)img.src=IMG[n];return Promise.resolve(IMG[n])}const p=PANEL?orca.plugin.request('media',{name:n}).then(r=>r&&r.ok?r.url:Promise.reject(r&&r.tooBig?'big':'fail')):fetch('/api/media/'+n,{headers:{'x-agenttalk':T}}).then(r=>r.ok?r.blob():Promise.reject('fail')).then(b=>URL.createObjectURL(b))
+function media(n,img){if(!MEDIA_RE.test(String(n||''))){if(img)img.dataset.fail='fail';return Promise.resolve(null)}if(IMG[n]){if(img)img.src=IMG[n];return Promise.resolve(IMG[n])}const p=PANEL?orca.plugin.request('media',{name:n}).then(r=>r&&r.ok?r.url:Promise.reject(r&&r.tooBig?'big':'fail')):fetch('/api/media/'+encodeURIComponent(n),{headers:{'x-agenttalk':T}}).then(r=>r.ok?r.blob():Promise.reject('fail')).then(b=>URL.createObjectURL(b))
 return p.then(u=>{IMG[n]=u;if(img)img.src=u;return u},e=>{if(img)img.dataset.fail=e;return null})}
 // ---- 하네스 아이콘·상태 ----
 const LOGO={google:'google.svg',github:'github.svg'}
@@ -433,7 +433,7 @@ const mode=gid==='grok'?'grok':gid==='openbot'?'openbot':'gpt',mcp=String((WEB&&
 const head=E('div','dh');head.append(E('b','',title));const x=E('button','ib');x.type='button';x.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';x.ariaLabel=S.dismiss;x.onclick=()=>d.close();head.append(x)
 const body=E('div','gbody'),ol=E('ol','gsteps')
 const copy=(t)=>{const b=cbtn(G.copy,0,async()=>{try{await navigator.clipboard.writeText(t)}catch{}b.textContent=S.webCopied;setTimeout(()=>b.textContent=G.copy,1500)});return b}
-for(const st of steps){const li=E('li');li.append(E('span','',st.t));if(st.code){const isUrl=st.code==='MCP',c=E('div','gcode'+(isUrl?'':' gtext'));c.append(E(isUrl?'code':'span','',isUrl?mcp:st.code),copy(isUrl?mcp:st.code));li.append(c)}if(st.link){const a=E('a','btn',st.lt);a.href=st.link;a.target='_blank';a.rel='noopener';li.append(a)}ol.append(li)}
+for(const st of steps){const li=E('li');li.append(E('span','',st.t));if(st.code){const isUrl=st.code==='MCP',c=E('div','gcode'+(isUrl?'':' gtext'));c.append(E(isUrl?'code':'span','',isUrl?mcp:st.code),copy(isUrl?mcp:st.code));li.append(c)}if(st.link){const a=E('a','btn',st.lt);a.href=st.link;a.target='_blank';a.rel='noopener noreferrer';li.append(a)}ol.append(li)}
 body.append(ol,E('small','gnote',G.note));d.replaceChildren(head,body);d.showModal()}
 let PROF={}   // 피클·뮤즈 이름·아바타(서버 profiles)
 const pn=(name,mach)=>(PROF[mach]&&PROF[mach].name)||short(name)
@@ -461,17 +461,23 @@ function hicon(h, name, machine, profileKey) {
     return icon
   }
   const baseH = typeof h === 'string' && /^(openbot|grok):/.test(h) ? h.split(':')[0] : h
-  if (MONO[baseH]) {
+  const own = (obj, k) => (typeof k === 'string' && Object.hasOwn(obj, k)) ? obj[k] : null
+  const monoPath = own(MONO, baseH)
+  if (monoPath) {
     const icon = E('span', 'hi mono')
-    icon.innerHTML = '<svg viewBox="' + (MONOVB[baseH] || '0 0 24 24') + '" fill="currentColor" aria-hidden="true"' + (MONOSZ[baseH] ? ' style="width:' + MONOSZ[baseH] + ';height:' + MONOSZ[baseH] + '"' : '') + '>' + MONO[baseH] + '</svg>'
+    const vb = own(MONOVB, baseH) || '0 0 24 24'
+    const sz = own(MONOSZ, baseH)
+    icon.innerHTML = '<svg viewBox="' + vb + '" fill="currentColor" aria-hidden="true"' + (sz ? ' style="width:' + sz + ';height:' + sz + '"' : '') + '>' + monoPath + '</svg>'
     return icon
   }
-  const icon = E('span', 'hi' + (baseH === 'pickle' ? ' pickle' : '') + (HI[baseH] ? '' : ' txt'))
-  if (HI[baseH]) {
+  const hiFile = own(HI, baseH)
+  const icon = E('span', 'hi' + (baseH === 'pickle' ? ' pickle' : '') + (hiFile ? '' : ' txt'))
+  if (hiFile) {
     const img = E('img')
     img.alt = ''
-    img.src = ASSET + HI[baseH] + '?v=5'
-    if (IMGSC[HI[baseH]]) img.style.transform = `scale(${IMGSC[HI[baseH]]})`
+    img.src = ASSET + hiFile + '?v=5'
+    const sc = own(IMGSC, hiFile)
+    if (sc) img.style.transform = `scale(${sc})`
     icon.append(img)
   } else icon.textContent = [...short(name)][0] || '?'
   return icon
@@ -502,17 +508,17 @@ function dot(s){return E('span','dot '+ST(s))}
 // 링크 열기: 패널에서는 새 창이 막힐 수 있어 오르카에 맡긴다
 function link(txt,href){const u=String(href||'');if(!/^(?:https?:\/\/|#)/i.test(u))return E('span','',txt);const a=E('a','',txt);a.href=u;a.target='_blank';a.rel='noopener noreferrer';return a}
 // 그림: media:<이름>은 피클 다리가 받아 둔 파일(방 주인 열쇠로 받음), 그 밖의 바깥 주소 그림은 보안 정책상 그리지 않고 링크로
-function pic(alt,src,cls){const u=String(src||'');if(!/^media:/.test(u))return /^https?:\/\//i.test(u)?link(alt||u,u):E('span','',alt||u);const i=E('img',cls||'pic');i.alt=alt||'';i.loading='lazy';media(u.slice(6),i);i.onclick=()=>zoom(i);return i}
+function pic(alt,src,cls){const u=String(src||'');if(!/^media:/.test(u))return /^https?:\/\//i.test(u)?link(alt||u,u):E('span','',alt||u);const name=u.slice(6);if(!/^[0-9a-f]{24}\.[a-z0-9]{2,5}$/.test(name))return E('span','',alt||u);const i=E('img',cls||'pic');i.alt=alt||'';i.loading='lazy';media(name,i);i.onclick=()=>zoom(i);return i}
 function zoom(i){if(!i.src)return;const o=E('div','zoom'),b=E('img');b.src=i.src;b.alt=i.alt;o.append(b);o.onclick=()=>o.remove();addEventListener('keydown',function k(e){if(e.key==='Escape'){o.remove();removeEventListener('keydown',k)}});document.body.append(o)}
 // 글 안의 꾸밈: 굵게·코드·링크·그림·맨 주소(피클 화면처럼 주소는 눌러지게)
 function inl(t,el){const re=/(\*\*([^*]+)\*\*|`([^`]+)`|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(((?:https?:|media:)[^)\s]+)\)|(https?:\/\/[^\s<>()`'"]+[^\s<>()`'".,!?;:]))/g;let i=0,m;while((m=re.exec(t))){if(m.index>i)el.append(t.slice(i,m.index))
 if(m[2]){const b=E('strong');inl(m[2],b);el.append(b)}else if(m[3]){if(/^https?:\/\/\S+$/.test(m[3])){const a=link('',m[3]),c=E('code','',m[3]);a.append(c);el.append(a)}else el.append(E('code','',m[3]))}
 else if(m[5]!=null)el.append(pic(m[4],m[5]));else if(m[6])el.append(/^media:/.test(m[7])?mlink(m[6],m[7]):link(m[6],m[7]));else el.append(link(m[8],m[8]));i=m.index+m[0].length}if(i<t.length)el.append(t.slice(i))}
 // 피클이 보낸 파일 링크(media:): 눌러 받는다
-function mlink(txt,src){const a=link(txt,'#');a.onclick=async e=>{e.preventDefault();if(a.dataset.busy)return;a.dataset.busy='1';const i=E('img'),u=await media(src.slice(6),i);delete a.dataset.busy
+function mlink(txt,src){const name=String(src||'').slice(6);if(!/^[0-9a-f]{24}\.[a-z0-9]{2,5}$/.test(name))return E('span','',txt);const a=link(txt,'#');a.onclick=async e=>{e.preventDefault();if(a.dataset.busy)return;a.dataset.busy='1';const i=E('img'),u=await media(name,i);delete a.dataset.busy
 if(u){const x=E('a');x.href=u;x.download=txt.replace(/^📎\s*/,'');x.click()}else{a.title=i.dataset.fail==='big'?ui().downloadBig:ui().downloadFail;a.classList.add('fail')}};return a}   // 검수 중간 3: 실패하면 기다리지 않고 알림
 function blocks(text,d){for(const block of String(text).split(/\n{2,}/)){const lines=block.split('\n').filter(l=>l.trim()!=='');if(!lines.length)continue
-if(lines.length===1&&prompts(lines[0])){d.append(pbuttons(prompts(lines[0])));continue}
+if(lines.length===1&&PCTX?.allowPrompts&&prompts(lines[0])){d.append(pbuttons(prompts(lines[0])));continue}
 if(lines.every(l=>/^\s*(\d+[.)]|[-*•])\s+/.test(l))){const ol=/^\s*\d/.test(lines[0]);const L=E(ol?'ol':'ul');if(ol){const n=parseInt(lines[0]);if(n>1)L.start=n}for(const l of lines){const li=E('li');inl(l.replace(/^\s*(\d+[.)]|[-*•])\s+/,''),li);L.append(li)}d.append(L);continue}
 if(lines.length===1&&/^\s*!\[[^\]]*\]\([^)\s]+\)\s*$/.test(lines[0])){const m=/!\[([^\]]*)\]\(([^)\s]+)\)/.exec(lines[0]);const f=E('div','fig');f.append(pic(m[1],m[2]));d.append(f);continue}
 const p=E('p');lines.forEach((l,k)=>{const h=/^#{1,6}\s+/.test(l);if(k)p.append('\n');if(h){const b=E('strong');inl(l.replace(/^#{1,6}\s+/,''),b);p.append(b)}else inl(l,p)});d.append(p)}}
@@ -531,7 +537,7 @@ for(const raw of t.split('\n')){const l=raw.trim();let m,pb
 if(!l){flush();continue}
 if(/^##\s/.test(l)&&!title){flush();title=l.replace(/^##\s+/,'')}else if(/^###\s/.test(l)){flush();if(!sub&&!flow.length&&!fs.length)sub=l.replace(/^###\s+/,'');else flow.push({h:l.replace(/^###\s+/,'')})}
 else if((m=/^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(l))){flush();img=m}else if((m=/^[-*•]\s+\*\*([^*]+)\*\*\s*[:：]?\s*(.*)$/.exec(l))){flush();fs.push([m[1],m[2]])}
-else if((pb=prompts(l))){flush();flow.push({btn:pb})}else if((m=/^\[([^\]]+)\]\(((?:https?:|media:)[^)\s]+)\)$/.exec(l))){flush();ls.push(m)}else para.push(raw.replace(/\s+$/,''))}
+else if((pb=PCTX?.allowPrompts&&prompts(l))){flush();flow.push({btn:pb})}else if((m=/^\[([^\]]+)\]\(((?:https?:|media:)[^)\s]+)\)$/.exec(l))){flush();ls.push(m)}else para.push(raw.replace(/\s+$/,''))}
 flush()
 if(title){const h=E('h4');inl(title,h);c.append(h)}if(sub){const s=E('div','sub');inl(sub,s);c.append(s)}
 if(img||fs.length){const b=E('div','pb'+(img?'':' noimg'));if(img){const th=E('div','thumb');th.append(pic(img[1],img[2],'tim'));b.append(th)}const fl=E('div','fl')
@@ -779,7 +785,7 @@ for (const m of r.messages) {
     line.append(card(r.id, m.card))
   } else {
     const bubble = E('div', 'bubble')
-    PCTX = { n: m.n, chosen: m.chosen, k: 0 }
+    PCTX = { n: m.n, chosen: m.chosen, k: 0, allowPrompts: p.machine === 'pickle' || p.machine === 'muse' }
     bubble.append(md(m.text))
     PCTX = null
     line.append(bubble)
@@ -803,16 +809,16 @@ $('who').onclick=e=>{e.stopPropagation();whoPop()}
 function card(rid,c){const open=c.state==='pending',d=E('div','card'),k=E('div','k'),lbl=(LANG==='ko'&&c.label_ko)?c.label_ko:(c.label||c.service||c.site||c.source||'');k.append(dot(open?'busy':'idle'),(S.card[c.kind]||S.card.card)+(!['login','connection','connections','payment_card'].includes(c.kind)&&lbl?' · '+lbl:''));d.append(k)
 const q=c.kind==='login'?S.loginT(lbl):c.kind==='connection'?lbl:c.kind==='payment_card'?(c.title||lbl||S.payTitle):c.title||c.question||(c.kind==='otp'?S.otpQ:'');if(q)d.append(E('h3','',q));if(c.title&&c.question&&c.question!==c.title)d.append(E('p','',c.question))
 if(Array.isArray(c.facts)&&c.facts.length){const l=E('dl');for(const f of c.facts)l.append(E('dt','',f.label),E('dd','',f.value));d.append(l)}
-if(c.screenshot){const i=E('img');i.alt='';media(c.screenshot,i);d.append(i)}
+if(c.screenshot&&MEDIA_RE.test(String(c.screenshot))){const i=E('img');i.alt='';media(c.screenshot,i);d.append(i)}
 const go=b=>api('rooms/'+rid+'/answer',{card:c.id,...b}).then(()=>{last='';tick()}).catch(e=>{alert(e.message);throw e})
-if(c.kind==='login'){if(open){const box=E('div','lg');box.append(E('div','lgn',S.loginNote));for(const x of c.options||[]){const b=E('button','btn lgb');b.type='button';const ic=LOGO[x.id];if(ic){const i=E('span','li');i.style.setProperty('--u',`url(${ASSET+ic}?v=6)`);b.append(i)}b.append(S.loginWith(x.label||x.id));b.onclick=()=>{box.querySelectorAll('button').forEach(y=>y.disabled=true);go({option:x.id}).catch(()=>box.querySelectorAll('button').forEach(y=>y.disabled=false))};box.append(b)}const f=E('button','lgf',S.forgot);f.type='button';const fx=E('div','opts');fx.hidden=true;S.forgotT.forEach((t,idx)=>{const b=E('button','btn',t);b.type='button';b.onclick=()=>{b.disabled=true;go({action:'text',value:SS.ko.forgotT[idx]||t}).catch(()=>{b.disabled=false})};fx.append(b)});f.onclick=()=>{fx.hidden=!fx.hidden};box.append(f,fx);d.append(box)}}
+if(c.kind==='login'){if(open){const box=E('div','lg');box.append(E('div','lgn',S.loginNote));for(const x of c.options||[]){const b=E('button','btn lgb');b.type='button';const ic=typeof x.id==='string'&&Object.hasOwn(LOGO,x.id)?LOGO[x.id]:null;if(ic){const i=E('span','li');i.style.setProperty('--u',`url(${ASSET+ic}?v=6)`);b.append(i)}b.append(S.loginWith(x.label||x.id));b.onclick=()=>{box.querySelectorAll('button').forEach(y=>y.disabled=true);go({option:x.id}).catch(()=>box.querySelectorAll('button').forEach(y=>y.disabled=false))};box.append(b)}const f=E('button','lgf',S.forgot);f.type='button';const fx=E('div','opts');fx.hidden=true;S.forgotT.forEach((t,idx)=>{const b=E('button','btn',t);b.type='button';b.onclick=()=>{b.disabled=true;go({action:'text',value:SS.ko.forgotT[idx]||t}).catch(()=>{b.disabled=false})};fx.append(b)});f.onclick=()=>{fx.hidden=!fx.hidden};box.append(f,fx);d.append(box)}}
 else if(c.kind==='connection'){if(open){const box=E('div','lg');box.append(E('div','lgn',S.connNote(lbl,c.auth_kind==='ios')));const o=E('div','opts');const b=E('button','btn pri',S.connDone);b.type='button';b.onclick=()=>{b.disabled=true;go({action:'done'})};o.append(b);box.append(o);d.append(box)}}
 else if(c.kind==='connections'){const box=E('div','lg');if(open)box.append(E('div','lgn',S.connsNote));if(Array.isArray(c.sources)&&c.sources.length){const cl=E('div','clst');for(const s of c.sources)cl.append(E('span','cchip',(LANG==='ko'&&s.label_ko)?s.label_ko:(s.label||s.source||'')));box.append(cl)}if(open){const o=E('div','opts');const b=E('button','btn pri',S.connDone);b.type='button';b.onclick=()=>{b.disabled=true;go({action:'done'})};o.append(b);box.append(o)}if(box.childNodes.length)d.append(box)}
 else if(c.kind==='payment_card'){if(open){const box=E('div','lg');box.append(E('div','lgn',S.payNote));const o=E('div','opts');const b=E('button','btn pri',S.done);b.type='button';b.onclick=()=>{b.disabled=true;go({action:'done'})};o.append(b);box.append(o);d.append(box)}}
 else if(c.kind==='suggestions'){if(open){const o=E('div','opts');for(const x of c.options||[]){const t=(x.emoji?x.emoji+' ':'')+(x.label||x.id),b=E('button','btn');b.type='button';b.title=t;b.append(E('span','bl',t));b.onclick=()=>{o.querySelectorAll('button').forEach(y=>y.disabled=true);go({option:x.id})};o.append(b)}const dm=E('button','btn',S.dismiss);dm.type='button';dm.onclick=()=>{o.querySelectorAll('button').forEach(y=>y.disabled=true);go({action:'dismiss'})};o.append(dm);d.append(o)}}
 else if(open&&Array.isArray(c.options)&&c.options.length){const o=E('div','opts');c.options.forEach((x,i)=>{const t=x.label||x.id,b=E('button','btn'+(i===c.recommended?' pri':''));b.type='button';b.title=t;b.append(E('span','bl',t));b.onclick=()=>{o.querySelectorAll('button').forEach(y=>y.disabled=true);go({option:x.id})};o.append(b)});d.append(o)}
 if(open&&c.kind==='otp'){const f=E('form'),i=E('input'),b=E('button','btn pri',S.send);i.inputMode='numeric';i.autocomplete='one-time-code';i.maxLength=10;i.placeholder=S.code;f.append(i,b);f.onsubmit=e=>{e.preventDefault();if(i.value.trim()){b.disabled=true;go({value:i.value.trim()})}};d.append(f)}
-if(c.kind==='browser'){const o=E('div','opts');if(open&&c.live){const v=E('button','btn pri',S.openB);v.type='button';v.onclick=()=>{if(PANEL&&orca.shell)orca.shell.openExternal(c.live);else window.open(c.live,'_blank','noopener')};o.append(v)}if(open){const b=E('button','btn',S.done);b.type='button';b.onclick=()=>go({action:'done'});o.append(b)}if(c.state==='expired'){const b=E('button','btn',S.reopen);b.type='button';b.onclick=()=>go({action:'reopen'});o.append(b)}if(o.childNodes.length)d.append(o)}
+if(c.kind==='browser'){const o=E('div','opts');const safeLive=typeof c.live==='string'&&/^https:\/\//i.test(c.live)?c.live:null;if(open&&safeLive){const v=E('button','btn pri',S.openB);v.type='button';v.onclick=()=>{if(PANEL&&orca.shell)orca.shell.openExternal(safeLive);else window.open(safeLive,'_blank','noopener,noreferrer')};o.append(v)}if(open){const b=E('button','btn',S.done);b.type='button';b.onclick=()=>go({action:'done'});o.append(b)}if(c.state==='expired'){const b=E('button','btn',S.reopen);b.type='button';b.onclick=()=>go({action:'reopen'});o.append(b)}if(o.childNodes.length)d.append(o)}
 const st=c.note||(c.state==='answered'&&(c.kind==='connection'||c.kind==='connections')?S.cs.connected:c.state==='answered'&&c.kind==='payment_card'?S.cs.saved:S.cs[c.state]);if(st)d.append(E('div','st',st));return d}
 // ---- 보내기 ----
 // @ 부르기 목록(12-02): @를 치면 이 방 참가자가 뜨고, @케처럼 치면 맞는 사람만 남는다. Tab·Enter로 고르고, 다시 @로 여러 명, all이면 모두
@@ -932,14 +938,15 @@ function saveWake(g, wake) {
 }
 // Whom an outside bot can call. One that was just added can call nobody.
 function wakeRow(g) {
+  const wake = g.wake && typeof g.wake === 'object' ? g.wake : { mode: 'none', to: [] }
   const box = E('div', 'wake'), row = E('div', 'srow'), text = E('span', 'tx'), hint = E('small')
-  const choice = E('select'), list = E('div', 'wakes'), picked = new Set(g.wake.to)
+  const choice = E('select'), list = E('div', 'wakes'), picked = new Set(Array.isArray(wake.to) ? wake.to : [])
   for (const mode of ['all', 'none', 'only']) {
     const option = E('option', '', S.wakeM[mode])
     option.value = mode
     choice.append(option)
   }
-  choice.value = g.wake.mode
+  choice.value = ['all', 'none', 'only'].includes(wake.mode) ? wake.mode : 'none'
   choice.ariaLabel = `${g.name} · ${S.wakeT}`
   const show = () => {
     hint.textContent = S.wakeSub[choice.value]
@@ -975,7 +982,8 @@ function wakeRow(g) {
       for (const [key] of agents) gone.delete(key)
       group(pc.label, agents.sort(([a], [b]) => picked.has(b) - picked.has(a)))
     }
-    group(S.wakeGone, [...gone].map(key => [key, WEB.names[key] || key]))
+    const names = (WEB && WEB.names && typeof WEB.names === 'object') ? WEB.names : {}
+    group(S.wakeGone, [...gone].map(key => [key, (Object.hasOwn(names, key) && names[key]) || key]))
   }
   if (!list.childElementCount) list.append(E('div', 'ph', P ? S.none : S.loading))
   show()
@@ -988,16 +996,16 @@ function wakeRow(g) {
 function webSec(busy){const sec=E('div','sec');sec.id='websec';sec.append(E('h3','',S.webT));if(!WEB){sec.append(E('div','ph',S.loading));return sec}if(WEB.error){sec.append(smsgEl('smsg bad',WEB.error));return sec}
 const f=WEB.funnel||{},can=f.available;sec.append(srow('pickle',S.webRow,can||WEB.on?(WEB.on&&WEB.url?WEB.url:S.webSub):webUnavailable(f),busy('web')||cbtn(WEB.on?S.webOff||S.tsOffB:S.webOn,!WEB.on,()=>webAct('on',{on:!WEB.on}),!WEB.on&&!can)))
 if(WEB.on){const gs=WEB.guests||[];if(!gs.length)sec.append(E('div','smsg',S.webNone))
-for(const g of gs){const isMcpG=['dots','grok','openbot'].includes(g.id),wait=!isMcpG&&g.loggedIn===false,w=E('span','on');if(['dots','grok','openbot'].includes(g.id))w.append(cbtn(S.webHow,0,()=>openGuide(g.id)));w.append(cbtn(S.webPass,wait&&!(WEBNEW&&WEBNEW.id===g.id),()=>webAct('pass',{id:g.id})),cbtn(S.disconnect,0,()=>webAct('remove',{id:g.id})));sec.append(srow(g.id,g.name,S.webUser+': '+g.user+(wait?' · '+S.webWait:!isMcpG&&g.loggedIn?' · '+S.webIn:''),busy('web')?null:w),wakeRow(g))
+for(const g of gs){const isMcpG=['dots','grok','openbot'].includes(g.id),wait=!isMcpG&&g.loggedIn===false,w=E('span','on');if(['dots','grok','openbot'].includes(g.id))w.append(cbtn(S.webHow,0,()=>openGuide(g.id)));w.append(cbtn(S.webPass,wait&&!(WEBNEW&&WEBNEW.id===g.id),()=>webAct('pass',{id:g.id})),cbtn(S.disconnect,0,()=>webAct('remove',{id:g.id})));sec.append(srow(g.id,g.name,S.webUser+': '+g.user+(wait?' · '+S.webWait:!isMcpG&&g.loggedIn?' · '+S.webIn:''),busy('web')?null:w));if(document.documentElement.dataset.runtime!=='node')sec.append(wakeRow(g))
 if(WEBNEW&&WEBNEW.id===g.id){const q=E('div','tsqr'),tx=E('div','tsq'),pw=WEBNEW.pass;const isMcp=['dots','grok','openbot'].includes(g.id),mcp=isMcp?String(WEB.url||'').replace(/\/$/,'')+'/mcp':'';tx.append(E('small','',g.id==='openbot'?S.webInfoOpenBot:isMcp?S.webInfoMcp:S.webInfo),E('code','',S.webUrl+': '+(WEB.url||'')));if(mcp)tx.append(E('code','',S.webMcp+': '+mcp));tx.append(E('code','',S.webUser+': '+WEBNEW.user),E('code','',S.webPw+': '+pw));const c=cbtn(S.webCopy,1,async()=>{try{await navigator.clipboard.writeText(`${S.webUrl}: ${WEB.url}\n${mcp?S.webMcp+': '+mcp+'\n':''}${S.webUser}: ${WEBNEW.user}\n${S.webPw}: ${pw}`)}catch{}c.textContent=S.webCopied;setTimeout(()=>c.textContent=S.webCopy,1500)});tx.append(c);if(mcp)tx.append(cbtn(S.webHow,0,()=>openGuide(g.id)));q.append(tx);sec.append(q)}}
 const miss=(WEB.presets||[]).filter(p=>!gs.some(g=>g.id===p.id));if(miss.length){const r=E('div','');r.style.cssText='display:flex;gap:8px;flex-wrap:wrap;padding:6px 8px 4px 42px';for(const p of miss)r.append(cbtn(S.webAdd(p.name),0,()=>webAct('guest',{id:p.id})));sec.append(r)}}
 if(SMSG&&SMSG.k==='web')sec.append(smsgEl('smsg'+(SMSG.bad?' bad':''),SMSG.t));return sec}
 function tsSec(busy){const sec=E('div','sec');sec.append(E('h3','',S.tsT));if(!TS){sec.append(E('div','ph',S.loading));return sec}
 if(TS.error){sec.append(smsgEl('smsg bad',TS.error));return sec}
-if(!TS.installed){const a=E('a','btn',S.tsInstall);a.href='https://tailscale.com/download';a.target='_blank';a.rel='noopener';sec.append(srow('tailscale','Tailscale',S.tsNone,a));return sec}
+if(!TS.installed){const a=E('a','btn',S.tsInstall);a.href='https://tailscale.com/download';a.target='_blank';a.rel='noopener noreferrer';sec.append(srow('tailscale','Tailscale',S.tsNone,a));return sec}
 if(!TS.running){sec.append(srow('tailscale','Tailscale',S.tsOff,cbtn(S.recheck,0,()=>{TS=null;drawSet();loadTs()})));return sec}
 const on=TS.serve&&TS.serve.on;sec.append(srow('phone',S.tsPhone,S.tsPhoneSub,busy('ts')||cbtn(on?S.tsOffB:S.tsOn,!on,()=>tsAct('serve',{on:!on},'ts'))))
-const tsDnsLink=()=>{const a=E('a','btn',S.tsOpenDns);a.href='https://login.tailscale.com/admin/dns';a.target='_blank';a.rel='noopener';return a}
+const tsDnsLink=()=>{const a=E('a','btn',S.tsOpenDns);a.href='https://login.tailscale.com/admin/dns';a.target='_blank';a.rel='noopener noreferrer';return a}
 if(on&&!TS.serve.https){const warn=E('div','smsg bad');warn.append(E('div','',S.tsHttpWarn),tsDnsLink());sec.append(warn)}
 if(on&&TSQR){const q=E('div','tsqr'),im=E('img');im.alt='QR';im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(TSQR.svg);const tx=E('div','tsq'),u=E('code','',TSQR.url),c=cbtn(S.tsCopy,0,async()=>{try{await navigator.clipboard.writeText(TSQR.link||TSQR.url)}catch{}c.textContent=S.tsCopied;setTimeout(()=>c.textContent=S.tsCopy,1500)});tx.append(E('small','',S.tsScan),u,c);q.append(im,tx);sec.append(q)
 const guide=E('div','tsguide'),ol=E('ol');for(const step of S.tsGuide)ol.append(E('li','',step));guide.append(ol,tsDnsLink());sec.append(guide)}
@@ -1144,7 +1152,7 @@ $('open').onclick=async()=>{const who=[...$('pick').querySelectorAll('.cb:checke
 function pairScreen(on){let p=$('pair');if(!on){if(p)p.remove();return}if(p)return;p=E('div','pair');const lg=$('lt').querySelector('svg');if(lg)p.append(lg.cloneNode(true));p.append(E('p','',S.pairT),E('small','',S.pairS));document.body.append(p)}
 // GitHub 별(12-02): 처음 한 번만 묻는다. 「별 누르기」를 눌렀을 때만 누른다
 let STARCK=0
-function starAsk(url){const d=$('stardlg'),b=E('div','star'),lg=$('lt').querySelector('svg');if(lg)b.append(lg.cloneNode(true));b.append(E('b','',S.starT),E('p','',S.starS));let done=0;const no=async()=>{if(done)return;done=1;try{await api('setup/star',{yes:false})}catch{}};const x=E('button','ib sx');x.type='button';x.ariaLabel=S.dismiss;x.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';x.onclick=()=>d.close();d.onclose=()=>no();const f=E('div','sbtns'),yes=cbtn(S.starYes,1,async()=>{if(done)return;done=1;yes.disabled=true;let r={};try{r=await api('setup/star',{yes:true})}catch{}if(r.starred){b.replaceChildren(E('b','',S.starOk));setTimeout(()=>d.close(),1600)}else{const a=E('a','btn pri',S.starOpen);a.href=r.url||url;a.target='_blank';a.rel='noopener';a.onclick=()=>setTimeout(()=>d.close(),300);b.replaceChildren(E('p','',S.starManual),a)}});f.append(yes);b.append(f);d.replaceChildren(x,b);d.showModal();yes.focus()}
+function starAsk(url){const d=$('stardlg'),b=E('div','star'),lg=$('lt').querySelector('svg');if(lg)b.append(lg.cloneNode(true));b.append(E('b','',S.starT),E('p','',S.starS));let done=0;const no=async()=>{if(done)return;done=1;try{await api('setup/star',{yes:false})}catch{}};const x=E('button','ib sx');x.type='button';x.ariaLabel=S.dismiss;x.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';x.onclick=()=>d.close();d.onclose=()=>no();const f=E('div','sbtns'),yes=cbtn(S.starYes,1,async()=>{if(done)return;done=1;yes.disabled=true;let r={};try{r=await api('setup/star',{yes:true})}catch{}if(r.starred){b.replaceChildren(E('b','',S.starOk));setTimeout(()=>d.close(),1600)}else{const rawUrl=String(r.url||url||''),safeUrl=/^https:\/\/github\.com\//i.test(rawUrl)?rawUrl:'https://github.com/leecg39/BotTalks';const a=E('a','btn pri',S.starOpen);a.href=safeUrl;a.target='_blank';a.rel='noopener noreferrer';a.onclick=()=>setTimeout(()=>d.close(),300);b.replaceChildren(E('p','',S.starManual),a)}});f.append(yes);b.append(f);d.replaceChildren(x,b);d.showModal();yes.focus()}
 if ((T || PANEL) && typeof createSelfChat === 'function') {
   notesUI = createSelfChat({ api, media, owner: PANEL ? null : T, $, E, language: () => LANG, enter: name => {
     popClose()

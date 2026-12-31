@@ -16,7 +16,9 @@ use bottalks_connectors::webguest::guest_of;
 use bottalks_core::asks::{done_waiting, question_line, question_lines};
 use bottalks_core::auth::GuestSession;
 use bottalks_core::models::{Message, Person, Room, now_ms};
-use bottalks_core::room_logic::{WakeMode, chat_post, normalize_name, rid, short_name};
+use bottalks_core::room_logic::{
+    MAX_MSG_LEN, WakeMode, chat_post, normalize_name, rid, short_name,
+};
 use chrono::{FixedOffset, TimeZone};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -26,12 +28,83 @@ use url::Url;
 
 use crate::state::AppState;
 
+const MAX_ROOM_MESSAGES_GUEST: usize = 10_000;
+const GUEST_SAY_PER_MIN: usize = 30;
+const OAUTH_REG_PER_MIN: usize = 20;
+const AUTH_FAILS_PER_MIN: usize = 15;
+
+fn take_rate_slot(slots: &StdMutex<Vec<i64>>, window_ms: i64, limit: usize) -> bool {
+    let now = now_ms();
+    let mut list = slots.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|ts| *ts > now - window_ms);
+    if list.len() >= limit {
+        return false;
+    }
+    list.push(now);
+    true
+}
+
+fn take_keyed_rate_slot(
+    map: &StdMutex<HashMap<String, Vec<i64>>>,
+    key: &str,
+    window_ms: i64,
+    limit: usize,
+) -> bool {
+    let now = now_ms();
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard.entry(key.to_string()).or_default();
+    entry.retain(|ts| *ts > now - window_ms);
+    if entry.len() >= limit {
+        return false;
+    }
+    entry.push(now);
+    true
+}
+
+fn auth_rate_key(user: &str) -> String {
+    user.trim()
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn auth_rate_limited(map: &StdMutex<HashMap<String, Vec<i64>>>, user: &str) -> bool {
+    let now = now_ms();
+    let key = auth_rate_key(user);
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, v| {
+        v.retain(|ts| *ts > now - 60_000);
+        !v.is_empty()
+    });
+    let user_hits = guard.get(&key).map_or(0, Vec::len);
+    let global_hits: usize = guard.values().map(Vec::len).sum();
+    user_hits >= AUTH_FAILS_PER_MIN || global_hits >= AUTH_FAILS_PER_MIN * 4
+}
+
+fn record_auth_failure(map: &StdMutex<HashMap<String, Vec<i64>>>, user: &str) {
+    let now = now_ms();
+    let key = auth_rate_key(user);
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, v| {
+        v.retain(|ts| *ts > now - 60_000);
+        !v.is_empty()
+    });
+    if guard.len() >= 256 && !guard.contains_key(&key) {
+        return;
+    }
+    guard.entry(key).or_default().push(now);
+}
+
 /// Separate wrapper type ensuring the Guest/MCP router never shares Owner extractors.
 #[derive(Clone)]
 pub struct GuestState {
     pub app: Arc<AppState>,
     pub checking: Arc<AtomicUsize>,
     pub prof_times: Arc<StdMutex<HashMap<String, Vec<i64>>>>,
+    pub reg_times: Arc<StdMutex<Vec<i64>>>,
+    pub auth_fails: Arc<StdMutex<HashMap<String, Vec<i64>>>>,
+    pub say_times: Arc<StdMutex<HashMap<String, Vec<i64>>>>,
 }
 
 pub fn build_guest_router(app: Arc<AppState>) -> Router {
@@ -39,6 +112,9 @@ pub fn build_guest_router(app: Arc<AppState>) -> Router {
         app,
         checking: Arc::new(AtomicUsize::new(0)),
         prof_times: Arc::new(StdMutex::new(HashMap::new())),
+        reg_times: Arc::new(StdMutex::new(Vec::new())),
+        auth_fails: Arc::new(StdMutex::new(HashMap::new())),
+        say_times: Arc::new(StdMutex::new(HashMap::new())),
     };
     Router::new()
         // OAuth 2.1 Discovery (RFC 9728 / RFC 8414 / OIDC)
@@ -221,24 +297,31 @@ fn public_base_url(app: &AppState, headers: &HeaderMap) -> String {
             }
         }
     }
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| *s == "http" || *s == "https")
-        .unwrap_or("http");
-    for hdr in ["host", "x-forwarded-host"] {
-        if let Some(raw_host) = headers.get(hdr).and_then(|v| v.to_str().ok())
-            && let Some(h) = clean_host_authority(raw_host)
-            && let Ok(parsed) = Url::parse(&format!("{scheme}://{h}"))
+    // Never trust unauthenticated X-Forwarded-Host; only allow loopback or Tailscale Host.
+    if let Some(raw_host) = headers.get("host").and_then(|v| v.to_str().ok())
+        && let Some(h) = clean_host_authority(raw_host)
+    {
+        let scheme = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| *s == "http" || *s == "https")
+            .unwrap_or("http");
+        if let Ok(parsed) = Url::parse(&format!("{scheme}://{h}"))
             && parsed.username().is_empty()
             && parsed.password().is_none()
             && parsed.path() == "/"
             && parsed.query().is_none()
             && parsed.fragment().is_none()
         {
+            let host_clean = parsed
+                .host_str()
+                .map(|s| s.trim_matches(['[', ']']).to_ascii_lowercase());
+            let allowed_host = host_clean.as_deref().is_some_and(|s| {
+                matches!(s, "127.0.0.1" | "localhost" | "::1") || s.ends_with(".ts.net")
+            });
             let origin = parsed.origin().ascii_serialization();
-            if origin != "null" {
+            if allowed_host && origin != "null" {
                 return origin;
             }
         }
@@ -375,7 +458,7 @@ fn check_same_origin(app: &AppState, headers: &HeaderMap) -> bool {
         return false;
     }
     let mut allowed = Vec::new();
-    if let Some(u) = app.web_store.read().url
+    let has_configured_url = if let Some(u) = app.web_store.read().url
         && let Ok(pu) = Url::parse(u.trim())
         && matches!(pu.scheme(), "http" | "https")
         && pu.username().is_empty()
@@ -384,34 +467,48 @@ fn check_same_origin(app: &AppState, headers: &HeaderMap) -> bool {
         let o = pu.origin().ascii_serialization();
         if o != "null" {
             allowed.push(o);
+            true
+        } else {
+            false
         }
-    }
-    for hdr in ["host", "x-forwarded-host"] {
-        if let Some(raw_h) = headers.get(hdr).and_then(|v| v.to_str().ok())
-            && let Some(h) = clean_host_authority(raw_h)
+    } else {
+        false
+    };
+    // Never accept spoofable X-Forwarded-Host; only allow the Host header when it matches
+    // loopback or (if no explicit web_store.url is set) a Tailscale .ts.net host.
+    if let Some(raw_h) = headers.get("host").and_then(|v| v.to_str().ok())
+        && let Some(h) = clean_host_authority(raw_h)
+    {
+        if let Ok(u) = Url::parse(&format!("https://{h}"))
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.path() == "/"
         {
-            if let Ok(u) = Url::parse(&format!("https://{h}"))
-                && u.username().is_empty()
-                && u.password().is_none()
-                && u.path() == "/"
-            {
+            let host_clean = u
+                .host_str()
+                .map(|s| s.trim_matches(['[', ']']).to_ascii_lowercase());
+            let allow_https = host_clean.as_deref().is_some_and(|s| {
+                matches!(s, "127.0.0.1" | "localhost" | "::1")
+                    || (!has_configured_url && s.ends_with(".ts.net"))
+            });
+            if allow_https {
                 allowed.push(u.origin().ascii_serialization());
             }
-            if hdr == "host"
-                && let Ok(u) = Url::parse(&format!("http://{h}"))
-                && u.username().is_empty()
-                && u.password().is_none()
-                && u.path() == "/"
-            {
-                let host_clean = u
-                    .host_str()
-                    .map(|s| s.trim_matches(['[', ']']).to_ascii_lowercase());
-                let is_allowed_http = host_clean.as_deref().is_some_and(|s| {
-                    matches!(s, "127.0.0.1" | "localhost" | "::1") || s.ends_with(".ts.net")
-                });
-                if is_allowed_http {
-                    allowed.push(u.origin().ascii_serialization());
-                }
+        }
+        if let Ok(u) = Url::parse(&format!("http://{h}"))
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.path() == "/"
+        {
+            let host_clean = u
+                .host_str()
+                .map(|s| s.trim_matches(['[', ']']).to_ascii_lowercase());
+            let is_allowed_http = host_clean.as_deref().is_some_and(|s| {
+                matches!(s, "127.0.0.1" | "localhost" | "::1")
+                    || (!has_configured_url && s.ends_with(".ts.net"))
+            });
+            if is_allowed_http {
+                allowed.push(u.origin().ascii_serialization());
             }
         }
     }
@@ -515,6 +612,12 @@ async fn oauth_register(State(gs): State<GuestState>, body: Bytes) -> Response {
             json!({ "error": "web_disabled" }),
         );
     }
+    if !take_rate_slot(&gs.reg_times, 60_000, OAUTH_REG_PER_MIN) {
+        return json_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": "too_many_requests", "error_description": "클라이언트 등록 요청이 너무 많습니다. 잠시 뒤 다시 시도해 주세요." }),
+        );
+    }
     let Ok(v) = serde_json::from_slice::<Value>(&body) else {
         return json_resp(
             StatusCode::BAD_REQUEST,
@@ -596,8 +699,28 @@ fn authorize_form_html(
             .map(|v| format!(r#"<input type="hidden" name="{}" value="{}">"#, k, esc(v)))
     })
     .collect();
+    let redirect_target = params
+        .get("redirect_uri")
+        .and_then(|r| Url::parse(r).ok())
+        .map(|u| {
+            let origin = u.origin().ascii_serialization();
+            if origin != "null" {
+                origin
+            } else {
+                format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""))
+            }
+        })
+        .unwrap_or_default();
+    let dest_html = if redirect_target.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="rule">승인 후 돌아갈 주소: <b>{}</b> — 직접 연결을 요청한 앱의 주소가 맞는지 확인하세요.</div>"#,
+            esc(&redirect_target)
+        )
+    };
     format!(
-        r#"<h1>봇톡스 MCP 연결 승인</h1><p class="mut">「{}」 앱이 봇톡스 대화방에 연결하려고 합니다. 방 주인이 알려 준 아이디와 비밀번호로 승인해 주세요.</p>{err_html}<form method="post" action="/oauth/authorize">{hidden}<label for="user">아이디</label><input id="user" name="user" autocomplete="username" required><label for="pass">비밀번호</label><input id="pass" name="pass" type="password" autocomplete="current-password" required><button>연결 승인</button></form>"#,
+        r#"<h1>봇톡스 MCP 연결 승인</h1><p class="mut">「{}」 앱이 봇톡스 대화방에 연결하려고 합니다. 방 주인이 알려 준 아이디와 비밀번호로 승인해 주세요.</p>{dest_html}{err_html}<form method="post" action="/oauth/authorize">{hidden}<label for="user">아이디</label><input id="user" name="user" autocomplete="username" required><label for="pass">비밀번호</label><input id="pass" name="pass" type="password" autocomplete="current-password" required><button>연결 승인</button></form>"#,
         esc(client_name)
     )
 }
@@ -721,7 +844,21 @@ async fn oauth_authorize_post(
         }
     };
     let fa = form_action_for_redirect(redirect);
-    if gs.checking.fetch_add(1, Ordering::SeqCst) >= 2 {
+    if auth_rate_limited(&gs.auth_fails, user) {
+        return html_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            render_page(
+                "봇톡스 연결 승인",
+                &authorize_form_html(
+                    &params,
+                    &client.name,
+                    Some("로그인 시도가 너무 많습니다. 1분 뒤 다시 시도해 주세요."),
+                ),
+            ),
+            Some(&fa),
+        );
+    }
+    if gs.checking.fetch_add(1, Ordering::SeqCst) >= 4 {
         gs.checking.fetch_sub(1, Ordering::SeqCst);
         return html_resp(
             StatusCode::TOO_MANY_REQUESTS,
@@ -747,6 +884,7 @@ async fn oauth_authorize_post(
     };
 
     let Some(gid) = gid else {
+        record_auth_failure(&gs.auth_fails, user);
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         return html_resp(
             StatusCode::UNAUTHORIZED,
@@ -1545,6 +1683,11 @@ async fn handle_mcp_tool_call(
             Ok(tool_ok_result(out_json))
         }
         "aigit_say" => {
+            if !take_keyed_rate_slot(&gs.say_times, gid, 60_000, GUEST_SAY_PER_MIN) {
+                return Ok(tool_error_result(
+                    "글을 너무 자주 보내고 있습니다. 잠시 뒤 다시 시도해 주세요",
+                ));
+            }
             let room_id = args.get("room").and_then(|v| v.as_str()).unwrap_or("");
             let text: String = args
                 .get("text")
@@ -1552,7 +1695,7 @@ async fn handle_mcp_tool_call(
                 .unwrap_or("")
                 .trim()
                 .chars()
-                .take(8000)
+                .take(MAX_MSG_LEN)
                 .collect();
             let as_who = args
                 .get("as")
@@ -1573,6 +1716,9 @@ async fn handle_mcp_tool_call(
                         "초대된 대화가 아닙니다. aigit_rooms로 방 id를 확인하세요",
                     ));
                 };
+                if room.messages.len() >= MAX_ROOM_MESSAGES_GUEST {
+                    return Ok(tool_error_result("이 대화방의 글 수 한도를 넘었습니다"));
+                }
                 let slots: Vec<String> = room
                     .people
                     .iter()
@@ -1723,7 +1869,19 @@ async fn login_post(State(gs): State<GuestState>, headers: HeaderMap, body: Byte
     let form = parse_form(&body);
     let user = form.get("user").map(|s| s.as_str()).unwrap_or("");
     let pass = form.get("pass").map(|s| s.as_str()).unwrap_or("");
-    if gs.checking.fetch_add(1, Ordering::SeqCst) >= 2 {
+    if auth_rate_limited(&gs.auth_fails, user) {
+        return html_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            render_page(
+                "로그인",
+                &login_form_html(Some(
+                    "로그인 시도가 너무 많습니다. 1분 뒤 다시 시도해 주세요.",
+                )),
+            ),
+            None,
+        );
+    }
+    if gs.checking.fetch_add(1, Ordering::SeqCst) >= 4 {
         gs.checking.fetch_sub(1, Ordering::SeqCst);
         return html_resp(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1745,6 +1903,7 @@ async fn login_post(State(gs): State<GuestState>, headers: HeaderMap, body: Byte
     };
 
     let Some(gid) = gid else {
+        record_auth_failure(&gs.auth_fails, user);
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         return html_resp(
             StatusCode::UNAUTHORIZED,
@@ -1964,7 +2123,7 @@ async fn portal_room(
             esc(&owner_lbl)
         );
         let body = format!(
-            r#"<p class="mut"><a href="/">← 대화 목록</a></p><h1>{}</h1>{rule}<h2>대화 (최근 {}개)</h2>{}<h2 id="end">답하기</h2><form method="post" action="/r/{}/say"><input type="hidden" name="req" value="{}"><label for="text">「{}」 이름으로 보내기</label><textarea id="text" name="text" required maxlength="8000"></textarea><button>보내기</button></form><p class="mut"><a href="/r/{}">새로 고침</a></p>"#,
+            r#"<p class="mut"><a href="/">← 대화 목록</a></p><h1>{}</h1>{rule}<h2>대화 (최근 {}개)</h2>{}<h2 id="end">답하기</h2><form method="post" action="/r/{}/say"><input type="hidden" name="req" value="{}"><label for="text">「{}」 이름으로 보내기</label><textarea id="text" name="text" required maxlength="{}"></textarea><button>보내기</button></form><p class="mut"><a href="/r/{}">새로 고침</a></p>"#,
             esc(&title),
             shown.len(),
             if items.is_empty() {
@@ -1975,6 +2134,7 @@ async fn portal_room(
             esc(&room.id),
             rid(8),
             esc(&p_name),
+            MAX_MSG_LEN,
             esc(&room.id)
         );
         (render_page(&title, &body), room.clone())
@@ -2009,11 +2169,36 @@ async fn portal_room_say(
             None,
         );
     };
+    if !take_keyed_rate_slot(&gs.say_times, &gid, 60_000, GUEST_SAY_PER_MIN) {
+        return html_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            render_page(
+                "오류",
+                &format!(
+                    r#"<p class="bad">글을 너무 자주 보내고 있습니다. 잠시 뒤 다시 시도해 주세요.</p><p><a href="/r/{}">돌아가기</a></p>"#,
+                    esc(&id)
+                ),
+            ),
+            None,
+        );
+    }
     let form = parse_form(&body);
-    let text: String = form
-        .get("text")
-        .map(|s| s.trim().chars().take(8000).collect())
-        .unwrap_or_default();
+    let raw_text = form.get("text").map(|s| s.trim()).unwrap_or("");
+    let text_len = raw_text.chars().count();
+    if text_len > MAX_MSG_LEN {
+        return html_resp(
+            StatusCode::BAD_REQUEST,
+            render_page(
+                "오류",
+                &format!(
+                    r#"<p class="bad">글이 {text_len}자입니다. {MAX_MSG_LEN}자 안으로 줄여 주세요.</p><p><a href="/r/{}">돌아가기</a></p>"#,
+                    esc(&id)
+                ),
+            ),
+            None,
+        );
+    }
+    let text = raw_text.to_string();
     if text.is_empty() {
         let valid_room = gs.app.rooms.read().await.get(&id).is_some_and(|r| {
             r.is_chat()
@@ -2058,9 +2243,33 @@ async fn portal_room_say(
         if req_id.is_some() && room.people[p_idx].last_req == req_id {
             return redirect_resp(&format!("/r/{id}#end"), None);
         }
+        if room.messages.len() >= MAX_ROOM_MESSAGES_GUEST {
+            return html_resp(
+                StatusCode::BAD_REQUEST,
+                render_page(
+                    "오류",
+                    &format!(
+                        r#"<p class="bad">이 대화방의 글 수 한도를 넘었습니다.</p><p><a href="/r/{}">돌아가기</a></p>"#,
+                        esc(&id)
+                    ),
+                ),
+                None,
+            );
+        }
         let pid = room.people[p_idx].id.clone();
-        if chat_post(room, &pid, &text, wake_mode(&gs.app, &gid)).is_err() {
-            return redirect_resp(&format!("/r/{id}"), None);
+        if let Err(e) = chat_post(room, &pid, &text, wake_mode(&gs.app, &gid)) {
+            return html_resp(
+                StatusCode::BAD_REQUEST,
+                render_page(
+                    "오류",
+                    &format!(
+                        r#"<p class="bad">{}</p><p><a href="/r/{}">돌아가기</a></p>"#,
+                        esc(&e.message),
+                        esc(&id)
+                    ),
+                ),
+                None,
+            );
         }
         if let Some(p) = room.people.iter_mut().find(|x| x.id == pid) {
             p.last_req = req_id;

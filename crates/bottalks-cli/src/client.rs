@@ -134,6 +134,19 @@ pub async fn check_hello(paths: &AppPaths, port: u16) -> HelloCheck {
     }
 }
 
+fn is_fresh_update_lock(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    meta.modified()
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(60))
+}
+
 pub async fn ensure_server_up(paths: &AppPaths, port: u16) -> Result<()> {
     let _guard = ensure_server_lock().lock().await;
     match check_hello(paths, port).await {
@@ -147,6 +160,31 @@ pub async fn ensure_server_up(paths: &AppPaths, port: u16) -> Result<()> {
             bail!("포트 {port}에 다른 서버가 이미 떠 있습니다. 다른 --port를 지정해 주세요.");
         }
         HelloCheck::Down => {}
+    }
+
+    let update_lock = paths.home.join(".update.lock");
+    if is_fresh_update_lock(&update_lock) {
+        for _ in 0..75 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            match check_hello(paths, port).await {
+                HelloCheck::BotTalks(_) => return Ok(()),
+                HelloCheck::MismatchedHome(_) => {
+                    bail!(
+                        "포트 {port}에 다른 데이터 폴더(--home)의 BotTalkS 서버가 실행 중입니다. 보안을 위해 토큰을 보내지 않았습니다. 다른 --port를 지정해 주세요."
+                    );
+                }
+                HelloCheck::OtherServer => {
+                    bail!(
+                        "포트 {port}에 다른 서버가 이미 떠 있습니다. 다른 --port를 지정해 주세요."
+                    );
+                }
+                HelloCheck::Down => {
+                    if !is_fresh_update_lock(&update_lock) {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     ensure_dir_700(&paths.home)?;

@@ -20,7 +20,7 @@ const sleep = (ms) => new Promise((k) => setTimeout(k, ms))
 const ownerToken = () => fs.readFileSync(path.join(HOME, 'owner.token'), 'utf8').trim()
 
 async function api(method, p, { token = ownerToken(), body } = {}) {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'x-agenttalk': token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(35000) })
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`); return j
 }
 // 도구 찾기: PATH + 네이티브 설치 폴더(윈도우·macOS/Linux 사용자/npm 경로 포함). setup.mjs와 같은 자리
@@ -74,13 +74,52 @@ function which(cmd) {
     for (const f of WIN ? [cmd + '.exe', cmd + '.cmd', cmd + '.bat'] : [cmd]) { const p = path.join(d, f); try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p } catch {} }
   return null
 }
+const MAX_IO = 4 * 1024 * 1024
+export function resolveWindowsCmdShim(bin) {
+  let content = ''
+  try { content = fs.readFileSync(bin, 'utf8') } catch { return null }
+  const base = path.dirname(bin)
+  const patterns = [
+    /"%(?:dp0|~dp0)%?[\\/]*([^"\r\n]+\.(?:c?m?js))"/gi,
+    /"?%(?:dp0|~dp0)%?[\\/]*([^\s"'\r\n]+\.(?:c?m?js))"?/gi,
+  ]
+  for (const re of patterns) {
+    let m
+    while ((m = re.exec(content))) {
+      const rel = m[1].replace(/^[\\/]+/, '').replace(/[\\/]+/g, path.sep)
+      if (!rel) continue
+      const cand = path.resolve(base, rel)
+      try { if (fs.statSync(cand).isFile()) return [process.execPath, cand] } catch {}
+    }
+  }
+  return null
+}
 // 도구별 비대화 실행: 프롬프트를 주고 답 글만 돌려준다. 임시 폴더에서 돈다(코덱스 git 검사 회피). 환경값은 그대로 물려받는다.
 const run1 = (bin, args, { input, ms = CALL_MS, cwd } = {}) => new Promise((ok) => {
-  let c; try { c = spawn(WIN && /\.(cmd|bat)$/i.test(bin) ? `"${bin}" ${args.map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}` : bin, WIN && /\.(cmd|bat)$/i.test(bin) ? [] : args, { cwd: cwd || os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'], shell: WIN && /\.(cmd|bat)$/i.test(bin), windowsHide: true }) } catch (e) { return ok({ err: e.message }) }
-  let out = '', err = ''; const t = setTimeout(() => { try { c.kill() } catch {}; ok({ out, err: err + ' 시간 초과', timeout: true }) }, ms)
+  let execBin = bin, execArgs = args
+  if (WIN && /\.(cmd|bat)$/i.test(bin)) {
+    const resolved = resolveWindowsCmdShim(bin)
+    if (!resolved) return ok({ err: 'Windows .cmd/.bat 래퍼에서 직접 실행 대상을 찾지 못했습니다' })
+    execBin = resolved[0]
+    execArgs = [...resolved.slice(1), ...args]
+  }
+  let c
+  try { c = spawn(execBin, execArgs, { cwd: cwd || os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true }) }
+  catch (e) { return ok({ err: e.message }) }
+  let out = '', err = '', outLen = 0, errLen = 0, settled = false, killTimer = null
+  const finish = (v) => { if (settled) return; settled = true; clearTimeout(t); ok(v) }
+  const t = setTimeout(() => {
+    try { c.kill() } catch {}
+    killTimer = setTimeout(() => { try { c.kill('SIGKILL') } catch {} }, 1500)
+    killTimer.unref?.()
+    finish({ out, err: err + ' 시간 초과', timeout: true })
+  }, ms)
+  c.stdin.on('error', () => {})
   if (input != null) { try { c.stdin.write(input); c.stdin.end() } catch {} } else try { c.stdin.end() } catch {}
-  c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (err += d))
-  c.on('error', (e) => { clearTimeout(t); ok({ err: e.message }) }); c.on('close', (code) => { clearTimeout(t); ok({ out, err, code }) })
+  c.stdout.on('data', (d) => { const s = String(d); if (outLen < MAX_IO) { out += s.slice(0, MAX_IO - outLen); outLen += s.length } })
+  c.stderr.on('data', (d) => { const s = String(d); if (errLen < MAX_IO) { err += s.slice(0, MAX_IO - errLen); errLen += s.length } })
+  c.on('error', (e) => { clearTimeout(killTimer); finish({ err: e.message }) })
+  c.on('close', (code) => { clearTimeout(killTimer); finish({ out, err, code }) })
 })
 // 글 없이 오류로 끝난 실행은 「할 말 없음」이 아니라 실패다
 const said = (r, text = (r.out || '').trim()) => {
@@ -89,8 +128,8 @@ const said = (r, text = (r.out || '').trim()) => {
   return { text: (r.err || '').trim().split('\n').at(-1).slice(0, 200) || (r.code == null ? '답 없이 멈췄습니다' : `답 없이 끝났습니다(종료 코드 ${r.code})`), failed: true }
 }
 const TOOLS = {
-  claude: { label: 'Claude Code', bin: 'claude', harness: 'claude', run: async (bin, prompt) => said(await run1(bin, ['-p', prompt])) },
-  codex: { label: 'Codex', bin: 'codex', harness: 'codex', run: async (bin, prompt) => { const f = path.join(os.tmpdir(), 'codex-' + crypto.randomUUID() + '.txt'); const r = await run1(bin, ['exec', '--skip-git-repo-check', '-o', f, prompt]); let text = ''; try { text = fs.readFileSync(f, 'utf8').trim() } catch {} finally { try { fs.unlinkSync(f) } catch {} } return said(r, text || undefined) } },
+  claude: { label: 'Claude Code', bin: 'claude', harness: 'claude', run: async (bin, prompt) => said(await run1(bin, String(prompt).startsWith('-') ? ['-p', '--', prompt] : ['-p', prompt])) },
+  codex: { label: 'Codex', bin: 'codex', harness: 'codex', run: async (bin, prompt) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-')); if (!WIN) try { fs.chmodSync(dir, 0o700) } catch {}; const f = path.join(dir, 'out.txt'); try { const r = await run1(bin, ['exec', '--skip-git-repo-check', '-o', f, '--', prompt]); let text = ''; try { text = fs.readFileSync(f, 'utf8').trim() } catch {} return said(r, text || undefined) } finally { try { fs.rmSync(dir, { recursive: true, force: true }) } catch {} } } },
   gemini: { label: 'Gemini CLI', bin: 'gemini', harness: 'gemini', run: async (bin, prompt) => said(await run1(bin, ['-p', prompt])) },
 }
 // 이 PC가 돌릴 수 있는 도구: CLI가 있고(연결했으면 있음) 헤드리스로 검증된 것만
@@ -139,7 +178,7 @@ async function run() {
   let listedAt = 0, list = []
   for (;;) {
     if (Date.now() - listedAt > 15000) { list = available().map((a) => ({ tool: a.tool, name: a.name, harness: a.harness })); listedAt = Date.now() }
-    try { const { seats: got } = await api('POST', '/api/toolrun', { body: { tools: list } }); for (const s of got) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s) } }
+    try { const { seats: got } = await api('POST', '/api/toolrun', { body: { tools: list } }); for (const s of got) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s).catch((e) => { log('자리 오류', s.room, e?.message ?? String(e)); seats.delete(s.pid) }) } }
     catch (e) { log('대화방 서버 연결 실패', e.message) }
     await sleep(3000)
   }

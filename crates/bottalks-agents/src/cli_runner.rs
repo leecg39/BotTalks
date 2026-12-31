@@ -288,20 +288,22 @@ pub fn format_tool_prompt(
 async fn terminate_process_group(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
         let pgid = -(pid as libc::pid_t);
-        // SAFETY: sends SIGTERM then SIGKILL to the child's own process group created via process_group(0)
-        // BEFORE reaping `child.wait()` so the OS cannot reuse `pid`.
+        // SAFETY: sends SIGTERM then (only if not yet reaped) SIGKILL to the child's own process
+        // group created via process_group(0) BEFORE reaping `child.wait()` so the OS cannot reuse `pid`.
         unsafe {
             libc::kill(pgid, libc::SIGTERM);
         }
         if tokio::time::timeout(Duration::from_millis(800), child.wait())
             .await
-            .is_ok()
+            .is_err()
         {
-            return;
+            unsafe {
+                libc::kill(pgid, libc::SIGKILL);
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
         }
-        unsafe {
-            libc::kill(pgid, libc::SIGKILL);
-        }
+        return;
     }
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -317,15 +319,17 @@ async fn terminate_process_group(child: &mut tokio::process::Child) {
 fn resolve_windows_npm_shim(bin: &Path) -> Option<(PathBuf, PathBuf)> {
     let raw = fs::read_to_string(bin).ok()?;
     let parent = bin.parent()?;
+    let node = which_tool("node")
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+        .unwrap_or_else(|| PathBuf::from("node.exe"));
     for line in raw.lines() {
         if let Some(pos) = line.find("%dp0%\\") {
             let rest = &line[pos + 6..];
             let end = rest.find('"').unwrap_or(rest.len());
-            let rel = rest[..end].trim();
+            let rel = rest[..end].trim().trim_start_matches(['\\', '/']);
             if rel.ends_with(".js") || rel.ends_with(".mjs") || rel.ends_with(".cjs") {
                 let script = parent.join(rel);
                 if script.is_file() {
-                    let node = which_tool("node").unwrap_or_else(|| PathBuf::from("node.exe"));
                     return Some((node, script));
                 }
             }
@@ -393,41 +397,92 @@ async fn run_command_with_timeout(
             );
         }
     };
+    const MAX_CLI_IO: usize = 4 * 1024 * 1024;
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
 
+    let out_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let err_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+
+    async fn drain_bounded<R: AsyncReadExt + Unpin>(
+        mut reader: Option<R>,
+        buf: Arc<std::sync::Mutex<Vec<u8>>>,
+    ) {
+        let Some(ref mut r) = reader else {
+            return;
+        };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match r.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+                    let rem = MAX_CLI_IO.saturating_sub(guard.len());
+                    if rem == 0 {
+                        break;
+                    }
+                    guard.extend_from_slice(&chunk[..n.min(rem)]);
+                }
+            }
+        }
+    }
+
+    let out_buf_c = Arc::clone(&out_buf);
     let out_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut r) = stdout {
-            let _ = r.read_to_end(&mut buf).await;
-        }
-        String::from_utf8_lossy(&buf).to_string()
+        drain_bounded(stdout.take(), out_buf_c).await;
     });
+    let err_buf_c = Arc::clone(&err_buf);
     let err_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut r) = stderr {
-            let _ = r.read_to_end(&mut buf).await;
-        }
-        String::from_utf8_lossy(&buf).to_string()
+        drain_bounded(stderr.take(), err_buf_c).await;
     });
+
+    async fn finish_readers(
+        mut out_task: tokio::task::JoinHandle<()>,
+        mut err_task: tokio::task::JoinHandle<()>,
+        out_buf: &Arc<std::sync::Mutex<Vec<u8>>>,
+        err_buf: &Arc<std::sync::Mutex<Vec<u8>>>,
+    ) -> (String, String) {
+        let both = async {
+            let _ = tokio::join!(&mut out_task, &mut err_task);
+        };
+        if tokio::time::timeout(Duration::from_millis(500), both)
+            .await
+            .is_err()
+        {
+            // A detached grandchild inherited stdout/stderr; abort reader tasks without
+            // signalling a reaped PID and return whatever bytes were already captured.
+            out_task.abort();
+            err_task.abort();
+        }
+        let out =
+            String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(|e| e.into_inner())).to_string();
+        let err =
+            String::from_utf8_lossy(&err_buf.lock().unwrap_or_else(|e| e.into_inner())).to_string();
+        (out, err)
+    }
 
     match tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await {
         Ok(Ok(status)) => {
-            let out = out_task.await.unwrap_or_default();
-            let err = err_task.await.unwrap_or_default();
+            let (out, err) = finish_readers(out_task, err_task, &out_buf, &err_buf).await;
             (status.code(), out, err, false, None)
         }
         Ok(Err(e)) => {
             terminate_process_group(&mut child).await;
-            let out = out_task.await.unwrap_or_default();
-            let err = err_task.await.unwrap_or_default();
-            (None, out, err, false, Some(e.to_string()))
+            out_task.abort();
+            err_task.abort();
+            (
+                None,
+                String::new(),
+                String::new(),
+                false,
+                Some(e.to_string()),
+            )
         }
         Err(_) => {
             terminate_process_group(&mut child).await;
-            let out = out_task.await.unwrap_or_default();
-            let err = err_task.await.unwrap_or_default();
-            (None, out, err, true, None)
+            out_task.abort();
+            err_task.abort();
+            (None, String::new(), String::new(), true, None)
         }
     }
 }
@@ -495,12 +550,23 @@ impl CliRunner {
         let _guard = lock.lock().await;
 
         if tool_id == "codex" {
-            let out_file = std::env::temp_dir().join(format!("codex-{}.txt", uuid::Uuid::new_v4()));
+            let tmp_dir = std::env::temp_dir().join(format!("bt-codex-{}", uuid::Uuid::new_v4()));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let _ = fs::DirBuilder::new().mode(0o700).create(&tmp_dir);
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = fs::create_dir(&tmp_dir);
+            }
+            let out_file = tmp_dir.join("out.txt");
             let args = vec![
                 "exec".to_string(),
                 "--skip-git-repo-check".to_string(),
                 "-o".to_string(),
                 out_file.to_string_lossy().to_string(),
+                "--".to_string(),
                 prompt.to_string(),
             ];
             let (code, stdout, stderr, timed_out, spawn_err) =
@@ -508,7 +574,7 @@ impl CliRunner {
             let file_text = fs::read_to_string(&out_file)
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
-            let _ = fs::remove_file(&out_file);
+            let _ = fs::remove_dir_all(&tmp_dir);
             if timed_out {
                 return ToolRunResult {
                     text: String::new(),
@@ -542,7 +608,11 @@ impl CliRunner {
             };
         }
 
-        let args = vec!["-p".to_string(), prompt.to_string()];
+        let args = if tool_id == "claude" && prompt.starts_with('-') {
+            vec!["-p".to_string(), "--".to_string(), prompt.to_string()]
+        } else {
+            vec!["-p".to_string(), prompt.to_string()]
+        };
         let (code, stdout, stderr, timed_out, spawn_err) =
             run_command_with_timeout(&bin, &args, timeout_ms).await;
         if timed_out {
@@ -620,6 +690,40 @@ mod tests {
         let res2 = runner.run_tool("claude", "hello", 250).await;
         assert!(res2.timed_out);
         assert_eq!(res2.error.as_deref(), Some("시간 초과"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dash_prompt_is_delimited_and_grandchild_pipe_does_not_hang() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bt-cli-sec-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let echo_all = dir.join("echo-all.sh");
+        fs::write(&echo_all, "#!/bin/sh\necho \"$1|$2|$3\"\n").unwrap();
+        fs::set_permissions(&echo_all, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let runner = CliRunner::new();
+        runner.set_override("claude", echo_all).await;
+        let res = runner
+            .run_tool("claude", "--dangerously-skip-permissions", 5000)
+            .await;
+        assert!(res.error.is_none());
+        assert_eq!(res.text, "-p|--|--dangerously-skip-permissions");
+
+        let leaker = dir.join("leaker.sh");
+        fs::write(&leaker, "#!/bin/sh\n(sleep 30) &\necho done\n").unwrap();
+        fs::set_permissions(&leaker, fs::Permissions::from_mode(0o755)).unwrap();
+        runner.set_override("claude", leaker).await;
+        let started = std::time::Instant::now();
+        let res2 = runner.run_tool("claude", "hello", 15_000).await;
+        assert!(res2.error.is_none(), "{:?}", res2.error);
+        assert_eq!(res2.text, "done");
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "grandchild holding stdout must not hang until full timeout"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

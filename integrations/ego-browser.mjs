@@ -39,10 +39,20 @@ export class EgoBrowser {
     }
     return `
 const session = ${JSON.stringify(session)};
+const LOGIN_PATH = /^\\/(?:login|signin|sign-in|auth|oauth|sso|verify|challenge|cdn-cgi)(?:\\/|$)/i;
+function isAuthTab(value) {
+  try {
+    const parsed = new URL(value);
+    if (!/^https?:$/.test(parsed.protocol)) return false;
+    if (parsed.origin !== ${JSON.stringify(this.origin)}) return true;
+    return LOGIN_PATH.test(parsed.pathname);
+  } catch { return false; }
+}
 function matches(value) {
   try {
     const url = new URL(value);
     const route = ${JSON.stringify(this.route)};
+    if (LOGIN_PATH.test(url.pathname)) return false;
     return url.origin === ${JSON.stringify(this.origin)}
       && (route === '/' || url.pathname === route || url.pathname.startsWith(route + '/'));
   } catch { return false; }
@@ -75,7 +85,7 @@ if (reclaim) {
 task ??= await taskSpace(session.spaceId);
 let mp = (await task.pages()).find(({ label }) => label === session.page);
 const { opened, ...kept } = session;
-if (reclaim || !mp || !matches(await mp.url())) {
+if (!mp || !matches(await mp.url())) {
   const tabs = (await task.tabs()).filter(({ url }) => matches(url));
   if (!tabs.length) throw new Error(${JSON.stringify(CLOSED)});
   if (tabs.length !== 1) throw new Error('AIGIT 작업 공간에 지정된 서비스의 탭 하나를 남겨 주세요.');
@@ -108,13 +118,14 @@ const task = await taskSpace(session.spaceId);
 const tabs = await task.tabs();
 if (!tabs.some(({ url }) => matches(url))) {
   const last = session.opened && tabs.find(({ label }) => label === session.page);
-  if (last && /^https?:/.test(last.url) && new URL(last.url).origin !== ${JSON.stringify(this.origin)}) {
+  if (last && isAuthTab(last.url)) {
     throw new Error('지정된 Ego Browser 탭에서 서비스 로그인을 완료해 주세요.');
   }
   const mp = last ? task.page(last.label) : await task.newPage();
   await remember({ ...session, page: mp.label, opened: true });
   await mp.goto(${JSON.stringify(this.entry)});
-  if (!matches(await mp.url())) throw new Error('지정된 Ego Browser 탭에서 서비스 로그인을 완료해 주세요.');
+  const landed = await mp.url();
+  if (!matches(landed)) throw new Error('지정된 Ego Browser 탭에서 서비스 로그인을 완료해 주세요.');
   await mp.waitForSelector(${JSON.stringify(this.composer)}, { state: 'visible', timeout: 15000 }).catch(() => {});
 }
 ${egoResult('true')}
@@ -145,14 +156,25 @@ export function runEgoScript(bin, script, { timeoutMs = DEFAULT_TIMEOUT_MS, onCh
   return new Promise((resolve, reject) => {
     const child = spawn(bin, ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'] })
     onChild?.(child)
-    let stdout = '', stderr = '', timedOut = false
-    const timer = setTimeout(() => { timedOut = true; child.kill() }, timeoutMs)
+    let stdout = '', stderr = '', timedOut = false, killTimer = null
+    const timer = setTimeout(() => {
+      timedOut = true
+      try { child.kill() } catch {}
+      killTimer = setTimeout(() => { try { child.kill('SIGKILL') } catch {} }, 2000)
+      killTimer.unref?.()
+    }, timeoutMs)
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
     child.stdin.on('error', () => {})
-    child.on('error', reject)
+    child.on('error', err => {
+      clearTimeout(timer)
+      clearTimeout(killTimer)
+      onChild?.(null)
+      reject(err)
+    })
     child.on('close', code => {
       clearTimeout(timer)
+      clearTimeout(killTimer)
       onChild?.(null)
       if (timedOut) return reject(new Error('Ego Browser 실행 시간이 초과됐습니다.'))
       const line = [stdout, stderr].flatMap(stream => stream.split(/\r?\n/)).find(value => value.startsWith(RESULT_PREFIX))

@@ -505,11 +505,19 @@ impl Store {
         tighten_sqlite_sidecars(&self.db_path);
         Ok(())
     }
+
+    /// Flushes WAL pages into the main database before an in-place `exec()` self-update.
+    pub fn checkpoint_wal(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+    }
 }
 
 fn init_schema(conn: &Connection) -> CoreResult<()> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          CREATE TABLE IF NOT EXISTS rooms (
              id TEXT PRIMARY KEY,

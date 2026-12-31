@@ -512,6 +512,7 @@ http.createServer(async (q, s) => {
       const html = fs.readFileSync(path.join(DIR, file), 'utf8')
         .replaceAll('%BOTTALKS_NAME_KO%', () => htmlName(appName))
         .replaceAll('%BOTTALKS_NAME_EN%', () => htmlName(appNameEn))
+        .replaceAll('%BOTTALKS_RUNTIME%', 'node')
       s.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', 'content-security-policy': "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'", 'referrer-policy': 'no-referrer' })
       return s.end(html)
     }
@@ -597,7 +598,7 @@ http.createServer(async (q, s) => {
         }
         if (seg[2] === 'web') { // 웹 연결(12-02): 켜기·끄기(공개 주소는 Tailscale Funnel로 손님 화면 포트만), 손님(피클·키링) 더하기·빼기·새 비밀번호(한 번만 보여 줌)
           const T = await import('./tailscale.mjs'), c = WEBS.read(), gid = String(body.id || '')
-          if (q.method === 'GET' && !seg[3]) return send({ on: !!c.on, url: c.url || null, funnel: await T.funnelState(), guests: c.guests.map((g) => ({ id: g.id, name: g.name, user: g.user, hasPass: WEBS.ready(g), loggedIn: (g.sessions || []).some((x) => x.exp > Date.now()) })), presets: Object.entries(PRESETS).map(([id, x]) => ({ id, name: x.name })) })
+          if (q.method === 'GET' && !seg[3]) return send({ on: !!c.on, url: c.url || null, funnel: await T.funnelState(), guests: c.guests.map((g) => ({ id: g.id, name: g.name, user: g.user, hasPass: WEBS.ready(g), loggedIn: (g.sessions || []).some((x) => x.exp > Date.now()), wake: g.wake || { mode: 'none', to: [] } })), names: {}, presets: Object.entries(PRESETS).map(([id, x]) => ({ id, name: x.name })) })
           if (q.method === 'POST' && seg[3] === 'on') {
             if (body.on) { const url = await T.funnelOn(PORT + 20); const n = WEBS.read(); n.on = true; n.url = url; WEBS.write(n); peerCache.at = 0; return send({ ok: true, url }) }
             await T.funnelOff(); const n = WEBS.read(); n.on = false; n.url = null; WEBS.write(n); WEBS.endAll(); peerCache.at = 0; return send({ ok: true })
@@ -886,9 +887,9 @@ http.createServer(async (q, s) => {
         let text = body.text || '', ctx = null
         if (body.press && Number.isInteger(body.press.n) && Number.isInteger(body.press.i)) {   // 단추를 눌러 보냄: 그 글의 단추 말을 그대로, 피클 글이면 피클 앱과 같은 context를 붙임
           const m = r.messages.find((x) => x.n === body.press.n), ps = m ? promptsOf(m.text) : []
-          if (!m || m.chosen != null || !ps[body.press.i]) throw bad('누를 수 없는 단추입니다')
+          const author = m ? r.people.find((x) => x.id === m.by) : null
+          if (!m || m.chosen != null || !ps[body.press.i] || !author || (author.machine !== PICKLE && author.machine !== MUSE)) throw bad('누를 수 없는 단추입니다')
           text = ps[body.press.i]; m.chosen = body.press.i
-          const author = r.people.find((x) => x.id === m.by)
           let k = body.press.i; for (const s of m.src || []) { if (k < (s.n || 0)) { ctx = author?.machine === MUSE ? { kind: 'act', id: s.id, label: text } : { kind: 'button', id: s.id, button_index: k }; break } k -= s.n || 0 }   // 뮤즈 단추는 뮤즈 다리가 muse.ai 화면에서 같은 단추를 누른다
         }
         R.chatTell(r, text, ctx); pushAll(r) } else R.tell(r, body.text || '') }
@@ -928,7 +929,7 @@ http.createServer(async (q, s) => {
     }
     throw bad('없는 동작', 404)
   } catch (e) { send({ error: e.message, ...(e.code && typeof e.code === 'string' && /^[a-z_]+$/.test(e.code) ? { code: e.code } : {}) }, e.c || 400) }   // code: 화면이 고른 언어로 바꿔 보여 줄 오류(12-02)
-}).on('error', (e) => { console.error(e.message); process.exit(e.code === 'EADDRINUSE' ? 0 : 1) }).listen(PORT, '127.0.0.1', () => { if (readTok() !== OWNER) { fs.writeFileSync(TF + '.tmp', OWNER, { mode: 0o600 }); fs.renameSync(TF + '.tmp', TF) } for (const r of rooms.values()) if (r.status !== 'done') prepare(r); console.log(new Date().toISOString(), '에이전트톡', PORT); refreshPeers(); WG = startWebGuest({ PORT, HOME, rooms, R, save, bump, pushOrca: pushAll, owner: () => settings().owner || '방 주인', guestProfile, hasProfile: (gid) => !!profiles()['web:' + gid] })
+}).on('error', (e) => { console.error(e.message); process.exit(e.code === 'EADDRINUSE' ? 0 : 1) }).listen(PORT, '127.0.0.1', () => { const pidFile = path.join(HOME, 'server.pid'); try { fs.writeFileSync(pidFile, String(process.pid), { mode: 0o600 }) } catch {}; process.on('exit', () => { try { if (fs.readFileSync(pidFile, 'utf8') === String(process.pid)) fs.unlinkSync(pidFile) } catch {} }); if (readTok() !== OWNER) { fs.writeFileSync(TF + '.tmp', OWNER, { mode: 0o600 }); fs.renameSync(TF + '.tmp', TF) } for (const r of rooms.values()) if (r.status !== 'done') prepare(r); console.log(new Date().toISOString(), '에이전트톡', PORT); refreshPeers(); WG = startWebGuest({ PORT, HOME, rooms, R, save, bump, pushOrca: pushAll, owner: () => settings().owner || '방 주인', guestProfile, hasProfile: (gid) => !!profiles()['web:' + gid] })
   selfChatPush.start()
   syncGrokBotProfiles()
   setInterval(runScheduledRooms, 2000).unref()

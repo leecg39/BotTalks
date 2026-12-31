@@ -1,6 +1,7 @@
 // 다리 프로그램이 함께 쓰는 「한 번만 돌기」. pid 파일은 컴퓨터가 갑자기 꺼지면 남고, 그 번호는 다시 켠 뒤 다른 프로그램이 쓸 수 있다.
 // 그래서 번호가 살아 있는지만 보지 않고, 그 번호가 정말 그 다리인지 명령줄로 확인한다.
 import { execFileSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -26,9 +27,27 @@ export function bridgePid(file, run, { sure = false } = {}) {
 
 const runOf = (file) => path.basename(file, '.pid') + '.mjs run'
 export const lockedBy = (file) => bridgePid(file, runOf(file))
-export function holdLock(file) {
-  const old = lockedBy(file)
-  if (old && old !== process.pid) throw new Error(`이미 돌고 있습니다(pid ${old})`)
-  fs.writeFileSync(file, String(process.pid), { mode: 0o600 })
-  process.on('exit', () => { try { if (fs.readFileSync(file, 'utf8') === String(process.pid)) fs.unlinkSync(file) } catch {} })
+export function holdLock(file, { run = runOf(file) } = {}) {
+  const tmp = `${file}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
+  const pidText = String(process.pid)
+  fs.writeFileSync(tmp, pidText, { mode: 0o600 })
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        fs.linkSync(tmp, file)
+        process.on('exit', () => { try { if (fs.readFileSync(file, 'utf8') === pidText) fs.unlinkSync(file) } catch {} })
+        return
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e
+        const old = bridgePid(file, run)
+        if (old && old !== process.pid) throw new Error(`이미 돌고 있습니다(pid ${old})`)
+        if (old === process.pid) return
+        try { fs.unlinkSync(file) } catch (u) { if (u.code !== 'ENOENT') throw u }
+      }
+    }
+  } finally {
+    try { fs.unlinkSync(tmp) } catch {}
+  }
+  const old = bridgePid(file, run)
+  throw new Error(old ? `이미 돌고 있습니다(pid ${old})` : `잠금 파일을 만들 수 없습니다: ${file}`)
 }

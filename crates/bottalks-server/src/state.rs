@@ -25,9 +25,10 @@ use bottalks_core::models::{
     WEB_MUX, now_ms,
 };
 use bottalks_core::room_logic::{
-    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, called, chat_expire_held, chat_fail, chat_hold, chat_join,
-    chat_late, chat_leave, chat_pass, chat_progress, chat_release, chat_say, chat_tick,
-    chat_wait_for, meeting_tick, normalize_name, owned_turn, short_name,
+    DEFAULT_JOIN_MS, DEFAULT_TURN_MS, HOPS, called, chat_expire_held, chat_fail, chat_hold,
+    chat_join, chat_late, chat_leave, chat_pass, chat_progress, chat_prune_held,
+    chat_release_checked, chat_say, chat_tick, chat_wait_for, meeting_tick, normalize_name,
+    owned_turn, reserved_mention_aliases, short_name,
 };
 use bottalks_core::secret::SecretString;
 use bottalks_core::store::Store;
@@ -448,9 +449,15 @@ impl AppState {
             .clone()
     }
 
+    /// Persists the current in-memory snapshot for `room.id` while holding the read lock so
+    /// concurrent saves can never overwrite a newer room state or resurrect a deleted room.
     pub async fn save_room(&self, room: &Room) {
-        if let Err(e) = self.store.save_room(room) {
-            tracing::error!(room_id = %room.id, error = %e, "failed to persist room");
+        let rooms = self.rooms.read().await;
+        let Some(latest) = rooms.get(&room.id) else {
+            return;
+        };
+        if let Err(e) = self.store.save_room(latest) {
+            tracing::error!(room_id = %latest.id, error = %e, "failed to persist room");
         }
     }
 
@@ -577,6 +584,75 @@ impl AppState {
         };
         let total_len = room.messages.len();
 
+        let guest_chain_hops = room
+            .messages
+            .iter()
+            .rev()
+            .take_while(|m| m.kind != "owner")
+            .filter(|m| m.kind != "note")
+            .count() as u32;
+
+        let guest_webhook_allowed = |m: &Message, target_gid: &str| -> bool {
+            let sender_gid =
+                m.by.as_deref()
+                    .and_then(|bid| room.people.iter().find(|p| p.id == bid))
+                    .and_then(guest_of);
+            let origin_gids: Vec<&str> = if let Some(sg) = sender_gid {
+                vec![sg]
+            } else if m.kind != "owner" {
+                let direct_via: Vec<&str> =
+                    if !m.asks.is_empty() && m.asks.iter().all(|a| a.via.is_some()) {
+                        m.asks.iter().filter_map(|a| a.via.as_deref()).collect()
+                    } else {
+                        Vec::new()
+                    };
+                if !direct_via.is_empty() {
+                    direct_via
+                } else if let Some(bid) = m.by.as_deref() {
+                    // When an agent answers a guest-originated ask without mentioning another
+                    // turnable agent (e.g. mentioning another WEB_MUX guest or replying under
+                    // `only == "all"`), `m.asks` is empty. Trace back the answered asks' `via`.
+                    let answered_asks: Vec<_> = room
+                        .messages
+                        .iter()
+                        .filter(|prev| prev.n < m.n)
+                        .flat_map(|prev| prev.asks.iter())
+                        .filter(|a| {
+                            a.to == bid
+                                && matches!(
+                                    a.state,
+                                    bottalks_core::asks::AskState::Answered { n } if n == m.n
+                                )
+                        })
+                        .collect();
+                    if !answered_asks.is_empty() && answered_asks.iter().all(|a| a.via.is_some()) {
+                        answered_asks
+                            .iter()
+                            .filter_map(|a| a.via.as_deref())
+                            .collect()
+                    } else {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            } else {
+                return true;
+            };
+            if room.hops.max(guest_chain_hops) >= HOPS {
+                return false;
+            }
+            let target_slots: Vec<&Person> = room
+                .people
+                .iter()
+                .filter(|p| guest_of(p) == Some(target_gid) && p.state != "left")
+                .collect();
+            origin_gids.iter().any(|sg| {
+                let policy = web_cfg.guests.iter().find(|g| g.id == *sg).map(|g| &g.wake);
+                policy.is_some_and(|pol| target_slots.iter().any(|tp| pol.allows(tp)))
+            })
+        };
+
         // 1) MCP webhook event subscriptions (best sub per guest, validated salt + persistent seen cursor)
         let mut best_by_guest: HashMap<
             String,
@@ -602,7 +678,7 @@ impl AppState {
             let rank = match room_arg {
                 Some(r) if r == room.id => 0,
                 None => 1,
-                Some(_) => 2,
+                Some(_) => continue,
             };
             let replace = best_by_guest
                 .get(&sub.gid)
@@ -642,10 +718,13 @@ impl AppState {
             let hits: Vec<&Message> = fresh
                 .into_iter()
                 .filter(|m| {
+                    if !guest_webhook_allowed(m, &sub.gid) {
+                        return false;
+                    }
                     let tgts = msg_targets(m);
                     let mentioned = tgts.iter().any(|t| my_ids.contains(t));
                     let untargeted_owner = m.kind == "owner" && tgts.is_empty();
-                    mentioned || (only != "mention" && untargeted_owner)
+                    only == "all" || mentioned || (only != "mention" && untargeted_owner)
                 })
                 .collect();
             if hits.is_empty() {
@@ -810,6 +889,9 @@ impl AppState {
                 let hits: Vec<&Message> = fresh
                     .into_iter()
                     .filter(|m| {
+                        if !guest_webhook_allowed(m, "openbot") {
+                            return false;
+                        }
                         let tgts = msg_targets(m);
                         let mentioned = tgts.iter().any(|t| my_ids.contains(t));
                         let untargeted_owner = m.kind == "owner" && tgts.is_empty();
@@ -1689,7 +1771,13 @@ impl AppState {
             return Err(CoreError::bad("플러그인 참가자 이름이 없습니다"));
         }
         let owner_base = self.owner_label().await.trim_end_matches('님').to_string();
-        if is_owner_like(&name, &owner_base) || is_owner_like(short_name(&name), &owner_base) {
+        if is_owner_like(&name, &owner_base)
+            || is_owner_like(short_name(&name), &owner_base)
+            || reserved_mention_aliases().iter().any(|alias| {
+                normalize_name(alias) == normalize_name(&name)
+                    || normalize_name(alias) == normalize_name(short_name(&name))
+            })
+        {
             return Err(CoreError::bad("쓸 수 없는 이름입니다"));
         }
         if plugin {
@@ -1766,7 +1854,13 @@ impl AppState {
         };
 
         let owner_base = self.owner_label().await.trim_end_matches('님').to_string();
-        if is_owner_like(&name, &owner_base) || name.contains(" - ") || name.starts_with('@') {
+        if is_owner_like(&name, &owner_base)
+            || name.contains(" - ")
+            || name.starts_with('@')
+            || reserved_mention_aliases()
+                .iter()
+                .any(|alias| normalize_name(alias) == normalize_name(&name))
+        {
             return Err(CoreError::bad("쓸 수 없는 이름입니다"));
         }
         if cfg
@@ -1781,8 +1875,16 @@ impl AppState {
         }
 
         {
+            // Only check rooms that this guest participates in to avoid cross-room name enumeration.
             let rooms = self.rooms.read().await;
             for r in rooms.values() {
+                if !r
+                    .people
+                    .iter()
+                    .any(|p| p.state != "left" && guest_of(p) == Some(gid))
+                {
+                    continue;
+                }
                 if r.people.iter().any(|p| {
                     p.state != "left"
                         && guest_of(p) != Some(gid)
@@ -1879,10 +1981,11 @@ impl AppState {
             if !room.is_chat() || room.status == "done" {
                 return;
             }
+            let mut draft = room.clone();
             // Auto-join in-process managed agents (remote SSH, built-in CLI tools, local OpenBot)
             let local_ob_ready =
                 self.enable_builtin_runners && read_local_openbot_connection().is_some();
-            let auto_join_ids: Vec<String> = room
+            let auto_join_ids: Vec<String> = draft
                 .people
                 .iter()
                 .filter(|p| {
@@ -1895,22 +1998,22 @@ impl AppState {
                 .collect();
             let mut touched = !auto_join_ids.is_empty();
             for jid in auto_join_ids {
-                chat_join(room, &jid);
+                chat_join(&mut draft, &jid);
             }
 
-            let active_entries: Vec<(String, i64)> = if let Some(ref active) = room.active {
+            let active_entries: Vec<(String, i64)> = if let Some(ref active) = draft.active {
                 active.iter().map(|(k, v)| (k.clone(), *v)).collect()
-            } else if let Some(ref tid) = room.turn {
-                vec![(tid.clone(), room.turn_at)]
+            } else if let Some(ref tid) = draft.turn {
+                vec![(tid.clone(), draft.turn_at)]
             } else {
                 Vec::new()
             };
 
             for (pid, at) in active_entries {
-                let Some(idx) = room.people.iter().position(|p| p.id == pid) else {
+                let Some(idx) = draft.people.iter().position(|p| p.id == pid) else {
                     continue;
                 };
-                let p = &room.people[idx];
+                let p = &draft.people[idx];
                 if p.state == "left" || p.pushed_at == Some(at) {
                     continue;
                 }
@@ -1928,11 +2031,11 @@ impl AppState {
                     continue;
                 };
                 let name = p.name.clone();
-                let turn = chat_wait_for(room, &pid, &owner_lbl);
+                let turn = chat_wait_for(&mut draft, &pid, &owner_lbl);
                 if turn.state != "turn" {
                     continue;
                 }
-                room.people[idx].pushed_at = Some(at);
+                draft.people[idx].pushed_at = Some(at);
                 touched = true;
                 let (msgs, text) = (turn.msgs.as_deref(), turn.text.as_deref());
                 let prompt = match runner {
@@ -1942,9 +2045,17 @@ impl AppState {
                 turns.push((pid, at, self.turn_job(runner, &name, prompt)));
             }
             if touched {
-                let clone = room.clone();
-                drop(rooms);
-                self.save_room(&clone).await;
+                // Persist pushed_at BEFORE committing to memory or spawning remote turns so
+                // a SQLite write failure can never violate at-most-once delivery.
+                match self.store.save_room(&draft) {
+                    Ok(()) => {
+                        *room = draft;
+                    }
+                    Err(e) => {
+                        tracing::error!(room_id = %room_id, error = %e, "aborting turn dispatch: failed to persist pushed_at");
+                        return;
+                    }
+                }
             }
         }
 
@@ -2071,12 +2182,64 @@ impl AppState {
     async fn hold_ms(&self) -> i64 {
         let hours = self.config.read().await.hold_hours;
         let ms = u64::from(hours.unwrap_or(DEFAULT_HOLD_HOURS)) * 3_600_000;
-        env_ms("AGENTTALK_HOLD_MS", ms) as i64
+        let max_ms: u64 = 72 * 3_600_000;
+        env_ms("AGENTTALK_HOLD_MS", ms).min(max_ms) as i64
+    }
+
+    fn guest_still_allowed_in_room(&self, room: &Room, gid: &str, target: &Person) -> bool {
+        let web_cfg = self.web_store.read();
+        if !web_cfg.on {
+            return false;
+        }
+        let in_room = room
+            .people
+            .iter()
+            .any(|p| guest_of(p) == Some(gid) && p.state != "left");
+        if !in_room {
+            return false;
+        }
+        web_cfg
+            .guests
+            .iter()
+            .find(|g| g.id == gid)
+            .is_some_and(|g| g.wake.allows(target))
+    }
+
+    /// Immediately fails held outside-bot asks that are no longer permitted after a policy change,
+    /// guest removal, kick, or disabling web access.
+    pub async fn prune_disallowed_held(self: &Arc<Self>, only_room: Option<&str>) {
+        let ids: Vec<String> = match only_room {
+            Some(rid) => vec![rid.to_string()],
+            None => self.rooms.read().await.keys().cloned().collect(),
+        };
+        for rid in ids {
+            let state = self.clone();
+            self.change_chat(&rid, |room| {
+                let snap = room.clone();
+                chat_prune_held(room, |gid, target| {
+                    state.guest_still_allowed_in_room(&snap, gid, target)
+                })
+            })
+            .await;
+        }
     }
 
     /// Gives up the held questions whose time is over, and sends the others when their computer
     /// is back.
     async fn check_held(self: &Arc<Self>) {
+        let rooms_with_held: HashSet<String> = {
+            let rooms = self.rooms.read().await;
+            rooms
+                .values()
+                .filter(|r| r.messages.iter().flat_map(|m| &m.asks).any(|a| a.is_held()))
+                .map(|r| r.id.clone())
+                .collect()
+        };
+        for rid in &rooms_with_held {
+            self.change_chat(rid, |room| chat_expire_held(room, now_ms()))
+                .await;
+        }
+        // Re-collect only machines that STILL have non-expired held questions after expiration.
         let mut held: HashMap<String, Vec<(String, String)>> = HashMap::new();
         for room in self.rooms.read().await.values() {
             let asks = room.messages.iter().flat_map(|m| &m.asks);
@@ -2088,10 +2251,6 @@ impl AppState {
                 let turns = held.entry(p.machine.clone()).or_default();
                 turns.push((room.id.clone(), p.id.clone()));
             }
-        }
-        for (room, _) in held.values().flatten() {
-            self.change_chat(room, |room| chat_expire_held(room, now_ms()))
-                .await;
         }
         let machines = self.machines.read().await.clone();
         let mut checks = tokio::task::JoinSet::new();
@@ -2106,8 +2265,14 @@ impl AppState {
                     return;
                 }
                 for (room, pid) in turns {
+                    let st = state.clone();
                     state
-                        .change_chat(&room, |room| chat_release(room, &pid))
+                        .change_chat(&room, |room| {
+                            let snap = room.clone();
+                            chat_release_checked(room, &pid, |gid, target| {
+                                st.guest_still_allowed_in_room(&snap, gid, target)
+                            })
+                        })
                         .await;
                 }
             });
@@ -2151,6 +2316,43 @@ impl AppState {
                 !lost.is_empty()
             })
             .await;
+        }
+    }
+
+    /// Dispatches any unpushed active turns that were persisted right before a restart.
+    pub async fn dispatch_pending_turns(self: &Arc<Self>) {
+        let pending_ids: Vec<String> = {
+            let rooms = self.rooms.read().await;
+            rooms
+                .values()
+                .filter(|r| {
+                    let is_managed = |p: &Person| {
+                        p.remote.is_some()
+                            || (self.enable_builtin_runners
+                                && (p.machine == TOOL || p.machine == OPENBOT))
+                    };
+                    let has_unpushed_active = r.active.as_ref().is_some_and(|a| {
+                        a.iter().any(|(pid, at)| {
+                            r.people.iter().any(|p| {
+                                p.id == *pid
+                                    && p.state != "left"
+                                    && p.pushed_at != Some(*at)
+                                    && is_managed(p)
+                            })
+                        })
+                    });
+                    let has_queued_invited = r.queue.iter().any(|pid| {
+                        r.people
+                            .iter()
+                            .any(|p| p.id == *pid && p.state == "invited" && is_managed(p))
+                    });
+                    r.is_chat() && r.status != "done" && (has_unpushed_active || has_queued_invited)
+                })
+                .map(|r| r.id.clone())
+                .collect()
+        };
+        for rid in pending_ids {
+            self.dispatch_turns(&rid).await;
         }
     }
 

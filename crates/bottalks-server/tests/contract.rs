@@ -2984,7 +2984,7 @@ async fn a_question_is_followed_from_a_waiting_guest_through_a_bridge_program() 
         let rooms = h.state.rooms.read().await;
         let mut people = rooms[&id].people.iter();
         people
-            .find(|p| p.machine == machine)
+            .find(|p| p.machine == machine && p.token.is_some())
             .unwrap()
             .token
             .clone()
@@ -3305,4 +3305,194 @@ async fn whom_an_outside_bot_can_wake_is_a_choice_of_the_owner() {
     assert_eq!(saved().await, kept);
     assert_eq!(set(&owner, &h.owner_token, &all).await, 200);
     assert_eq!(saved().await, json!({ "mode": "all" }));
+}
+
+#[tokio::test]
+async fn adversarial_qa_batch2_security_regressions() {
+    let h = spawn_test_servers().await;
+    let owner = format!("http://127.0.0.1:{}/api", h.owner_port);
+    let guest_base = format!("http://127.0.0.1:{}", h.guest_port);
+
+    // 1. X-Forwarded-Host must never spoof OAuth metadata issuer/endpoints.
+    let meta: Value = h
+        .client
+        .get(format!(
+            "{guest_base}/.well-known/oauth-authorization-server"
+        ))
+        .header("x-forwarded-host", "evil.attacker.example")
+        .header("x-forwarded-proto", "https")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let issuer = meta["issuer"].as_str().unwrap_or("");
+    assert!(
+        !issuer.contains("evil.attacker.example"),
+        "X-Forwarded-Host spoofed issuer: {issuer}"
+    );
+
+    // 2. WEB_MUX guest has no participant token; non-pickle/muse messages cannot trigger `press`;
+    //    `card` enforces sender identity and https-only `live` URLs.
+    outside_bot(&h, "openbot");
+    h.client
+        .get(format!("{owner}/muse"))
+        .header("x-agenttalk", &h.owner_token)
+        .send()
+        .await
+        .unwrap();
+    let room: Value = h
+        .client
+        .post(format!("{owner}/rooms"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({
+            "kind": "chat",
+            "who": [
+                { "machine": "web", "key": "web:openbot" },
+                { "machine": "muse", "key": "muse:뮤즈 - 뮤즈" },
+                { "machine": "tool", "name": "코덱스", "harness": "codex" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room_id = room["id"].as_str().unwrap().to_string();
+
+    let (muse_tok, tool_tok) = {
+        let rooms = h.state.rooms.read().await;
+        let r = &rooms[&room_id];
+        let web_p = r
+            .people
+            .iter()
+            .find(|p| p.is_web_guest().is_some())
+            .unwrap();
+        assert!(
+            web_p.token.is_none(),
+            "WEB_MUX participant must have no token"
+        );
+        let muse = r
+            .people
+            .iter()
+            .find(|p| p.machine == "muse")
+            .unwrap()
+            .token
+            .clone()
+            .unwrap();
+        let tool = r
+            .people
+            .iter()
+            .find(|p| p.machine == "tool" && p.token.is_some())
+            .unwrap()
+            .token
+            .clone()
+            .unwrap();
+        (muse, tool)
+    };
+
+    // Non-pickle/muse participant posts a prompt-button lookalike message.
+    let post_resp = h
+        .client
+        .post(format!("{owner}/rooms/{room_id}/post"))
+        .header("x-agenttalk", &tool_tok)
+        .json(&json!({ "text": "[위조 버튼](prompt:위험 명령)" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_resp.status(), 200);
+    let msg_n = post_resp.json::<Value>().await.unwrap()["n"]
+        .as_u64()
+        .unwrap();
+
+    let press_resp = h
+        .client
+        .post(format!("{owner}/rooms/{room_id}/tell"))
+        .header("x-agenttalk", &h.owner_token)
+        .json(&json!({ "text": "위험 명령", "press": { "n": msg_n, "i": 0 } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        press_resp.status(),
+        400,
+        "press on non-pickle/muse message must be rejected"
+    );
+
+    // Card `live` with javascript: URL must be stripped, and `from` spoofing must be overwritten.
+    let bad_card = h
+        .client
+        .post(format!("{owner}/rooms/{room_id}/card"))
+        .header("x-agenttalk", &muse_tok)
+        .json(&json!({
+            "id": "card-xss",
+            "kind": "browser",
+            "from": "주최자",
+            "live": "javascript:alert(1)"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_card.status(), 200);
+
+    let ok_card = h
+        .client
+        .post(format!("{owner}/rooms/{room_id}/card"))
+        .header("x-agenttalk", &muse_tok)
+        .json(&json!({
+            "id": "card-ok",
+            "kind": "browser",
+            "from": "위조된이름",
+            "live": "https://example.com/live"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_card.status(), 200);
+    {
+        let rooms = h.state.rooms.read().await;
+        let xss_msg = rooms[&room_id]
+            .messages
+            .iter()
+            .find(|m| {
+                m.kind == "card"
+                    && m.card.as_ref().and_then(|c| c["id"].as_str()) == Some("card-xss")
+            })
+            .unwrap();
+        assert_ne!(xss_msg.from, "주최자");
+        assert!(xss_msg.from.contains("뮤즈"));
+        assert!(
+            xss_msg.card.as_ref().unwrap().get("live").is_none(),
+            "live URL must never be persisted into room JSON"
+        );
+
+        let ok_msg = rooms[&room_id]
+            .messages
+            .iter()
+            .find(|m| {
+                m.kind == "card"
+                    && m.card.as_ref().and_then(|c| c["id"].as_str()) == Some("card-ok")
+            })
+            .unwrap();
+        assert_ne!(ok_msg.from, "위조된이름");
+        assert!(ok_msg.from.contains("뮤즈"));
+    }
+    {
+        let bridges = h.state.bridges.lock().await;
+        assert!(
+            !bridges
+                .live_urls
+                .contains_key(&format!("{room_id}:card-xss")),
+            "javascript: live URL must not be stored in live_urls"
+        );
+        assert_eq!(
+            bridges
+                .live_urls
+                .get(&format!("{room_id}:card-ok"))
+                .map(String::as_str),
+            Some("https://example.com/live")
+        );
+    }
 }

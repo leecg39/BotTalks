@@ -169,12 +169,18 @@ impl WebStore {
         }
     }
 
+    fn read_checked_unlocked(&self) -> CoreResult<WebConfig> {
+        match fs::read_to_string(&self.file) {
+            Ok(s) => serde_json::from_str::<LegacyWebConfigRaw>(&s)
+                .map(LegacyWebConfigRaw::into_config)
+                .map_err(|e| CoreError::internal(format!("web.json 파싱 실패: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WebConfig::default()),
+            Err(e) => Err(CoreError::internal(format!("web.json 읽기 실패: {e}"))),
+        }
+    }
+
     fn read_unlocked(&self) -> WebConfig {
-        fs::read_to_string(&self.file)
-            .ok()
-            .and_then(|s| serde_json::from_str::<LegacyWebConfigRaw>(&s).ok())
-            .map(LegacyWebConfigRaw::into_config)
-            .unwrap_or_default()
+        self.read_checked_unlocked().unwrap_or_default()
     }
 
     fn write_unlocked(&self, cfg: &WebConfig) -> CoreResult<()> {
@@ -185,19 +191,20 @@ impl WebStore {
     }
 
     pub fn read(&self) -> WebConfig {
-        let _guard = self.io_lock.lock().unwrap();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.read_unlocked()
     }
 
     pub fn write(&self, cfg: &WebConfig) -> CoreResult<()> {
-        let _guard = self.io_lock.lock().unwrap();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.write_unlocked(cfg)
     }
 
     /// Changes the file in one step, so that no other change gets lost.
+    /// Refuses to overwrite an existing corrupted web.json with empty defaults.
     pub fn change(&self, edit: impl FnOnce(&mut WebConfig) -> CoreResult<()>) -> CoreResult<()> {
-        let _guard = self.io_lock.lock().unwrap();
-        let mut cfg = self.read_unlocked();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.read_checked_unlocked()?;
         edit(&mut cfg)?;
         self.write_unlocked(&cfg)
     }
@@ -213,8 +220,8 @@ impl WebStore {
     pub fn add_guest(&self, id: &str) -> CoreResult<()> {
         let (name, user) =
             preset_info(id).ok_or_else(|| CoreError::bad("더할 수 없는 손님입니다"))?;
-        let _guard = self.io_lock.lock().unwrap();
-        let mut cfg = self.read_unlocked();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.read_checked_unlocked()?;
         if !cfg.guests.iter().any(|g| g.id == id) {
             cfg.guests.push(WebGuestRecord {
                 id: id.to_string(),
@@ -249,15 +256,15 @@ impl WebStore {
     }
 
     pub fn remove_guest(&self, id: &str) -> CoreResult<()> {
-        let _guard = self.io_lock.lock().unwrap();
-        let mut cfg = self.read_unlocked();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.read_checked_unlocked()?;
         cfg.guests.retain(|g| g.id != id);
         self.write_unlocked(&cfg)
     }
 
     pub fn new_pass(&self, id: &str) -> CoreResult<(String, String)> {
-        let _guard = self.io_lock.lock().unwrap();
-        let mut cfg = self.read_unlocked();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.read_checked_unlocked()?;
         let g = cfg
             .guests
             .iter_mut()
@@ -295,8 +302,8 @@ impl WebStore {
     }
 
     pub fn create_session(&self, guest_id: &str) -> CoreResult<String> {
-        let _guard = self.io_lock.lock().unwrap();
-        let mut cfg = self.read_unlocked();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.read_checked_unlocked()?;
         let g = cfg
             .guests
             .iter_mut()
@@ -337,8 +344,8 @@ impl WebStore {
             return Ok(());
         }
         let h = sha256_hex(cookie_token);
-        let _guard = self.io_lock.lock().unwrap();
-        let mut cfg = self.read_unlocked();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.read_checked_unlocked()?;
         for g in &mut cfg.guests {
             g.sessions.retain(|s| s.h != h);
         }
@@ -346,8 +353,8 @@ impl WebStore {
     }
 
     pub fn end_all_sessions(&self) -> CoreResult<()> {
-        let _guard = self.io_lock.lock().unwrap();
-        let mut cfg = self.read_unlocked();
+        let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.read_checked_unlocked()?;
         for g in &mut cfg.guests {
             g.sessions.clear();
         }

@@ -1257,15 +1257,19 @@ async fn post_room_tell(
             if room.messages[m_idx].chosen.is_some() || i >= ps.len() {
                 return Err(ApiError::bad("누를 수 없는 단추입니다"));
             }
-            text = ps[i].clone();
-            press_chosen = Some((m_idx, i));
             let by_id = room.messages[m_idx].by.clone();
-            let author_is_muse = by_id.as_deref().is_some_and(|bid| {
+            let author_machine = by_id.as_deref().and_then(|bid| {
                 room.people
                     .iter()
                     .find(|p| p.id == bid)
-                    .is_some_and(|p| p.machine == MUSE)
+                    .map(|p| p.machine.as_str())
             });
+            if !matches!(author_machine, Some(PICKLE | MUSE)) {
+                return Err(ApiError::bad("누를 수 없는 단추입니다"));
+            }
+            text = ps[i].clone();
+            press_chosen = Some((m_idx, i));
+            let author_is_muse = author_machine == Some(MUSE);
             if let Some(src_arr) = room.messages[m_idx].src.as_ref().and_then(|v| v.as_array()) {
                 let mut k = i;
                 for s in src_arr {
@@ -1492,6 +1496,7 @@ async fn post_room_kick(
 ) -> Result<Response, ApiError> {
     let pid = body.get("pid").and_then(|v| v.as_str()).unwrap_or("");
     state.kick_room_person(&id, pid).await?;
+    state.prune_disallowed_held(Some(&id)).await;
     Ok(json_no_store(json!({ "ok": true })))
 }
 
@@ -2248,7 +2253,7 @@ async fn post_room_post(
             .people
             .iter()
             .find(|p| p.id == pid)
-            .is_some_and(|p| p.machine == "tool");
+            .is_some_and(|p| p.machine == "tool" && p.mux.as_deref() != Some(WEB_MUX));
         if !is_tool {
             return Err(ApiError::forbidden("권한 없음"));
         }
@@ -2358,11 +2363,7 @@ async fn post_room_card(
             }
             room.messages.push(Message {
                 n: room.messages.len() + 1,
-                from: body
-                    .get("from")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&p_name)
-                    .to_string(),
+                from: p_name,
                 by: None,
                 text: format!("[피클 카드] {label}"),
                 kind: "card".to_string(),
@@ -2381,14 +2382,18 @@ async fn post_room_card(
     };
     let live_key = format!("{id}:{cid}");
     if let Some(live) = body.get("live").and_then(|v| v.as_str())
-        && live.starts_with("https://")
+        && let Ok(parsed) = url::Url::parse(live)
+        && parsed.scheme() == "https"
+        && parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
     {
         state
             .bridges
             .lock()
             .await
             .live_urls
-            .insert(live_key.clone(), live.to_string());
+            .insert(live_key.clone(), parsed.to_string());
     }
     if let Some(st) = body.get("state").and_then(|v| v.as_str())
         && st != "pending"
@@ -3533,6 +3538,13 @@ async fn post_setup_web_on(
         Ok(json_no_store(json!({ "ok": true, "url": url })))
     } else {
         tailscale::funnel_off().await;
+        let guest_ids: Vec<String> = state
+            .web_store
+            .read()
+            .guests
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
         state
             .web_store
             .change(|c| {
@@ -3542,6 +3554,10 @@ async fn post_setup_web_on(
             })
             .map_err(|e| ApiError::bad(e.to_string()))?;
         let _ = state.web_store.end_all_sessions();
+        for gid in &guest_ids {
+            state.guest_mcp.revoke_guest(gid);
+        }
+        state.prune_disallowed_held(None).await;
         state.peer_cache.lock().await.at = 0;
         Ok(json_no_store(json!({ "ok": true })))
     }
@@ -3582,6 +3598,7 @@ async fn post_setup_web_remove(
     let gid = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
     state.web_store.remove_guest(gid).map_err(ApiError)?;
     state.guest_mcp.revoke_guest(gid);
+    state.prune_disallowed_held(None).await;
     state.peer_cache.lock().await.at = 0;
     Ok(json_no_store(json!({ "ok": true })))
 }
@@ -3606,6 +3623,7 @@ async fn post_setup_web_wake(
         }
     }
     state.web_store.set_wake(gid, wake.clone())?;
+    state.prune_disallowed_held(None).await;
     Ok(json_no_store(json!({ "ok": true, "wake": wake })))
 }
 
@@ -3769,15 +3787,18 @@ async fn post_setup_tailscale_add(
 ) -> Result<Response, ApiError> {
     let dns = body.get("dns").and_then(|v| v.as_str()).unwrap_or("");
     let label = body.get("label").and_then(|v| v.as_str());
-    let machine = tailscale::add_peer(&state.paths.home, dns, label)
+    // Run the 15s SSH reachability probe outside any global config lock.
+    let validated_dns = tailscale::probe_peer_ssh(dns)
         .await
+        .map_err(ApiError::bad)?;
+    let mut cfg = state.config.write().await;
+    let machine = tailscale::persist_peer_config(&state.paths.home, &validated_dns, label)
         .map_err(ApiError::bad)?;
     if let Some(ref m) = machine {
         let mut machines = state.machines.write().await;
         if !machines.iter().any(|x| x.id == m.id) {
             machines.push(m.clone());
         }
-        let mut cfg = state.config.write().await;
         if !cfg.machines.iter().any(|x| x.id == m.id) {
             cfg.machines.push(m.clone());
         }
@@ -3795,6 +3816,7 @@ async fn post_setup_tailscale_remove(
 ) -> Result<Response, ApiError> {
     let dns = body.get("dns").and_then(|v| v.as_str()).map(|s| s.trim());
     let id = body.get("id").and_then(|v| v.as_str()).map(|s| s.trim());
+    let mut cfg = state.config.write().await;
     tailscale::remove_peer(&state.paths.home, dns, id).map_err(ApiError::bad)?;
     let target_dns = dns.unwrap_or("");
     let target_host = target_dns.split('@').next_back().unwrap_or("");
@@ -3817,7 +3839,7 @@ async fn post_setup_tailscale_remove(
         true
     };
     state.machines.write().await.retain(filter_fn);
-    state.config.write().await.machines.retain(filter_fn);
+    cfg.machines.retain(filter_fn);
     let mut pc = state.peer_cache.lock().await;
     pc.at = 0;
     pc.list = None;

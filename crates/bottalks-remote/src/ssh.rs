@@ -117,16 +117,22 @@ def run_openbot(agent_id, prompt, call_ms, payload=None):
                 delegated_payload = dict(payload)
                 delegated_payload["delegated"] = True
                 res = subprocess.run(
-                    ["sudo", "-n", "-u", "openbot", sys.executable, "-c", "import base64,sys;exec(base64.b64decode(sys.argv[1]))", sys.argv[1]],
+                    ["sudo", "-n", "-u", "openbot", sys.executable, "-c", "import base64,sys;exec(base64.b64decode(sys.argv[1]))", sys.argv[1], "--delegated"],
                     input=json.dumps(delegated_payload, ensure_ascii=False),
                     capture_output=True,
                     text=True,
                     timeout=max(20.0, float(call_ms) / 1000.0 + 20.0),
                 )
                 if res.returncode == 0 and (res.stdout or "").strip():
-                    sys.stdout.write(res.stdout)
-                    sys.stdout.flush()
-                    return
+                    for ln in (res.stdout or "").splitlines():
+                        try:
+                            obj = json.loads(ln.strip())
+                            if isinstance(obj, dict) and "ready" not in obj:
+                                sys.stdout.write(ln + "\n")
+                                sys.stdout.flush()
+                                return
+                        except Exception:
+                            pass
             except Exception:
                 pass
         emit({"error": "원격 서버의 OpenBot이 꺼져 있거나 Local scripts가 꺼져 있습니다."})
@@ -196,7 +202,7 @@ def run_openbot(agent_id, prompt, call_ms, payload=None):
             return
         time.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
 
-def find_tool(tool_id):
+def find_tool(tool_id, exe_only=False):
     search_dirs = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
     nvm_dirs = sorted(glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin")), reverse=True)
     for extra in [
@@ -209,7 +215,10 @@ def find_tool(tool_id):
     ]:
         if extra and extra not in search_dirs:
             search_dirs.append(extra)
-    exts = (".exe", ".cmd", ".bat") if os.name == "nt" else ("",)
+    if os.name == "nt":
+        exts = (".exe",) if exe_only else (".exe", ".cmd", ".bat")
+    else:
+        exts = ("",)
     for d in search_dirs:
         for ext in exts:
             p = os.path.join(d, tool_id + ext)
@@ -224,6 +233,35 @@ def exit_error(res):
     lines = (res.stderr or "").strip().splitlines()
     return lines[-1][:200] if lines else f"답 없이 끝났습니다(종료 코드 {res.returncode})"
 
+def resolve_windows_cmd_shim(bin_path):
+    """Avoid BatBadBut (CVE-2024-24576): never execute .cmd/.bat with untrusted prompts via cmd.exe."""
+    try:
+        import re as _re
+        with open(bin_path, "r", encoding="utf-8", errors="ignore") as f:
+            raw = f.read()
+        parent = os.path.dirname(bin_path)
+        node = find_tool("node", exe_only=True)
+        if not node or (os.name == "nt" and not node.lower().endswith(".exe")):
+            return None
+        for m in _re.finditer(r'["\']?%(?:dp0|~dp0)%?[\\/]*([^"\'\r\n\s]+\.(?:c?m?js))["\']?', raw, _re.IGNORECASE):
+            rel = m.group(1).lstrip("\\/").replace("\\", os.sep).replace("/", os.sep)
+            if not rel:
+                continue
+            script = os.path.normpath(os.path.join(parent, rel))
+            if os.path.isfile(script):
+                return [node, script]
+    except Exception:
+        pass
+    return None
+
+def prepare_tool_argv(bin_path, args):
+    if os.name == "nt" and bin_path.lower().endswith((".cmd", ".bat")):
+        resolved = resolve_windows_cmd_shim(bin_path)
+        if not resolved:
+            return None
+        return resolved + args
+    return [bin_path] + args
+
 def run_tool(tool_id, prompt, call_ms):
     if tool_id not in ("claude", "codex", "gemini"):
         emit({"error": f"지원하지 않는 도구입니다: {tool_id}"})
@@ -235,10 +273,19 @@ def run_tool(tool_id, prompt, call_ms):
     tmp = tempfile.gettempdir()
     timeout_s = max(10.0, float(call_ms) / 1000.0)
     if tool_id == "codex":
-        out_file = os.path.join(tmp, f"codex-{uuid.uuid4()}.txt")
+        priv_dir = tempfile.mkdtemp(prefix="bt-codex-", dir=tmp)
         try:
+            try:
+                os.chmod(priv_dir, 0o700)
+            except Exception:
+                pass
+            out_file = os.path.join(priv_dir, "out.txt")
+            argv = prepare_tool_argv(bin_path, ["exec", "--skip-git-repo-check", "-o", out_file, "--", prompt])
+            if not argv:
+                emit({"error": "Windows .cmd/.bat 래퍼에서 직접 실행 대상을 찾지 못했습니다."})
+                return
             res = subprocess.run(
-                [bin_path, "exec", "--skip-git-repo-check", "-o", out_file, "--", prompt],
+                argv,
                 cwd=tmp,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -255,8 +302,8 @@ def run_tool(tool_id, prompt, call_ms):
             return
         finally:
             try:
-                if os.path.exists(out_file):
-                    os.unlink(out_file)
+                import shutil
+                shutil.rmtree(priv_dir, ignore_errors=True)
             except Exception:
                 pass
         if not text and res.returncode != 0:
@@ -265,9 +312,14 @@ def run_tool(tool_id, prompt, call_ms):
         emit({"text": text})
         return
 
+    tool_args = ["-p", "--", prompt] if (tool_id == "claude" and prompt.startswith("-")) else ["-p", prompt]
+    argv = prepare_tool_argv(bin_path, tool_args)
+    if not argv:
+        emit({"error": "Windows .cmd/.bat 래퍼에서 직접 실행 대상을 찾지 못했습니다."})
+        return
     try:
         res = subprocess.run(
-            [bin_path, "-p", prompt],
+            argv,
             cwd=tmp,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -284,7 +336,8 @@ def run_tool(tool_id, prompt, call_ms):
     emit({"text": text})
 
 # The prompt is sent only after this line, so without it nothing has arrived here.
-emit({"ready": True})
+if "--delegated" not in sys.argv[2:]:
+    emit({"ready": True})
 try:
     payload = json.loads(sys.stdin.read() or "{}")
     kind = payload.get("kind")
@@ -301,31 +354,57 @@ except Exception as e:
 "#;
 
 const AVATAR_FETCH_PY: &str = r#"
-import base64, json, os, re, subprocess, sys
+import base64, json, os, re, stat, subprocess, sys
 
 def read_avatars(agent_ids, base_dirs):
     out = []
-    safe_re = re.compile(r'^[A-Za-z0-9_.-]{1,80}$')
+    safe_re = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$')
     for aid in agent_ids[:20]:
-        if not isinstance(aid, str) or not safe_re.match(aid):
+        if not isinstance(aid, str) or not safe_re.match(aid) or ".." in aid:
             continue
         for base in base_dirs:
-            ad = os.path.join(base, "avatars", "agents", aid)
+            av_root = os.path.realpath(os.path.join(base, "avatars", "agents"))
+            ad = os.path.join(av_root, aid)
             try:
-                if not os.path.isdir(ad):
+                if os.path.islink(ad) or not os.path.isdir(ad):
+                    continue
+                real_ad = os.path.realpath(ad)
+                if os.path.commonpath([av_root, real_ad]) != av_root or real_ad == av_root:
                     continue
                 best = None
-                for fn in os.listdir(ad):
+                for fn in os.listdir(real_ad):
                     lo = fn.lower()
                     if not (lo.endswith(".png") or lo.endswith(".jpg") or lo.endswith(".jpeg") or lo.endswith(".webp")):
                         continue
-                    fp = os.path.join(ad, fn)
-                    st = os.stat(fp)
-                    if os.path.isfile(fp) and 0 < st.st_size <= 1500000 and (best is None or st.st_mtime > best[0]):
+                    fp = os.path.join(real_ad, fn)
+                    st = os.lstat(fp)
+                    if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 1500000 and (best is None or st.st_mtime > best[0]):
                         best = (st.st_mtime, fn, st.st_size, fp)
                 if best:
-                    with open(best[3], "rb") as f:
+                    flags = (
+                        os.O_RDONLY
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_NONBLOCK", 0)
+                    )
+                    fd = os.open(best[3], flags)
+                    f = None
+                    try:
+                        fst = os.fstat(fd)
+                        if not stat.S_ISREG(fst.st_mode) or fst.st_size <= 0 or fst.st_size > 1500000:
+                            continue
+                        f = os.fdopen(fd, "rb")
                         raw = f.read(1500001)
+                    finally:
+                        if f is not None:
+                            try:
+                                f.close()
+                            except Exception:
+                                pass
+                        else:
+                            try:
+                                os.close(fd)
+                            except Exception:
+                                pass
                     if 0 < len(raw) <= 1500000:
                         ext = best[1].rsplit(".", 1)[-1].lower()
                         if ext == "jpeg":
@@ -751,6 +830,16 @@ fn clean_ssh_command(host: &str, remote_cmd: &str) -> Command {
         "BatchMode=yes",
         "-o",
         "ConnectTimeout=8",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ForwardX11=no",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
         "--",
         host,
         remote_cmd,
@@ -776,14 +865,16 @@ pub async fn discover_remote_peers(machine: &MachineConfig) -> Result<Vec<PeerSe
     }
     let mut cmd = clean_ssh_command(ssh_host, "python3 - --remote");
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(PEERS_PY.as_bytes()).await;
-        let _ = stdin.shutdown().await;
-    }
-    let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
-        .await
-        .map_err(|_| "연결 안 됨 (응답 시간 초과)".to_string())?
-        .map_err(|e| e.to_string())?;
+    let output = tokio::time::timeout(Duration::from_secs(15), async {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(PEERS_PY.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        child.wait_with_output().await
+    })
+    .await
+    .map_err(|_| "연결 안 됨 (응답 시간 초과)".to_string())?
+    .map_err(|e| e.to_string())?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(classify_ssh_error(&stderr));
@@ -798,14 +889,14 @@ pub async fn fetch_remote_openbot_avatars(
     agent_ids: &[String],
 ) -> Vec<RemoteAvatarPayload> {
     static SAFE_RE: OnceLock<Regex> = OnceLock::new();
-    let re = SAFE_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_.-]{1,80}$").unwrap());
+    let re = SAFE_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$").unwrap());
     let Some(ssh_host) = machine.ssh.as_deref().filter(|h| valid_ssh_target(h)) else {
         return Vec::new();
     };
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     for id in agent_ids {
-        if re.is_match(id) && seen.insert(id.clone()) {
+        if re.is_match(id) && !id.contains("..") && seen.insert(id.clone()) {
             ids.push(id.clone());
             if ids.len() >= 20 {
                 break;
@@ -875,29 +966,38 @@ async fn run_script(
 ) -> Result<RemoteTurnOutput, RemoteTurnError> {
     use RemoteTurnError::{Failed, Unreachable};
     let mut child = cmd.spawn().map_err(|e| Failed(e.to_string()))?;
-    let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         return Err(Failed("SSH를 시작하지 못했습니다".to_string()));
     };
+    const MAX_SSH_IO: u64 = 8 * 1024 * 1024;
     let mut stdout = BufReader::new(stdout);
     let mut err_t = tokio::spawn(async move {
         let mut b = Vec::new();
-        let _ = stderr.read_to_end(&mut b).await;
+        let _ = stderr.take(MAX_SSH_IO).read_to_end(&mut b).await;
         String::from_utf8_lossy(&b).to_string()
     });
 
     let ready = tokio::time::timeout(ready_limit, async {
         let mut line = Vec::new();
-        while stdout
-            .read_until(b'\n', &mut line)
-            .await
-            .is_ok_and(|n| n > 0)
-        {
-            if is_ready_line(&line) {
-                return Ok(());
+        let mut total = 0usize;
+        loop {
+            let rem = (MAX_SSH_IO as usize).saturating_sub(total);
+            let mut limited = (&mut stdout).take(rem as u64 + 1);
+            match limited.read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    total = total.saturating_add(n);
+                    if total > MAX_SSH_IO as usize {
+                        return Err(Failed("원격 출력이 너무 큽니다".to_string()));
+                    }
+                    if is_ready_line(&line) {
+                        return Ok(());
+                    }
+                    line.clear();
+                }
             }
-            line.clear();
         }
         let code = child.wait().await.ok().and_then(|s| s.code());
         let err = (&mut err_t).await.unwrap_or_default();
@@ -909,9 +1009,15 @@ async fn run_script(
         })
     });
     match ready.await {
-        Ok(ready) => ready?,
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let _ = child.kill().await;
+            err_t.abort();
+            return Err(e);
+        }
         Err(_) => {
             let _ = child.kill().await;
+            err_t.abort();
             return Err(Unreachable("연결 안 됨 (응답 시간 초과)".to_string()));
         }
     }
@@ -921,14 +1027,16 @@ async fn run_script(
         let _ = stdin.write_all(payload.as_bytes()).await;
         drop(stdin);
         let mut b = Vec::new();
-        let _ = stdout.read_to_end(&mut b).await;
+        let _ = stdout.take(MAX_SSH_IO).read_to_end(&mut b).await;
         let _ = child.wait().await;
         String::from_utf8_lossy(&b).to_string()
     });
     let Ok(out) = answer.await else {
         let _ = child.kill().await;
+        err_t.abort();
         return Err(Failed("원격 응답 시간이 초과되었습니다".to_string()));
     };
+    err_t.abort();
     let Some(parsed) = parse_runner_output(&out) else {
         return Err(Failed(
             "보낸 뒤 연결이 끊겨 답을 받지 못했습니다. 두 번 보내지 않습니다".to_string(),
@@ -1012,9 +1120,15 @@ impl RemoteAgentRunner {
         let answer_limit = Duration::from_millis(call_ms.saturating_add(30_000));
         let cmd = clean_ssh_command(ssh_host, &remote_cmd);
         let result = run_script(cmd, &payload, READY_LIMIT, answer_limit).await;
-        if let Err(Unreachable(why)) = &result {
-            let off = (Instant::now(), why.clone());
-            self.off.lock().await.insert(machine.id.clone(), off);
+        match &result {
+            Err(Unreachable(why)) => {
+                let off = (Instant::now(), why.clone());
+                self.off.lock().await.insert(machine.id.clone(), off);
+            }
+            _ => {
+                // Machine responded over SSH; clear any stale unreachable marker.
+                self.off.lock().await.remove(&machine.id);
+            }
         }
         result
     }
@@ -1158,5 +1272,27 @@ mod tests {
         assert_eq!(peers[0].key, "remote-openbot:main");
         assert_eq!(peers[0].mux, "OpenBot");
         assert_eq!(peers[1].key, "remote-tool:claude");
+    }
+
+    #[test]
+    fn clean_ssh_command_disables_forwarding_and_enables_keepalive() {
+        let cmd = clean_ssh_command("mac.example", "echo ok");
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for required in [
+            "ClearAllForwardings=yes",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=3",
+        ] {
+            assert!(
+                args.iter().any(|a| a == required),
+                "missing ssh option {required} in {args:?}"
+            );
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! Owner decisions are local annotations on one observed run. They grant no execution rights.
 use super::*;
 mod pilot;
+mod scan;
 use crate::t3_history::analyze;
 use uuid::Uuid;
 
@@ -85,6 +86,10 @@ pub(super) enum Request {
     Overview {
         unit_cost: Option<u32>,
     },
+    /// Reads T3 and the checkout first. `Overview` only shows what is stored.
+    Analyze {
+        unit_cost: Option<u32>,
+    },
     Review {
         room: String,
         n: usize,
@@ -127,6 +132,7 @@ pub(super) async fn handle(
 ) -> Result<Response, ApiError> {
     let unit_cost = match &request {
         Request::Overview { unit_cost }
+        | Request::Analyze { unit_cost }
         | Request::Review { unit_cost, .. }
         | Request::Improve { unit_cost, .. }
         | Request::Inspect { unit_cost, .. }
@@ -136,31 +142,23 @@ pub(super) async fn handle(
                 .ok_or_else(|| ApiError::bad("GitHub 연동이 꺼져 있습니다."))?;
             return Ok(json_no_store(json!(policy.inspect(*number).await?)));
         }
-        Request::Audit {} => {
-            let root = state
-                .t3
-                .audit_root
-                .clone()
-                .ok_or_else(|| ApiError::bad("코드 감사 폴더가 설정되지 않았습니다."))?;
-            let guard = state
-                .t3
-                .audit_guard
-                .clone()
-                .try_lock_owned()
-                .map_err(|_| ApiError::bad("코드 감사가 이미 진행 중입니다."))?;
-            let result = tokio::task::spawn_blocking(move || {
-                let _guard = guard;
-                crate::t3_audit::audit(&root)
-            })
-            .await
-            .map_err(|_| ApiError::bad("코드 감사에 실패했습니다."))?
-            .map_err(ApiError::bad)?;
-            return Ok(json_no_store(result));
-        }
+        Request::Audit {} => return Ok(json_no_store(audit(&state).await?)),
     };
     if unit_cost.is_some_and(|price| price > 100_000_000) {
         return Err(ApiError::bad("예산 단가는 0~100,000,000원으로 입력하세요."));
     }
+    let analysis = if matches!(request, Request::Analyze { .. }) {
+        let inspect = async {
+            match state.t3.audit_root {
+                Some(_) => Some(audit(&state).await),
+                None => None,
+            }
+        };
+        let (scan, audit) = tokio::join!(scan::run(&state), inspect);
+        Some((scan?, audit))
+    } else {
+        None
+    };
     if let Request::Improve {
         room,
         n,
@@ -206,11 +204,31 @@ pub(super) async fn handle(
             let mut binding: Binding =
                 serde_json::from_value(state.store.load_kv(&key)?.unwrap_or_default())
                     .map_err(|_| ApiError::bad("연결된 작업이 없습니다."))?;
-            let Binding::Linked { thread, review, .. } = &mut binding else {
+            let Binding::Linked {
+                thread,
+                review,
+                outgoing,
+                ..
+            } = &mut binding
+            else {
                 return Err(ApiError::bad("작업이 시작되지 않았습니다."));
             };
+            if outgoing.is_some() {
+                return Err(coded(
+                    409,
+                    UNCONFIRMED,
+                    "앞서 보낸 메시지가 도착했는지 T3에서 먼저 확인하세요.",
+                ));
+            }
             if thread.status != Status::Done {
                 return Err(ApiError::bad("완료된 작업만 검토할 수 있습니다."));
+            }
+            if matches!(decision, Transition::Reviewed | Transition::Approved)
+                && thread.run_id.is_none()
+            {
+                return Err(ApiError::bad(
+                    "실행 식별자가 확인되지 않은 작업은 승인할 수 없습니다. 다시 조회하세요.",
+                ));
             }
             decide(&state, &key, review, &revision, decision, proposed).await?;
             let rooms = state.rooms.read().await;
@@ -229,10 +247,52 @@ pub(super) async fn handle(
         _ => "offline",
     };
     // Keep the SQLite snapshot and JSON aggregation off the async executor.
-    let report = tokio::task::spawn_blocking(move || report(&state, mode, unit_cost))
+    let mut report = tokio::task::spawn_blocking(move || report(&state, mode, unit_cost))
         .await
         .map_err(|_| ApiError::bad("개발센터 기록을 불러오지 못했습니다."))??;
+    if let Some((scan, audit)) = analysis {
+        report["scan"] = json!(scan);
+        match audit {
+            Some(Ok(result)) => report["audit"] = result,
+            Some(Err(ApiError(e))) => report["auditError"] = json!(e.message),
+            None => {}
+        }
+    }
     Ok(json_no_store(report))
+}
+
+async fn audit(state: &AppState) -> Result<Value, ApiError> {
+    let root = state
+        .t3
+        .audit_root
+        .clone()
+        .ok_or_else(|| ApiError::bad("코드 감사 폴더가 설정되지 않았습니다."))?;
+    let guard = state
+        .t3
+        .audit_guard
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| ApiError::bad("코드 감사가 이미 진행 중입니다."))?;
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        crate::t3_audit::audit(&root)
+    })
+    .await
+    .map_err(|_| ApiError::bad("코드 감사에 실패했습니다."))?
+    .map_err(ApiError::bad)
+}
+
+fn suffix(t: &Connector) -> String {
+    format!(":{}:{}", t.origin(), t.project())
+}
+/// The message that a stored `binding_key` belongs to.
+fn root_of(key: &str, suffix: &str) -> Option<(String, usize)> {
+    let (room, n) = key
+        .strip_prefix("t3:")?
+        .strip_suffix(suffix)?
+        .split_once(':')?;
+    let room = String::from_utf8(hex::decode(room).ok()?).ok()?;
+    Some((room, n.parse().ok()?))
 }
 
 async fn decide(
@@ -292,55 +352,47 @@ fn report(state: &AppState, mode: &str, unit_cost: Option<u32>) -> Result<Value,
     let mut truncated = false;
     let target = state.t3.target.as_ref();
     if let Some(t) = target {
-        let suffix = format!(":{}:{}", t.origin(), t.project());
+        let suffix = suffix(t);
         let records = state
             .store
             .development_records(&suffix, MAX_ROOTS as u32 + 1)?;
         truncated = records.len() > MAX_ROOTS;
+        let rooms = state.rooms.blocking_read();
         for row in records.into_iter().take(MAX_ROOTS) {
-            let Some((room, n)) = row
-                .key
-                .strip_prefix("t3:")
-                .and_then(|k| k.strip_suffix(&suffix))
-                .and_then(|k| k.split_once(':'))
-            else {
+            let Some((room, n)) = root_of(&row.key, &suffix) else {
                 continue;
             };
-            let (Some(room), Ok(n)) = (
-                hex::decode(room)
-                    .ok()
-                    .and_then(|v| String::from_utf8(v).ok()),
-                n.parse::<usize>(),
-            ) else {
-                continue;
-            };
-            let binding: Option<Binding> = row
-                .binding
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(|_| ApiError::bad("작업 연결 기록을 읽지 못했습니다."))?;
-            let history: History = row
-                .history
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(|_| ApiError::bad("작업 이력을 읽지 못했습니다."))?
-                .unwrap_or_default();
-            let mut item = json!({"room":room,"n":n,"status":"unlinked","checkedAt":0,"shared":false,
-                                "revision":"","decision":"pending","decidedAt":null,"checks":history.checks(),"history":history.report()});
-            let pilot: Option<pilot::Run> = row
-                .pilot
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(|_| ApiError::bad("개선 이력 오류"))?;
-            item["pilot"] = pilot.as_ref().map_or(Value::Null, |r| r.view());
-            item["proposal"] = json!(pilot::proposal(&row.key, &history, pilot.as_ref()));
-            let rooms = state.rooms.blocking_read();
             let Ok(root) = validate(rooms.get(&room), n) else {
                 continue;
             };
+            let binding: Option<Binding> =
+                match row.binding.as_deref().map(serde_json::from_str).transpose() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        tracing::warn!(key = %row.key, "skipping corrupted T3 binding record");
+                        continue;
+                    }
+                };
+            let history: History =
+                match row.history.as_deref().map(serde_json::from_str).transpose() {
+                    Ok(v) => v.unwrap_or_default(),
+                    Err(_) => {
+                        tracing::warn!(key = %row.key, "skipping corrupted T3 history record");
+                        continue;
+                    }
+                };
+            let pilot: Option<pilot::Run> =
+                match row.pilot.as_deref().map(serde_json::from_str).transpose() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        tracing::warn!(key = %row.key, "skipping corrupted T3 pilot record");
+                        None
+                    }
+                };
+            let mut item = json!({"room":room,"n":n,"status":"unlinked","checkedAt":0,"shared":false,
+                                "revision":"","decision":"pending","decidedAt":null,"checks":history.checks(),"history":history.report()});
+            item["pilot"] = pilot.as_ref().map_or(Value::Null, |r| r.view());
+            item["proposal"] = json!(pilot::proposal(&row.key, &history, pilot.as_ref()));
             item["roomTitle"] = json!(root.title.as_deref().unwrap_or(&room));
             match binding {
                 Some(Binding::Linked {
@@ -350,6 +402,7 @@ fn report(state: &AppState, mode: &str, unit_cost: Option<u32>) -> Result<Value,
                     ..
                 }) => {
                     item["status"] = json!(thread.status);
+                    item["url"] = json!(thread.url);
                     item["checkedAt"] = json!(checked);
                     item["shared"] = json!(shared(root, n, &thread.id));
                     item["revision"] = json!(review.revision);

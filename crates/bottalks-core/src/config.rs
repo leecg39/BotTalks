@@ -120,6 +120,7 @@ impl AppPaths {
                 std::env::var("AGENTTALK_PORT")
                     .ok()
                     .and_then(|v| v.parse::<u16>().ok())
+                    .filter(|&p| (1..=65500).contains(&p))
             })
             .unwrap_or(49610);
         Self {

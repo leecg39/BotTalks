@@ -151,6 +151,16 @@ test('connection is a trusted local link in a separate tab, followed by an expli
   assert.equal(signedIn, false)
   assert.ok(ui.find('Connect T3'))
 })
+test('a task under a name that T3 made keeps its link', async () => {
+  const link = {id:'mcp:launch:da99', status:'running', title:'Launched', url:'https://app.t3.codes/threads/e/mcp%3Alaunch%3Ada99'}
+  const links = async change => {
+    const ui = mount(() => ({mode:'read',link:{...link,...change}}))
+    await ui.click('Develop')
+    return ui.all().filter(n => n.href?.includes('/threads/')).map(n => n.href)
+  }
+  assert.deepEqual(await links({}),[link.url])
+  assert.deepEqual(await links({id:'mcp:launch:other'}),[])
+})
 test('a failed refresh keeps the selected task, and unlink is explicit and scoped', async () => {
   const ui = mount(({action}) => {
     if (action === 'refresh') throw new Error()

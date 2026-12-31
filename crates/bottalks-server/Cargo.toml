@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-bottalks-t3 = { path = "../bottalks-t3", version = "=0.2.0" }
+bottalks-t3 = { path = "../bottalks-t3", version = "=0.2.1" }
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true

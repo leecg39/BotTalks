@@ -55,7 +55,9 @@ pub async fn run_server(opts: ServerOptions) -> anyhow::Result<()> {
     if opts.trial {
         owner_router = owner_router.layer(axum::middleware::from_fn(only_hello));
     } else {
+        let _ = std::fs::remove_file(state.paths.home.join(crate::update::UPDATE_LOCK));
         state.fail_lost_turns().await;
+        state.dispatch_pending_turns().await;
         state.spawn_background_tasks();
     }
 

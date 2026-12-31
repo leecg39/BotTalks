@@ -1,4 +1,4 @@
-// The owner's improvement page: polling and ending a run that T3 never created or no longer has.
+// The owner's project view: the analysis button, and the improvement page with its polling and ending of a run.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -51,6 +51,66 @@ async function openPilot(pilot) {
   ui.dialog.find('button','자율 개선').onclick()
   return ui
 }
+
+const analyzed = {project:'demo',mode:'write',auditEnabled:true,analysis:{suggestions:[]},
+  audit:{head:'abc',added:1,removed:0,untracked:0,files:[],findings:[{level:'warn',message:'큰 변경입니다.'}]},
+  scan:{at:1,error:null,checked:4,changed:1,found:1,missing:0,othersTotal:3,
+    others:[{title:'T3에서 만든 작업',status:'running',url:'https://app.t3.codes/threads/e/o'},{title:'링크 없는 작업',status:'later',url:null}]},
+  tasks:[['done',4],['starting',3],['failed',2],['needs_input',1]].map(([status,n]) => ({room:'r',n,roomTitle:'방',status,revision:'v'+n,
+    url:status === 'starting' ? undefined : 'https://app.t3.codes/threads/e/'+n,
+    checks:n === 2 ? [{action:'refresh',outcome:'failed',count:2,recovered:false}] : [],history:{events:[]}}))}
+async function analyze(change = {}) {
+  const ui = setup({status:'done'})
+  ui.center.open()
+  await settle()
+  Object.assign(ui.report,analyzed,change)
+  ui.dialog.find('button','분석 시작').onclick()
+  await settle()
+  return ui
+}
+const rows = node => node.tag === 'div' && node.className === 'dc-row' ? [node] : node.children.flatMap(rows)
+
+test('opening shows the saved records, and only the button asks for an analysis', async () => {
+  const ui = setup({status:'done'})
+  ui.center.open()
+  await settle()
+  assert.equal(ui.dialog.find('h3','분석 결과'),undefined)
+  ui.dialog.find('button','비용 분석').onclick()
+  Object.assign(ui.report,analyzed)
+  ui.dialog.find('button','분석 시작').onclick()
+  assert.ok(ui.dialog.find('div','T3 작업과 코드를 확인하는 중'))
+  await settle()
+  assert.deepEqual(ui.calls.map(c => c.action),['overview','analyze'])
+  assert.ok(ui.dialog.find('h2','작업 관리'),'the result opens from any page')
+  assert.ok(ui.dialog.find('h3','분석 결과'))
+})
+
+test('an analysis lists what the owner can do next, the most urgent first', async () => {
+  const ui = await analyze()
+  const shown = rows(ui.dialog).map(r => r.text)
+  const order = ['방 #1T3가 허락이나 답을','방 #2작업이 실패','방 #3시작됐는지','방 #4작업이 끝났습니다','반복 실패 1건','코드에서 확인할 점 1건']
+  assert.deepEqual(order.map((text,i) => shown[i].startsWith(text)),order.map(() => true),shown.join('\n'))
+  assert.ok(ui.dialog.find('div','분석을 마쳤습니다. 확인할 일 6건'))
+  assert.ok(ui.dialog.find('div','T3에서 확인한 작업 4건 · 상태가 바뀐 작업 1건 · 시작을 확인해 다시 연결한 작업 1건'))
+  const [waiting,,uncertain] = rows(ui.dialog)
+  assert.equal(waiting.find('a','T3에서 열기').href,'https://app.t3.codes/threads/e/1')
+  assert.equal(uncertain.find('a','T3에서 열기'),undefined)
+  const others = ui.dialog.find('details','연결되지 않은 T3 작업 3건')
+  assert.ok(others.find('div','링크 없는 작업미확인'))
+  assert.ok(others.find('div','외 1건'))
+  ui.dialog.find('button','자동 평가').onclick()
+  assert.ok(ui.dialog.find('h2','자동 평가'))
+})
+
+test('an analysis without T3 says so and still shows the saved records and the audit', async () => {
+  const scan = {at:1,error:'T3 연결을 다시 승인하세요.',checked:0,changed:0,found:0,missing:0,others:[],othersTotal:0}
+  const ui = await analyze({mode:'offline',scan,tasks:[],audit:undefined,auditError:'코드 감사가 이미 진행 중입니다.'})
+  assert.ok(ui.dialog.find('div','저장된 기록으로 분석했습니다. T3 연결을 다시 승인하세요. 원글을 열고 개발 탭에서'))
+  assert.equal(ui.dialog.find('div','T3에서 확인한 작업'),undefined)
+  assert.match(rows(ui.dialog)[0].text,/코드 감사를 하지 못했습니다.*이미 진행 중/)
+  const quiet = await analyze({tasks:[],audit:undefined,scan:{...scan,error:null}})
+  assert.ok(quiet.dialog.find('div','지금 확인할 일이 없습니다.'))
+})
 
 test('polling pauses while the page is hidden and resumes without a click', async () => {
   const ui = await openPilot({status:'running'})

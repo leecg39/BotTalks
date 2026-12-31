@@ -33,9 +33,17 @@ impl Git<'_> {
             return Err(LIMIT);
         }
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let hooks = format!("core.hooksPath={null}");
+        let attrs = format!("core.attributesFile={null}");
+        let excludes = format!("core.excludesFile={null}");
         let mut cmd = Command::new("git");
-        cmd.env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        cmd.env_clear();
+        for key in ["PATH", "SystemRoot", "SYSTEMDRIVE", "COMSPEC"] {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", null)
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", "")
@@ -50,11 +58,11 @@ impl Git<'_> {
                 "-c",
                 "core.fsmonitor=false",
                 "-c",
-                "core.hooksPath=/dev/null",
+                &hooks,
                 "-c",
-                "core.attributesFile=/dev/null",
+                &attrs,
                 "-c",
-                "core.excludesFile=/dev/null",
+                &excludes,
                 "-c",
                 "credential.helper=",
             ])
@@ -131,19 +139,36 @@ pub(crate) fn audit(root: &Path) -> Result<Value, &'static str> {
             return Err(INVALID);
         }
     }
-    if !root.is_absolute() || !root.join(".git").exists() {
+    let git_meta = std::fs::symlink_metadata(root.join(".git")).map_err(|_| INVALID)?;
+    if !root.is_absolute() || git_meta.file_type().is_symlink() {
         return Err(INVALID);
     }
+    let canon_root = std::fs::canonicalize(root).map_err(|_| INVALID)?;
     let git = Git {
         root,
         deadline: Instant::now() + Duration::from_secs(8),
     };
-    let revision = git.output(&["rev-parse", "--show-prefix", "--verify", "HEAD^{commit}"])?;
-    let head = std::str::from_utf8(&revision)
-        .map_err(|_| INVALID)?
-        .strip_prefix('\n')
-        .ok_or(INVALID)?
-        .trim_end();
+    let revision = git.output(&[
+        "rev-parse",
+        "--show-prefix",
+        "--is-inside-work-tree",
+        "--show-toplevel",
+        "--verify",
+        "HEAD^{commit}",
+    ])?;
+    let rev_text = std::str::from_utf8(&revision).map_err(|_| INVALID)?;
+    let mut lines = rev_text.lines();
+    let prefix = lines.next().ok_or(INVALID)?;
+    let inside = lines.next().ok_or(INVALID)?;
+    let toplevel = lines.next().ok_or(INVALID)?;
+    let head = lines.next().ok_or(INVALID)?.trim_end();
+    if !prefix.is_empty()
+        || inside != "true"
+        || lines.next().is_some()
+        || std::fs::canonicalize(toplevel).map_err(|_| INVALID)? != canon_root
+    {
+        return Err(INVALID);
+    }
     if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(INVALID);
     }
@@ -179,7 +204,7 @@ pub(crate) fn audit(root: &Path) -> Result<Value, &'static str> {
     };
     let stats = git.output(&diff("--numstat"))?;
     let mut files = Vec::new();
-    let (mut added, mut removed) = (0, 0);
+    let (mut added, mut removed) = (0u64, 0u64);
     let (mut source, mut tests, mut sensitive, mut binary) = (false, false, false, false);
     for row in stats.split(|&b| b == 0).filter(|r| !r.is_empty()) {
         if files.len() >= 500 {
@@ -228,8 +253,8 @@ pub(crate) fn audit(root: &Path) -> Result<Value, &'static str> {
             ]
             .iter()
             .any(|tag| lower.contains(tag));
-        added += a;
-        removed += d;
+        added = added.saturating_add(a);
+        removed = removed.saturating_add(d);
         files.push(File {
             path,
             added: a,
@@ -254,7 +279,7 @@ pub(crate) fn audit(root: &Path) -> Result<Value, &'static str> {
     if source && !tests {
         findings.push(json!({"level":"info","message":"소스가 바뀌었지만 변경 목록에 별도 테스트 파일이 없습니다. 내부 테스트나 기존 검증 범위를 확인하세요."}));
     }
-    if added + removed >= 500 || files.len() >= 20 {
+    if added.saturating_add(removed) >= 500 || files.len() >= 20 {
         findings.push(
             json!({"level":"info","message":"변경 범위가 큽니다. 기능별로 나누어 검토하세요."}),
         );
@@ -366,5 +391,17 @@ mod tests {
         assert!(!text.contains("private") && !text.contains("staged"));
         assert!(!root.join("side-effect").exists());
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    }
+
+    #[test]
+    fn rejects_worktree_escape_outside_audit_root() {
+        let repo = Repo::new();
+        let outside = std::env::temp_dir().join(format!("bt-outside-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "outside\n").unwrap();
+        repo.git(&["config", "core.worktree", outside.to_str().unwrap()]);
+        let result = audit(&repo.0);
+        let _ = fs::remove_dir_all(&outside);
+        assert!(result.is_err(), "core.worktree escape must be rejected");
     }
 }

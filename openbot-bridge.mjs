@@ -47,7 +47,16 @@ export function readOpenBotConnection() {
     const url = fs.readFileSync(path.join(dir, 'url'), 'utf8').trim()
     const token = fs.readFileSync(path.join(dir, 'token'), 'utf8').trim()
     if (!url || !token) return null
-    return { url, token, dir }
+    let parsed
+    try { parsed = new URL(url) } catch { return null }
+    if (parsed.protocol !== 'http:') return null
+    if (parsed.username || parsed.password) return null
+    const host = parsed.hostname.toLowerCase()
+    if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) return null
+    const port = Number(parsed.port || 80)
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null
+    const cleanUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`
+    return { url: cleanUrl, token, dir }
   } catch {
     return null
   }
@@ -92,21 +101,29 @@ async function openbotRequest(target, method, apiPath, body, timeoutMs = 30000) 
 }
 
 export function findLocalOpenBotAvatar(agentId, baseDir = path.dirname(automationDir())) {
-  if (!agentId || !/^[A-Za-z0-9_.-]{1,80}$/.test(agentId)) return null
-  const dir = path.join(baseDir, 'avatars', 'agents', agentId)
+  if (!agentId || agentId === '.' || agentId === '..' || agentId.includes('..') || !/^[A-Za-z0-9_.-]{1,80}$/.test(agentId)) return null
+  const agentsRoot = path.join(baseDir, 'avatars', 'agents')
+  const dir = path.join(agentsRoot, agentId)
   try {
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null
+    const rootReal = fs.realpathSync(agentsRoot)
+    const dirLstat = fs.lstatSync(dir)
+    if (dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) return null
+    const dirReal = fs.realpathSync(dir)
+    if (dirReal === rootReal || !dirReal.startsWith(rootReal + path.sep)) return null
     let best = null
     for (const fn of fs.readdirSync(dir)) {
       const low = fn.toLowerCase()
       if (!/\.(png|jpe?g|webp)$/.test(low)) continue
       const fp = path.join(dir, fn)
       let st
-      try { st = fs.statSync(fp) } catch { continue }
-      if (!st.isFile() || st.size <= 0 || st.size > 1500000) continue
+      try { st = fs.lstatSync(fp) } catch { continue }
+      if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > 1500000) continue
+      let fpReal
+      try { fpReal = fs.realpathSync(fp) } catch { continue }
+      if (!fpReal.startsWith(dirReal + path.sep)) continue
       if (!best || st.mtimeMs > best.mtimeMs) {
         const ext = low.endsWith('.png') ? 'png' : low.endsWith('.webp') ? 'webp' : 'jpg'
-        best = { filePath: fp, ext, mtimeMs: st.mtimeMs, sig: `${fn}:${st.size}:${Math.floor(st.mtimeMs / 1000)}` }
+        best = { filePath: fpReal, ext, mtimeMs: st.mtimeMs, sig: `${fn}:${st.size}:${Math.floor(st.mtimeMs / 1000)}` }
       }
     }
     return best
@@ -189,6 +206,7 @@ async function api(method, p, { token = ownerToken(), body } = {}) {
     method,
     headers: { 'x-agenttalk': token, 'content-type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(35000),
   })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
@@ -252,7 +270,7 @@ async function run() {
     }
     try {
       const { seats: got, needAvatars } = await api('POST', '/api/openbot', { body: { agents } })
-      for (const s of got || []) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s) }
+      for (const s of got || []) if (!seats.has(s.pid)) { seats.set(s.pid, true); seat(s).catch((e) => { log('자리 오류', s.room, e?.message ?? String(e)); seats.delete(s.pid) }) }
       if (Array.isArray(needAvatars) && needAvatars.length) {
         const baseDir = path.dirname(automationDir())
         for (const aid of needAvatars.slice(0, 20)) {

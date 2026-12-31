@@ -1,6 +1,6 @@
 // Exercise the actual CLI, shared SQLite state, browser APIs and MCP transport on loopback.
 import assert from 'node:assert/strict'
-import {spawn} from 'node:child_process'
+import {spawn,spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {once} from 'node:events'
 import {existsSync, mkdtempSync, readFileSync, mkdirSync, writeFileSync, rmSync} from 'node:fs'
@@ -35,6 +35,14 @@ async function sendMessage(state,args,{reply,refuse,lose}) {
     threadId:'one',messageId:'m'+state.inbox.length,runId:'r3',status:'queued',delivery:'queued',
   })}]})
 }
+// T3 0.1.18 names launched threads and runs like this, and escapes the names in its links.
+function launched(request) {
+  const threadId = 'mcp:launch:'+createHash('sha256').update(request).digest('hex')
+  return {request,threadId,projectId:'demo',title:'BotTalks · '+request.slice(0,8),status:'running',
+    link:'https://app.t3.codes/threads/env-1/'+encodeURIComponent(threadId),runtimeMode:'approval-required',
+    latestRunId:'run:thread:'+encodeURIComponent(threadId)+':ordinal:1'}
+}
+const visible = ({request,...row}) => row
 function mockServer(state) {
   return createServer(async (req,res) => {
     try {
@@ -78,11 +86,15 @@ function mockServer(state) {
       const {name,arguments:args} = params
       if (name==='t3_thread_list') {
         assert.equal(args.projectId,'demo')
+        if (state.rows) return reply({structuredContent:{projectId:'demo',threads:state.rows
+          .filter(r=>!args.clientRequestId || r.request===args.clientRequestId).map(visible)}})
         if (args.clientRequestId) assert.equal(args.clientRequestId,state.lastAttempt)
         const threads = state.empty ? [] : [task]
         return reply({structuredContent:{projectId:'demo',threads}})
       }
       if (name==='t3_thread_read') {
+        if (state.rows) return reply({structuredContent:{items:[],
+          thread:visible(state.rows.find(r=>r.threadId===args.threadId))}})
         assert.equal(args.threadId,'one')
         assert.equal(args.view,'messages')
         state.limits.push([args.limit,args.maxCharsPerItem])
@@ -114,7 +126,12 @@ function mockServer(state) {
       assert.ok(args.clientRequestId)
       state.lastAttempt = args.clientRequestId
       state.starts++
+      if (state.rows) state.rows.push(launched(args.clientRequestId))
       if (state.lost) return res.destroy()
+      if (state.rows) {
+        const {threadId,link,projectId,latestRunId} = state.rows.at(-1)
+        return reply({structuredContent:{threadId,link,projectId,runId:latestRunId,status:'queued'}})
+      }
       await sleep(70)
       reply({structuredContent:{...task,status:'running'}})
     } catch (e) { state.error = e; res.writeHead(500).end() }
@@ -202,7 +219,7 @@ for (const write of [false,true]) test('T3 loopback integration · ' + (write?'s
   for (const key of ['',plugin]) {
     assert.ok([401,403].includes((await request(path+'1',{action:'status'},key)).status))
     assert.ok([401,403].includes((await request('t3/connect',{},key)).status))
-    for(const action of ['overview','review','audit']) {
+    for(const action of ['overview','analyze','review','audit']) {
       const body = action==='review' ? {action,room:'demo',n:1,decision:'reviewed',revision:'stale'} : {action}
       assert.ok([401,403].includes((await center(body,key)).status))
     }
@@ -722,4 +739,98 @@ test('without the write switch no answer can be sent', built, async t => {
   assert.deepEqual([mode,answers],['read',undefined])
   assert.equal((await send()).status,403)
   assert.equal(state.calls.length,0)
+})
+
+const originals = n => Array.from({length:n},(_,i)=>({n:i+1,kind:'owner',text:'original '+(i+1),from:'owner',at:Date.now()}))
+
+test('a launch is linked under the names that T3 gives to threads and runs', built, async t => {
+  const {state,start,connect,run,ok,request} = await bench(t,{write:true,messages:originals(1)})
+  state.rows = []
+  await start()
+  await connect()
+  const {link,error} = await ok(run('launch',{prompt:'only this draft'}))
+  assert.equal(error,null)
+  const [{threadId,link:url}] = state.rows
+  assert.deepEqual([link.id,link.url,link.status],[threadId,url,'running'])
+  state.rows[0].waitingForInput = true
+  assert.equal((await ok(run('refresh',{threadId}))).link.status,'needs_input')
+  state.rows[0].status = 'completed'
+  delete state.rows[0].waitingForInput
+  // A decision holds only while the run is known to be the same.
+  const revision = async () => {
+    await ok(run('refresh',{threadId}))
+    return (await ok(request('t3/center',{action:'overview'}))).tasks[0].revision
+  }
+  assert.equal(await revision(),await revision())
+})
+
+test('an analysis reads T3 once and brings the linked tasks up to date', built, async t => {
+  const audited = mkdtempSync(join(tmpdir(),'bt-audit-'))
+  t.after(()=>rmSync(audited,{recursive:true,force:true}))
+  const git = (...args) => assert.equal(spawnSync('git',['-c','user.name=t','-c','user.email=t@localhost',...args],{cwd:audited}).status,0)
+  writeFileSync(join(audited,'a.txt'),'one\n')
+  git('init','-q')
+  git('add','.')
+  git('commit','-qm','first')
+  writeFileSync(join(audited,'a.txt'),'one\ntwo\n')
+  const {state,start,connect,run,ok,request,mock} = await bench(t,{write:true,messages:originals(4),env:{BOTTALKS_T3_AUDIT_ROOT:audited}})
+  const analyze = () => ok(request('t3/center',{action:'analyze'}))
+  const of = (report,n) => report.tasks.find(task=>task.n===n)
+  state.rows = []
+  await start()
+
+  // Not connected yet: the checkout is still inspected.
+  const offline = await analyze()
+  assert.match(offline.scan.error,/다시 승인/)
+  assert.deepEqual([offline.audit.added,offline.audit.removed],[1,0])
+  await connect()
+  await ok(run('launch',{prompt:'only this draft'},1))
+  state.lost = true
+  assert.equal((await ok(run('launch',{prompt:'only this draft'},2))).link.status,'starting')
+  state.lost = false
+  state.rows[0].waitingForInput = true
+  state.rows.push({...launched('elsewhere'),title:'Started in T3'})
+
+  state.trace.length = 0
+  const first = await analyze()
+  assert.deepEqual(state.trace,['t3_thread_list','t3_thread_list'],'one list, and one lookup for the unclear launch')
+  assert.equal(first.scan.error,null)
+  assert.deepEqual([first.scan.checked,first.scan.changed,first.scan.found],[2,1,1])
+  assert.deepEqual(first.scan.others.map(o=>o.title),['Started in T3'])
+  assert.equal(first.scan.othersTotal,1)
+  assert.equal(of(first,1).status,'needs_input')
+  assert.equal(of(first,1).url,state.rows[0].link)
+  assert.equal(of(first,1).history.events[0].action,'refresh')
+  assert.equal(of(first,2).status,'running')
+  assert.equal(of(first,2).history.events[0].action,'link')
+  assert.equal(first.audit.files.length,1)
+  assert.equal(state.starts,2,'an analysis never starts a task')
+
+  // Nothing new: no new history, and a finished task keeps its review.
+  delete state.rows[0].waitingForInput
+  state.rows[0].status = 'completed'
+  const done = of(await analyze(),1)
+  assert.equal(done.status,'done')
+  const again = await analyze()
+  assert.deepEqual([again.scan.checked,again.scan.changed,again.scan.found],[2,0,0])
+  assert.deepEqual(of(again,1).history,done.history)
+  assert.equal(of(again,1).revision,done.revision)
+
+  state.rows[1].status = 'failed'
+  assert.equal(of(await analyze(),2).history.events[0].outcome,'failed')
+
+  // The tasks keep their places, also when T3 no longer lists one of them.
+  await ok(run('refresh',{threadId:state.rows[0].threadId},1))
+  assert.deepEqual((await analyze()).tasks.map(task=>task.n),[1,2])
+  state.rows.splice(1,1)
+  const less = await analyze()
+  assert.deepEqual([less.scan.checked,less.scan.missing],[1,1])
+  assert.equal(of(less,2).status,'failed')
+
+  mock.closeAllConnections()
+  await new Promise(resolve=>mock.close(resolve))
+  const down = await analyze()
+  assert.match(down.scan.error,/응답하지 않습니다/)
+  assert.equal(of(down,1).status,'done','what is known stays')
+  assert.ok(down.audit)
 })

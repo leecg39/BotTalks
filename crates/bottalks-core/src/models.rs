@@ -337,8 +337,16 @@ pub struct PeerSession {
 impl PeerSession {
     /// The same as [`Person::wake_keys`] for the agent before it is in a room.
     pub fn wake_keys(&self) -> Vec<String> {
+        // Only local sessions keep `app_id` when invited into a room, so ignore remote
+        // `app_id` here so `PeerSession::wake_keys()` matches `Person::wake_keys()`.
+        let no_app_id = None;
+        let app_id = if self.machine == "local" {
+            &self.app_id
+        } else {
+            &no_app_id
+        };
         wake_keys(
-            [&self.app_id, &self.session_id],
+            [app_id, &self.session_id],
             &self.machine,
             self.remote.as_ref(),
             &self.harness,
@@ -354,11 +362,25 @@ fn wake_keys(
     remote: Option<&RemoteRef>,
     harness: &str,
 ) -> Vec<String> {
-    let ids: Vec<String> = ids.into_iter().flatten().cloned().collect();
-    if !ids.is_empty() {
-        return ids;
+    let mut keys: Vec<String> = Vec::new();
+    if let Some(a) = ids[0].as_deref().filter(|s| !s.is_empty()) {
+        keys.push(a.to_string());
     }
-    let agent = remote.and_then(|r| r.agent_id.as_deref().or(r.tool.as_deref()));
+    if let Some(s) = ids[1].as_deref().filter(|s| !s.is_empty()) {
+        if matches!(machine, "openbot" | "aside") {
+            // Scope openbot/aside session ids to their machine so an OpenBot agent named "new"
+            // cannot collide with Aside's "new" browser session.
+            keys.push(format!("{machine}:{s}"));
+        } else {
+            keys.push(s.to_string());
+        }
+    }
+    if !keys.is_empty() {
+        return keys;
+    }
+    let agent = remote
+        .and_then(|r| r.agent_id.as_deref().or(r.tool.as_deref()))
+        .filter(|s| !s.is_empty());
     vec![format!("{machine}:{}", agent.unwrap_or(harness))]
 }
 

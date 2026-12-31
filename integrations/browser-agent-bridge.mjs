@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { DIR, HOME, PORT } from '../settings.mjs'
+import { holdLock } from '../bridge-lock.mjs'
 import { finishTurn } from '../bridge-turn.mjs'
 import { EgoBrowser } from './ego-browser.mjs'
 import { BROWSER_AGENTS } from './browser-agents.mjs'
@@ -19,8 +20,14 @@ const base = `http://127.0.0.1:${PORT}`
 const checkComposer = `return await mp.evaluate(selector => !!document.querySelector(selector), ${JSON.stringify(agent.composer)});`
 const readReply = `return await mp.evaluate(({ rows, rowIdSelector, rowTextSelector, idAttribute, streaming }) => ({
   messages: [...document.querySelectorAll(rows)].filter(row => !row.matches('[aria-label="나"],[aria-label="You"]'))
-    .map(row => ({ id: (rowIdSelector && row.querySelector(rowIdSelector) || row).getAttribute(idAttribute),
-      text: ((rowTextSelector && row.querySelector(rowTextSelector) || row.firstElementChild || row).innerText || '').trim() })).filter(row => row.id),
+    .map(row => {
+      const idNode = rowIdSelector ? row.querySelector(rowIdSelector) : row;
+      const textNode = rowTextSelector ? row.querySelector(rowTextSelector) : (row.firstElementChild || row);
+      return {
+        id: idNode ? idNode.getAttribute(idAttribute) : null,
+        text: textNode ? (textNode.innerText || '').trim() : '',
+      };
+    }).filter(row => row.id && (!rowTextSelector || row.text)),
   busy: !!streaming && !!document.querySelector(streaming),
 }), ${JSON.stringify(agent)});`
 
@@ -85,14 +92,15 @@ async function ask(seat, turn) {
   ].join('\n\n')
   await sendMessage(prompt)
   const deadline = Date.now() + 160000
+  const markerRe = new RegExp('(?:^|\\n)[\\s*`>#-]*' + marker + '[*`:#-]*(?:$|\\s)', 'm')
   let last = '', stableSince = Date.now()
   while (Date.now() < deadline) {
     await wait(1800)
     const { messages, busy } = await browser.run(readReply)
     const newText = messages.filter(row => !before.has(row.id)).map(row => row.text).join('\n')
-    const start = newText.indexOf(marker)
-    if (start < 0) continue
-    const reply = newText.slice(start + marker.length).replace(/^[\s*`:#-]+/, '').trim()
+    const hit = markerRe.exec(newText)
+    if (!hit) continue
+    const reply = newText.slice(hit.index + hit[0].length).replace(/^[\s*`:#-]+/, '').trim()
     if (reply !== last || busy) { last = reply; stableSince = Date.now() }
     if (reply && !busy && Date.now() - stableSince >= 5000) return { text: reply }
   }
@@ -100,9 +108,10 @@ async function ask(seat, turn) {
 }
 
 async function run() {
+  await fs.mkdir(HOME, { recursive: true, mode: 0o700 })
   const owner = (await fs.readFile(path.join(HOME, 'owner.token'), 'utf8')).trim()
   const pidFile = path.join(HOME, machine + '-bridge.pid')
-  await fs.writeFile(pidFile, String(process.pid), { mode: 0o600 })
+  holdLock(pidFile, { run: `browser-agent-bridge.mjs run ${machine}` })
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { browser.stop(); process.exit(0) })
   const seats = new Set()
   let jobs = Promise.resolve()

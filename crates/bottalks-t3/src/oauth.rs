@@ -15,6 +15,23 @@ const INVALID: &str = "연결 요청이 유효하지 않거나 만료되었습�
 const EXCHANGE: &str = "T3 인증에 실패했습니다. 다시 연결하세요.";
 const READ: &str = "orchestration:read";
 const WRITE: &str = "orchestration:operate";
+const MAX_OAUTH_BODY: usize = 64 * 1024;
+const MAX_CLIENT_ID: usize = 512;
+const MAX_TOKEN_LEN: usize = 4096;
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+    err: &'static str,
+) -> Result<T, String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| err)? {
+        if buf.len().saturating_add(chunk.len()) > MAX_OAUTH_BODY {
+            return Err(err.into());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|_| err.into())
+}
 
 #[derive(Default)]
 pub struct OAuth(Mutex<Session>);
@@ -82,6 +99,7 @@ impl Grant {
         let mut values = scopes.split_ascii_whitespace();
         if !self.token_type.eq_ignore_ascii_case("bearer")
             || self.access_token.is_empty()
+            || self.access_token.len() > MAX_TOKEN_LEN
             || !self.access_token.bytes().all(|b| b.is_ascii_graphic())
             || !values.clone().any(|s| s == READ)
             || values.clone().any(|s| s == WRITE) != write
@@ -127,7 +145,7 @@ impl OAuth {
             READ
         };
         let start_gen = self.0.lock().await.generation;
-        let registration = client
+        let resp = client
             .post(format!("{origin}/oauth/mcp/register"))
             .json(&json!({
                 "client_name":"BotTalks", "redirect_uris":[redirect],
@@ -137,11 +155,10 @@ impl OAuth {
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| REGISTER)?
-            .json::<Registration>()
-            .await
             .map_err(|_| REGISTER)?;
+        let registration: Registration = read_bounded_json(resp, REGISTER).await?;
         if registration.client_id.is_empty()
+            || registration.client_id.len() > MAX_CLIENT_ID
             || registration.redirect_uris != [redirect]
             || registration.token_endpoint_auth_method != "none"
         {
@@ -190,7 +207,7 @@ impl OAuth {
             let pending = session.pending.as_ref().ok_or(INVALID)?;
             if origin != pending.origin
                 || !same_secret(state, &pending.state)
-                || issuer.is_some_and(|i| i.trim_end_matches('/') != origin)
+                || issuer.is_some_and(|i| i != origin && i.strip_suffix('/') != Some(origin))
                 || pending.created.elapsed() >= Duration::from_secs(600)
                 || code.is_empty()
                 || code.len() > 4096
@@ -201,7 +218,7 @@ impl OAuth {
             let pending = session.pending.take().ok_or(INVALID)?;
             (pending, session.generation)
         };
-        let grant = client
+        let resp = client
             .post(format!("{origin}/oauth/mcp/token"))
             .form(&[
                 ("grant_type", "authorization_code"),
@@ -214,10 +231,8 @@ impl OAuth {
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| EXCHANGE)?
-            .json::<Grant>()
-            .await
             .map_err(|_| EXCHANGE)?;
+        let grant: Grant = read_bounded_json(resp, EXCHANGE).await?;
         let (token, until) = grant.validate(pending.write)?;
         let mut session = self.0.lock().await;
         if session.generation != start_gen {

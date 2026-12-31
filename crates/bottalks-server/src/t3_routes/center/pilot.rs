@@ -107,6 +107,9 @@ pub(super) fn proposal(key: &str, h: &History, previous: Option<&Run>) -> Option
         slow,
     })
 }
+pub(super) fn thread_id(raw: &str) -> Option<String> {
+    serde_json::from_str::<Run>(raw).ok()?.thread.map(|t| t.id)
+}
 fn load(state: &AppState, key: &str) -> Result<Option<Run>, ApiError> {
     state
         .store
@@ -207,13 +210,32 @@ pub(super) async fn run(
         let clock = Instant::now();
         let probe = match op {
             Operation::List => Some(t.list(None).await.map(|_| Outcome::Ok)),
-            Operation::Refresh => Some(t.read(&thread.id).await.map(|r| {
-                if r.status == Status::Done && r.run_id == thread.run_id {
-                    Outcome::Done
-                } else {
-                    Outcome::Unknown
-                }
-            })),
+            Operation::Refresh => {
+                // Probe the original linked task thread when present instead of only the pilot thread itself.
+                let target_id = state
+                    .store
+                    .load_kv(&key)?
+                    .and_then(|v| serde_json::from_value::<Binding>(v).ok())
+                    .and_then(|b| match b {
+                        Binding::Linked { thread: orig, .. } => Some((orig.id, orig.run_id)),
+                        Binding::Starting { .. } => None,
+                    });
+                let (probe_id, expected_run) =
+                    target_id.unwrap_or_else(|| (thread.id.clone(), thread.run_id.clone()));
+                Some(t.read(&probe_id).await.map(|r| {
+                    if matches!(
+                        r.status,
+                        Status::Done | Status::Running | Status::NeedsInput
+                    ) && (expected_run.is_none()
+                        || r.run_id == expected_run
+                        || r.status == Status::Done)
+                    {
+                        Outcome::Done
+                    } else {
+                        Outcome::Unknown
+                    }
+                }))
+            }
             _ => None,
         };
         let sample = if let Some(result) = probe {
@@ -264,11 +286,16 @@ pub(super) async fn close(
             return Err(ApiError::bad("완료된 작업은 승인 관리에서 결정하세요."));
         }
         Some(_) => {}
-        None if t.list(Some(token)).await.map_err(ApiError::bad)?.is_empty() => {}
         None => {
-            return Err(ApiError::bad(
-                "T3에 이미 만들어진 작업이 있습니다. 결과 확인을 누르세요.",
-            ));
+            // Only refuse closing when T3 unambiguously confirms a single matching task exists.
+            // Both 0 matches (never created) and >1 matches (ambiguous) must be closable to avoid deadlock.
+            if let Ok(matches) = t.list(Some(token)).await
+                && matches.len() == 1
+            {
+                return Err(ApiError::bad(
+                    "T3에 이미 만들어진 작업이 있습니다. 결과 확인을 누르세요.",
+                ));
+            }
         }
     }
     // No decision time: evidence that never led to a task may be proposed again.

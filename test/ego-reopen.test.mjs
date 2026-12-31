@@ -97,3 +97,19 @@ test('a reopened tab keeps working when the startup restore opened a second one'
   assert.equal(await ego.browser.ready(URL_OF, { resume: true, timeoutMs: 10000 }), 'https://muse.ai/thread/new')
   assert.deepEqual(await ego.session(), { spaceId: 3, page: 'p9', resumeKeptTab: true })
 })
+
+test('same-origin login path is not overwritten when reopening a closed tab', async (t) => {
+  for (const [service, redirect] of [
+    [{ origin: 'https://claude.ai', route: '/duet', entry: 'https://claude.ai/duet' }, 'https://claude.ai/login?next=%2Fduet'],
+    [{ origin: 'https://muse.ai', route: '/', entry: 'https://muse.ai/thread/new' }, 'https://muse.ai/login?next=%2Fthread%2Fnew'],
+  ]) {
+    const ego = await fake(t, { tabs: [other], redirect, service })
+    const turn = () => ego.browser.ready(URL_OF, { resume: true, timeoutMs: 10000 })
+    await assert.rejects(turn(), /로그인을 완료해 주세요/)
+    await assert.rejects(turn(), /로그인을 완료해 주세요/)
+    const { tabs, log } = await ego.state()
+    assert.equal(tabs.length, 2, '동일 출처 로그인 탭을 새로 또 열지 않아야 합니다')
+    assert.equal(log.filter((x) => x.startsWith('goto')).length, 1, '동일 출처 로그인 화면을 덮어쓰지 않아야 합니다')
+    assert.equal((await ego.session()).opened, true, '로그인 완료 전 opened 플래그가 지워지지 않아야 합니다')
+  }
+})

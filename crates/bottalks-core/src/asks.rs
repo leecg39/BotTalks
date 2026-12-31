@@ -95,7 +95,7 @@ pub enum WakePolicy {
 }
 
 impl WakePolicy {
-    pub(crate) fn allows(&self, person: &Person) -> bool {
+    pub fn allows(&self, person: &Person) -> bool {
         match self {
             Self::All => true,
             Self::None => false,

@@ -123,6 +123,8 @@ pub(crate) struct History {
     checks: Option<Vec<Check>>,
     events: Vec<Event>,
     clock: Option<Clock>,
+    #[serde(default)]
+    task_failed: bool,
 }
 
 impl History {
@@ -168,7 +170,25 @@ impl History {
             count: 1,
             elapsed_ms,
         };
-        let verdict = self.verdicts(std::iter::once(&event)).last().unwrap().1;
+        let verdict = match outcome {
+            Outcome::Failed if action == Refresh && self.task_failed => Verdict::Inconclusive,
+            _ => self.verdicts(std::iter::once(&event)).last().unwrap().1,
+        };
+        match outcome {
+            Outcome::Failed => self.task_failed = true,
+            Outcome::Ok | Outcome::Running | Outcome::NeedsInput | Outcome::Done
+                if matches!(
+                    action,
+                    Launch | Link | Refresh | Unlink | ClearPending | Send
+                ) =>
+            {
+                self.task_failed = false;
+            }
+            Outcome::Unknown if matches!(action, Launch | Link) => {
+                self.task_failed = false;
+            }
+            _ => {}
+        }
         observe(&mut checks, &event, verdict);
         self.checks = Some(checks);
         if action == Refresh
@@ -257,10 +277,31 @@ impl History {
             })
     }
 
+    pub(crate) fn recover_action(&mut self, at: i64, action: Operation) {
+        let mut checks = self.all_checks();
+        checks.retain(|c| c.action != action || c.count >= 2 || c.recurrences > 0);
+        for c in checks
+            .iter_mut()
+            .filter(|c| c.action == action && !c.recovered)
+        {
+            c.recovered = true;
+            c.at = at;
+        }
+        self.checks = Some(checks);
+    }
+
     pub(crate) fn blocked(&self) -> bool {
-        // T3 may never take a message for this thread. That says nothing about its result.
-        self.registered()
-            .any(|c| !c.recovered && c.action != Operation::Send)
+        // Send refusals and local housekeeping validation errors do not invalidate a finished task.
+        self.registered().any(|c| {
+            !c.recovered
+                && !matches!(
+                    c.action,
+                    Operation::Send
+                        | Operation::ClearPending
+                        | Operation::ClearOutgoing
+                        | Operation::Unlink
+                )
+        })
     }
 
     pub(crate) fn checks(&self) -> Value {
@@ -710,5 +751,29 @@ mod tests {
         assert_eq!(report["medianMs"], 10.5);
         assert_eq!(report["estimatedKrw"], 0);
         assert_eq!(report["suggestions"], json!([]));
+    }
+
+    #[test]
+    fn failed_task_does_not_double_count_after_window_rollover_and_launch_recovery_unblocks() {
+        let mut h = History::default();
+        h.record(1, Launch, Network, 10);
+        h.record(2, Launch, Network, 10);
+        assert!(h.blocked());
+        h.recover_action(3, Launch);
+        assert!(!h.blocked());
+
+        h.record(10, Link, Running, 5);
+        h.record(20, Refresh, Failed, 5);
+        for t in 21..80 {
+            h.record(t, List, Ok, 1);
+        }
+        // Refreshing the same failed task after 50+ list events must not count as a second failure.
+        h.record(90, Refresh, Failed, 5);
+        assert!(!h.blocked());
+
+        // Local housekeeping errors (ClearPending/Unlink/ClearOutgoing) must not deadlock approval.
+        h.record(91, Unlink, Rejected, 1);
+        h.record(92, Unlink, Rejected, 1);
+        assert!(!h.blocked());
     }
 }

@@ -1,6 +1,6 @@
 use crate::asks::{Ask, AskState, WakePolicy, asking_guests, set_asks};
 use crate::error::{CoreError, CoreResult};
-use crate::models::{HOST_NAME, Message, Person, RemoteRef, Room, now_ms};
+use crate::models::{HOST_NAME, Message, Person, RemoteRef, Room, WEB_MUX, now_ms};
 use rand::RngCore;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -109,9 +109,14 @@ pub fn new_chat(who: Vec<NewChatMember>) -> Room {
         .into_iter()
         .map(|w| {
             let joined = w.orca.is_some() || w.remote.is_some() || w.machine == "tool";
+            let token = if w.mux.as_deref() == Some(WEB_MUX) {
+                None
+            } else {
+                Some(rid(16))
+            };
             Person {
                 id: rid(3),
-                token: Some(rid(16)),
+                token,
                 name: w.name,
                 session_id: w.session_id,
                 machine: w.machine,
@@ -210,11 +215,14 @@ where
         let joined = w.orca.is_some() || w.remote.is_some() || w.machine == "tool";
         let p = &mut room.people[idx];
         p.state = if joined { "joined" } else { "invited" }.to_string();
-        if w.remote.is_some() {
-            p.remote = w.remote;
-        }
-        if w.app_id.is_some() {
-            p.app_id = w.app_id;
+        p.session_id = w.session_id;
+        p.app_id = w.app_id;
+        p.harness = w.harness;
+        p.bridge = w.bridge;
+        p.remote = w.remote;
+        p.mux = w.mux;
+        if p.mux.as_deref() == Some(WEB_MUX) {
+            p.token = None;
         }
         p.error = None;
         p.handed = Some(false);
@@ -234,9 +242,14 @@ where
     let pid = rid(3);
     let pname = w.name.clone();
     let seen = room.messages.len().saturating_sub(20);
+    let token = if w.mux.as_deref() == Some(WEB_MUX) {
+        None
+    } else {
+        Some(rid(16))
+    };
     room.people.push(Person {
         id: pid.clone(),
-        token: Some(rid(16)),
+        token,
         name: w.name,
         session_id: w.session_id,
         machine: w.machine,
@@ -429,6 +442,20 @@ fn browser_aliases(machine: &str) -> &'static [&'static str] {
         "duet-ego" => &["듀엣", "Duet", "Claude Duet"],
         _ => &[],
     }
+}
+
+pub fn reserved_mention_aliases() -> &'static [&'static str] {
+    &[
+        "닷츠",
+        "Dots",
+        "ChatGPT Dots",
+        "듀엣",
+        "Duet",
+        "Claude Duet",
+        "all",
+        "모두",
+        "전체",
+    ]
 }
 
 /// Match `@name`, `@all`, `@모두`, `@전체` with Korean particles, matching `room.mjs::called`.
@@ -658,17 +685,89 @@ pub fn chat_hold(room: &mut Room, pid: &str, why: &str, hold_ms: i64, now: i64) 
 }
 
 fn whole_hours(ms: i64) -> i64 {
-    (ms + 3_599_999) / 3_600_000
+    ms.max(0).saturating_add(3_599_999) / 3_600_000
 }
 
 /// Gives the questions that were held for `pid` a turn. It tells whether there were any.
 pub fn chat_release(room: &mut Room, pid: &str) -> bool {
-    let any = is_turnable(room, pid)
-        && set_asks(room, &AskState::Accepted, |a| a.to == pid && a.is_held());
-    if any {
+    chat_release_checked(room, pid, |_, _| true)
+}
+
+/// Like [`chat_release`], re-checking outside-bot wake policies on each held question that
+/// originated from a guest (`via = Some(gid)`). Disallowed held questions fail immediately.
+pub fn chat_release_checked<F>(room: &mut Room, pid: &str, mut allow_guest: F) -> bool
+where
+    F: FnMut(&str, &Person) -> bool,
+{
+    if !is_turnable(room, pid) {
+        return false;
+    }
+    let Some(person) = room.people.iter().find(|p| p.id == pid).cloned() else {
+        return false;
+    };
+    let now = now_ms();
+    let mut released = false;
+    let mut changed = false;
+    for m in &mut room.messages {
+        for a in &mut m.asks {
+            if a.to == pid && a.is_held() {
+                let allowed = match a.via.as_deref() {
+                    Some(gid) => allow_guest(gid, &person),
+                    None => true,
+                };
+                if allowed {
+                    a.state = AskState::Accepted;
+                    a.at = now;
+                    released = true;
+                    changed = true;
+                } else {
+                    a.state = AskState::Failed {
+                        n: None,
+                        why: "외부 봇이 부를 수 없는 상대입니다. 설정에서 바꿀 수 있습니다"
+                            .to_string(),
+                    };
+                    a.at = now;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if released {
         activate(room, pid);
     }
-    any
+    changed
+}
+
+/// Fails any currently held outside-bot questions that are no longer allowed.
+pub fn chat_prune_held<F>(room: &mut Room, mut allow_guest: F) -> bool
+where
+    F: FnMut(&str, &Person) -> bool,
+{
+    let now = now_ms();
+    let people = room.people.clone();
+    let mut changed = false;
+    for m in &mut room.messages {
+        for a in &mut m.asks {
+            if a.is_held()
+                && let Some(gid) = a.via.as_deref()
+            {
+                let allowed = people
+                    .iter()
+                    .find(|p| p.id == a.to && p.is_live())
+                    .is_some_and(|p| allow_guest(gid, p));
+                if !allowed {
+                    a.state = AskState::Failed {
+                        n: None,
+                        why: "외부 봇이 부를 수 없는 상대입니다. 설정에서 바꿀 수 있습니다"
+                            .to_string(),
+                    };
+                    a.at = now;
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 /// Gives up the held questions whose time is over, with one note for each agent.
@@ -679,7 +778,7 @@ pub fn chat_expire_held(room: &mut Room, now: i64) -> bool {
         let over = |a: &Ask| a.to == pid && a.held_until().is_some_and(|until| until <= now);
         let hold_ms = room.messages.iter().find_map(|m| {
             let ask = m.asks.iter().find(|a| over(a))?;
-            Some(ask.held_until()? - m.at)
+            Some(ask.held_until()?.saturating_sub(m.at).max(0))
         });
         let Some(hold_ms) = hold_ms else { continue };
         let why = format!(
@@ -778,6 +877,9 @@ pub fn chat_post(room: &mut Room, pid: &str, text: &str, mode: WakeMode) -> Core
         )));
     }
     if room.status == "done" {
+        if matches!(mode, WakeMode::Guest { .. }) {
+            return Err(CoreError::bad("이미 끝난 대화방입니다"));
+        }
         room.status = "talking".to_string();
         room.ended_at = None;
     }
@@ -1079,8 +1181,10 @@ pub fn chat_wait_for(room: &mut Room, pid: &str, owner_label: &str) -> WaitResul
             .collect::<Vec<_>>()
             .join("\n\n")
     };
+    // Never silently promote held outside-bot asks (`via.is_some()`) without re-checking their
+    // current wake policy via `chat_release_checked`.
     set_asks(room, &AskState::Working, |a| {
-        a.to == pid && (a.state == AskState::Accepted || a.is_held())
+        a.to == pid && (a.state == AskState::Accepted || (a.is_held() && a.via.is_none()))
     });
     WaitResult {
         state: "turn".to_string(),

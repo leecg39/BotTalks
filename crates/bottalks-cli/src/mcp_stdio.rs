@@ -1,5 +1,6 @@
 use crate::client::{
-    ApiError, api_json, ensure_server_up, format_status_text, read_plugin_token, validate_room_id,
+    ApiError, HelloCheck, api_json, check_hello, ensure_server_up, format_status_text,
+    read_plugin_token, validate_room_id,
 };
 use anyhow::{Result, anyhow, bail};
 use bottalks_core::asks::{done_waiting, question_lines};
@@ -200,7 +201,8 @@ impl McpContext {
     }
 
     /// Calls the local BotTalkS HTTP API using ONLY `plugin.token` (or an explicit participant token).
-    /// Never reads `owner.token`.
+    /// Never reads `owner.token`. Verifies server identity (`check_hello` / `homeHash` / UID)
+    /// before sending any secret token.
     async fn api(
         &self,
         method: Method,
@@ -208,11 +210,27 @@ impl McpContext {
         body: Option<Value>,
         token_override: Option<&str>,
     ) -> Result<Value> {
-        if token_override.is_none()
-            && !self.paths.home.join("plugin.token").exists()
-            && self.auto_start
-        {
+        if self.auto_start {
             ensure_server_up(&self.paths, self.port).await?;
+        } else {
+            match check_hello(&self.paths, self.port).await {
+                HelloCheck::BotTalks(_) => {}
+                HelloCheck::MismatchedHome(_) => {
+                    bail!(
+                        "포트 {}에 다른 데이터 폴더(--home)의 BotTalkS 서버가 실행 중입니다. 보안을 위해 토큰을 보내지 않았습니다.",
+                        self.port
+                    );
+                }
+                HelloCheck::OtherServer => {
+                    bail!(
+                        "포트 {}에 다른 서버가 이미 떠 있습니다. 보안을 위해 토큰을 보내지 않았습니다.",
+                        self.port
+                    );
+                }
+                HelloCheck::Down => {
+                    bail!("포트 {}에 BotTalkS 서버가 실행 중이지 않습니다.", self.port);
+                }
+            }
         }
         let full_path = format!("/api/{subpath}");
         for attempt in 0..2 {
@@ -233,7 +251,7 @@ impl McpContext {
                 Ok(v) => return Ok(v),
                 Err(ApiError::Http { message, .. }) => bail!("{message}"),
                 Err(ApiError::Transport(e)) => {
-                    if attempt == 0 && self.auto_start {
+                    if attempt == 0 && self.auto_start && method == Method::GET {
                         ensure_server_up(&self.paths, self.port).await?;
                         continue;
                     }
@@ -616,14 +634,23 @@ impl McpContext {
                         };
                         if let Ok(tok) = token_of(&code) {
                             let req_id = uuid::Uuid::new_v4().to_string();
-                            let _ = self
+                            if let Err(err) = self
                                 .api(
                                     Method::POST,
                                     &format!("rooms/{rid}/leave"),
                                     Some(json!({ "req": req_id })),
                                     Some(tok),
                                 )
-                                .await;
+                                .await
+                            {
+                                let msg = err.to_string();
+                                let already_gone = msg.contains("없는 방")
+                                    || msg.contains("없는 참가자")
+                                    || msg.contains("권한 없음");
+                                if !already_gone {
+                                    return Err(err);
+                                }
+                            }
                         }
                         self.remove_seat_if_matches(me.harness, &rid, &me.name, &code)
                             .await?;
@@ -1091,7 +1118,7 @@ where
 
     // When stdin reaches EOF, give fast in-flight writes a brief grace window, then abort hung long-polls.
     let drain = async { while tasks.join_next().await.is_some() {} };
-    if tokio::time::timeout(Duration::from_millis(250), drain)
+    if tokio::time::timeout(Duration::from_millis(1000), drain)
         .await
         .is_err()
     {

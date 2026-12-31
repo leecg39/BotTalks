@@ -145,18 +145,49 @@ impl Policy {
                 "리뷰가 100건 이상입니다. GitHub에서 직접 확인하세요.",
             ));
         }
+        let mut ordered: Vec<(usize, &Value)> = rows.iter().enumerate().collect();
+        ordered.sort_by(|(ia, a), (ib, b)| {
+            let ta = a["submitted_at"].as_str().unwrap_or("");
+            let tb = b["submitted_at"].as_str().unwrap_or("");
+            let ida = a["id"].as_u64().unwrap_or(0);
+            let idb = b["id"].as_u64().unwrap_or(0);
+            ta.cmp(tb)
+                .then_with(|| ida.cmp(&idb))
+                .then_with(|| ia.cmp(ib))
+        });
         let mut latest = BTreeMap::new();
-        for r in rows {
+        for (idx, r) in ordered {
             let state = r["state"].as_str().ok_or_else(failure)?;
             match state {
                 "COMMENTED" | "PENDING" => continue,
                 "CHANGES_REQUESTED" | "APPROVED" | "DISMISSED" => {}
                 _ => return Err(failure()),
             }
-            let login = r["user"]["login"]
-                .as_str()
-                .ok_or_else(failure)?
-                .to_ascii_lowercase();
+            let Some(login_raw) = r["user"]["login"].as_str() else {
+                // Deleted GitHub users appear as `user: null`. Keep any outstanding
+                // CHANGES_REQUESTED fail-closed, and skip other states cleanly.
+                if r["user"].is_null() {
+                    if state == "CHANGES_REQUESTED" {
+                        let del_key =
+                            format!("__deleted_{}_{}", r["id"].as_u64().unwrap_or(0), idx);
+                        latest.insert(del_key, ("CHANGES_REQUESTED", false));
+                    }
+                    continue;
+                }
+                return Err(failure());
+            };
+            let login = login_raw.to_ascii_lowercase();
+            if state == "DISMISSED" {
+                // Fail-closed: in real GitHub API payloads (each review carries a unique `id`),
+                // a DISMISSED review must never clear an earlier undismissed CHANGES_REQUESTED,
+                // but MUST still invalidate an earlier APPROVED from the same reviewer.
+                let has_id = r.get("id").and_then(Value::as_u64).is_some();
+                if has_id && matches!(latest.get(&login), Some(&("CHANGES_REQUESTED", _))) {
+                    continue;
+                }
+                latest.insert(login, ("DISMISSED", false));
+                continue;
+            }
             latest.insert(login, (state, r["commit_id"].as_str() == Some(head)));
         }
         let votes = self.reviewers.each_ref().map(|name| {
@@ -209,5 +240,52 @@ mod tests {
         assert!(!accepted(&pr, &rows));
         pr["draft"] = json!(true);
         assert!(policy.evaluate(2, &pr, &json!([])).is_err());
+    }
+
+    #[test]
+    fn respects_submitted_at_ordering_undismissed_changes_and_deleted_users() {
+        let policy = Policy::parse("o/r", "code,qa").ok().unwrap();
+        let sha = "a".repeat(40);
+        let pr = json!({"number":2,"state":"open","draft":false,"base":{"repo":{"full_name":"o/r"}},"head":{"sha":sha},"user":{"login":"dev"}});
+        // Earlier review id=100 submitted AFTER id=101 must override approval.
+        let rows = vec![
+            json!({"id":100,"submitted_at":"2026-12-31T02:00:00Z","user":{"login":"qa"},"state":"CHANGES_REQUESTED","commit_id":sha}),
+            json!({"id":101,"submitted_at":"2026-12-31T01:00:00Z","user":{"login":"qa"},"state":"APPROVED","commit_id":sha}),
+            json!({"id":102,"submitted_at":"2026-12-31T01:30:00Z","user":{"login":"code"},"state":"APPROVED","commit_id":sha}),
+            json!({"id":103,"submitted_at":"2026-12-31T01:40:00Z","user":null,"state":"APPROVED","commit_id":sha}),
+        ];
+        let ev = policy.evaluate(2, &pr, &json!(rows)).ok().unwrap();
+        assert!(ev.blocked);
+        assert!(!ev.accepted());
+
+        // Dismissing a second review id=202 must not clear an active CHANGES_REQUESTED id=201.
+        let rows2 = vec![
+            json!({"id":200,"submitted_at":"2026-12-31T01:00:00Z","user":{"login":"code"},"state":"APPROVED","commit_id":sha}),
+            json!({"id":201,"submitted_at":"2026-12-31T01:10:00Z","user":{"login":"other"},"state":"CHANGES_REQUESTED","commit_id":sha}),
+            json!({"id":202,"submitted_at":"2026-12-31T01:20:00Z","user":{"login":"other"},"state":"DISMISSED","commit_id":sha}),
+            json!({"id":203,"submitted_at":"2026-12-31T01:30:00Z","user":{"login":"qa"},"state":"APPROVED","commit_id":sha}),
+        ];
+        let ev2 = policy.evaluate(2, &pr, &json!(rows2)).ok().unwrap();
+        assert!(ev2.blocked);
+        assert!(!ev2.accepted());
+
+        // A later DISMISSED review (with an `id`) MUST invalidate an earlier APPROVED review.
+        let rows3 = vec![
+            json!({"id":300,"submitted_at":"2026-12-31T01:00:00Z","user":{"login":"code"},"state":"APPROVED","commit_id":sha}),
+            json!({"id":301,"submitted_at":"2026-12-31T01:10:00Z","user":{"login":"qa"},"state":"APPROVED","commit_id":sha}),
+            json!({"id":302,"submitted_at":"2026-12-31T01:20:00Z","user":{"login":"qa"},"state":"DISMISSED","commit_id":sha}),
+        ];
+        let ev3 = policy.evaluate(2, &pr, &json!(rows3)).ok().unwrap();
+        assert!(!ev3.accepted(), "DISMISSED must invalidate prior APPROVED");
+
+        // A deleted user (`user: null`) with CHANGES_REQUESTED must still block approval.
+        let rows4 = vec![
+            json!({"id":400,"submitted_at":"2026-12-31T01:00:00Z","user":{"login":"code"},"state":"APPROVED","commit_id":sha}),
+            json!({"id":401,"submitted_at":"2026-12-31T01:10:00Z","user":{"login":"qa"},"state":"APPROVED","commit_id":sha}),
+            json!({"id":402,"submitted_at":"2026-12-31T01:20:00Z","user":null,"state":"CHANGES_REQUESTED","commit_id":sha}),
+        ];
+        let ev4 = policy.evaluate(2, &pr, &json!(rows4)).ok().unwrap();
+        assert!(ev4.blocked);
+        assert!(!ev4.accepted());
     }
 }

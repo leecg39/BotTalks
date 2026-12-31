@@ -121,6 +121,7 @@
 ### 2.7 T3 개발 탭 (`OwnerSession`)
 설정은 `BOTTALKS_T3_PORT`, `BOTTALKS_T3_PROJECT`, `BOTTALKS_T3_WRITE`(`1`일 때만 `launch`와 `send` 허용)로 한다. 플러그인, 참가자, 손님 토큰은 이 경로를 쓸 수 없고 Guest / MCP Server에는 경로가 없다.
 - `POST /api/t3/center | connect | disconnect`, `GET /api/t3/callback` (OAuth `state`로 확인)
+  - `center { action: "analyze", unitCost? }`: T3 목록을 한 번 읽어 연결 기록을 갱신하고, `starting`인 원글은 요청 번호로 최대 10건까지 찾아 연결하고, 코드 감사를 실행한다. T3에는 읽기 도구만 쓴다. `overview`의 답에 `scan { at, error, checked, changed, found, missing, others, othersTotal }`과 `audit` 또는 `auditError`를 더한다. T3를 읽지 못해도 HTTP `200`이며 이유는 `scan.error`에 있다. `overview`는 저장된 기록만 읽는다.
 - `POST /api/rooms/:id/t3/:n` `{ action, ... }` (`n`은 원글 번호) → `{ mode: "offline"|"read"|"write", link, canConnect, history, error, code?, threads?, answers? }`
   - `status`, `list`, `link { threadId }`, `refresh { threadId }`, `launch { prompt }`, `clearPending { requestId }`, `unlink { threadId }`, `share { threadId, text }` (공유한 뒤 같은 작업에 `send`가 없었으면 다시 공유하지 않고 `link.shared: true`로 답한다)
   - `send { threadId, n, text, sentAt? }`: 원글의 답 `n`을 방 주인이 고친 `text`(1~8000자)로 연결된 작업에 보낸다. `sentAt`은 화면이 아는 마지막 전송 시각(`t3Sent.at`)이며, 저장된 값과 다르면 `409` `t3_send_repeated`. 다른 작업이 연결됐거나 보낼 수 없는 글이면 `400`, 쓰기가 꺼져 있으면 `403`.

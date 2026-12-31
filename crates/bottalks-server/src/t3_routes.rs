@@ -10,7 +10,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, RawQuery, State},
     http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -25,19 +25,29 @@ use bottalks_t3::{Connector, Refusal, SendError, Status, Thread, valid_text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     env,
-    hash::{BuildHasher, RandomState},
-    sync::Arc,
+    sync::{Arc, Mutex as StdMutex},
     time::Instant,
 };
 use tokio::sync::Mutex;
+
+pub(crate) struct RootLockGuard<'a> {
+    active: &'a StdMutex<HashSet<String>>,
+    key: String,
+}
+impl Drop for RootLockGuard<'_> {
+    fn drop(&mut self) {
+        let mut set = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        set.remove(&self.key);
+    }
+}
 
 pub(crate) struct Development {
     target: Option<Connector>,
     audit_root: Option<std::path::PathBuf>,
     audit_guard: Arc<Mutex<()>>,
-    stripes: [Mutex<()>; 64],
-    hashes: RandomState,
+    active_roots: StdMutex<HashSet<String>>,
 }
 impl Development {
     pub(crate) fn from_env() -> Self {
@@ -59,15 +69,18 @@ impl Development {
                 .map(std::path::PathBuf::from)
                 .filter(|p| p.is_absolute()),
             audit_guard: Arc::new(Mutex::new(())),
-            stripes: std::array::from_fn(|_| Mutex::new(())),
-            hashes: RandomState::new(),
+            active_roots: StdMutex::new(HashSet::new()),
         }
     }
-    fn lock_root(&self, key: &str) -> Result<tokio::sync::MutexGuard<'_, ()>, ApiError> {
-        let slot = self.hashes.hash_one(key) as usize % self.stripes.len();
-        self.stripes[slot]
-            .try_lock()
-            .map_err(|_| coded(400, "t3_busy", "요청을 처리 중입니다."))
+    fn lock_root(&self, key: &str) -> Result<RootLockGuard<'_>, ApiError> {
+        let mut set = self.active_roots.lock().unwrap_or_else(|e| e.into_inner());
+        if !set.insert(key.to_owned()) {
+            return Err(coded(400, "t3_busy", "요청을 처리 중입니다."));
+        }
+        Ok(RootLockGuard {
+            active: &self.active_roots,
+            key: key.to_owned(),
+        })
     }
     fn connector(&self) -> Result<&Connector, ApiError> {
         self.target
@@ -105,16 +118,33 @@ async fn disconnect(
     state.t3.connector()?.disconnect().await;
     Ok(json_no_store(json!({"ok":true})))
 }
-#[derive(Deserialize)]
+#[derive(Default)]
 struct Callback {
     state: Option<String>,
     code: Option<String>,
     iss: Option<String>,
     error: Option<String>,
 }
+fn parse_callback_query(raw: &str) -> Result<Callback, ()> {
+    let mut cb = Callback::default();
+    for (k, v) in url::form_urlencoded::parse(raw.as_bytes()) {
+        let slot = match k.as_ref() {
+            "state" => &mut cb.state,
+            "code" => &mut cb.code,
+            "iss" => &mut cb.iss,
+            "error" => &mut cb.error,
+            _ => continue,
+        };
+        if slot.is_some() {
+            return Err(());
+        }
+        *slot = Some(v.into_owned());
+    }
+    Ok(cb)
+}
 async fn callback(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<Callback>,
+    RawQuery(raw_query): RawQuery,
     parts: Parts,
 ) -> Result<Response, ApiError> {
     let host = parts
@@ -125,15 +155,17 @@ async fn callback(
     if host != format!("127.0.0.1:{}", state.port) {
         return Err(ApiError::forbidden("허용되지 않은 주소"));
     }
-    let result = match state.t3.target.as_ref() {
-        None => Err("unconfigured".to_string()),
-        Some(connector) if q.error.is_some() => {
+    let parsed = parse_callback_query(raw_query.as_deref().unwrap_or(""));
+    let result = match (state.t3.target.as_ref(), parsed) {
+        (None, _) => Err("unconfigured".to_string()),
+        (_, Err(_)) => Err("invalid".to_string()),
+        (Some(connector), Ok(q)) if q.error.is_some() => {
             if let Some(st) = q.state.as_deref() {
                 connector.cancel_pending(st).await;
             }
             Err("denied".to_string())
         }
-        Some(connector) => match (q.state.as_deref(), q.code.as_deref()) {
+        (Some(connector), Ok(q)) => match (q.state.as_deref(), q.code.as_deref()) {
             (Some(st), Some(code)) => connector.finish(st, code, q.iss.as_deref()).await,
             _ => Err("invalid".to_string()),
         },
@@ -234,6 +266,16 @@ fn failure(message: &str) -> Outcome {
         "auth" => Outcome::Auth,
         "invalid" => Outcome::Invalid,
         _ => Outcome::Rejected,
+    }
+}
+
+fn observed(status: Status) -> Outcome {
+    match status {
+        Status::Running => Outcome::Running,
+        Status::NeedsInput => Outcome::NeedsInput,
+        Status::Done => Outcome::Done,
+        Status::Failed => Outcome::Failed,
+        Status::Unknown => Outcome::Unknown,
     }
 }
 
@@ -478,8 +520,14 @@ async fn task(
     let started = Instant::now();
     let result = execute(&state, &room, n, &key, t, action).await;
     let duration = started.elapsed().as_millis() as u64;
-    let (mut data, outcome, status) = match result {
-        Ok((body, outcome)) => (body, outcome, StatusCode::OK),
+    let (mut data, outcome, status, skip_history, recovered_launch) = match result {
+        Ok((body, outcome, skip_history, recovered_launch)) => (
+            body,
+            outcome,
+            StatusCode::OK,
+            skip_history,
+            recovered_launch,
+        ),
         Err(ApiError(e)) => {
             let outcome = if e.code.as_deref() == Some("t3_auth_required") {
                 Outcome::Auth
@@ -494,11 +542,13 @@ async fn task(
                 body,
                 outcome,
                 StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                false,
+                false,
             )
         }
     };
 
-    // The stripe covers both updates. A deleted room must not regain history after a slow call.
+    // The root lock covers both updates. A deleted room must not regain history after a slow call.
     let rooms = state.rooms.read().await;
     validate_root(rooms.get(&room), n, true)?;
     let history_key = format!("{key}:history");
@@ -508,8 +558,14 @@ async fn task(
             .transpose()
             .map_err(|_| CoreError::internal("작업 기록을 읽지 못했습니다."))?
             .unwrap_or_default();
-        if let Some(op) = op {
-            history.record(now_ms(), op, outcome, duration);
+        if let Some(op) = op
+            && !skip_history
+        {
+            let ts = now_ms();
+            history.record(ts, op, outcome, duration);
+            if recovered_launch {
+                history.recover_action(ts, Operation::Launch);
+            }
             state.store.save_kv(&history_key, &json!(history))?;
         }
         Ok(history)
@@ -532,7 +588,7 @@ async fn execute(
     key: &str,
     t: &Connector,
     action: Action,
-) -> Result<(Value, Outcome), ApiError> {
+) -> Result<(Value, Outcome, bool, bool), ApiError> {
     let mut binding: Option<Binding> = state
         .store
         .load_kv(key)?
@@ -550,6 +606,8 @@ async fn execute(
     }
     let mut error = None;
     let mut failed = None;
+    let mut skip_history = false;
+    let mut recovered_launch = false;
     let picks_answer = matches!(action, Action::Status | Action::Send { .. });
     let observes_thread = matches!(
         action,
@@ -566,6 +624,7 @@ async fn execute(
             data["threads"] = json!(rows);
         }
         Action::Link { thread_id } => {
+            let was_starting = matches!(&binding, Some(Binding::Starting { .. }));
             let request = match &binding {
                 Some(Binding::Linked { .. }) => {
                     return Err(ApiError::bad("이미 연결된 작업이 있습니다."));
@@ -584,6 +643,7 @@ async fn execute(
             }
             let row = t.read(&thread_id).await.map_err(ApiError::bad)?;
             binding = Some(record(state, room, n, key, binding.as_ref(), row).await?);
+            recovered_launch = was_starting;
         }
         Action::Refresh { thread_id } => {
             linked(&thread_id, &binding)?;
@@ -682,6 +742,7 @@ async fn execute(
             if posted {
                 state.bump_room(room).await;
             } else {
+                skip_history = true;
                 state.room_notifier(room).await.notify_waiters();
             }
         }
@@ -769,6 +830,8 @@ async fn execute(
             ) {
                 return Err(ApiError::bad("보낸 메시지를 다시 확인하세요."));
             }
+            let rooms = state.rooms.read().await;
+            validate_root(rooms.get(room), n, true)?;
             keep_outgoing(state, key, &mut binding, None)?;
         }
     }
@@ -776,13 +839,7 @@ async fn execute(
     let r = validate_root(rooms.get(room), n, true)?;
     let outcome = match (&binding, failed) {
         (_, Some(reason)) => reason,
-        (Some(Binding::Linked { thread, .. }), None) if observes_thread => match thread.status {
-            Status::Running => Outcome::Running,
-            Status::NeedsInput => Outcome::NeedsInput,
-            Status::Done => Outcome::Done,
-            Status::Failed => Outcome::Failed,
-            Status::Unknown => Outcome::Unknown,
-        },
+        (Some(Binding::Linked { thread, .. }), None) if observes_thread => observed(thread.status),
         _ => Outcome::Ok,
     };
     data["link"] = match binding {
@@ -823,5 +880,5 @@ async fn execute(
         "read"
     });
     data["error"] = json!(error);
-    Ok((data, outcome))
+    Ok((data, outcome, skip_history, recovered_launch))
 }
