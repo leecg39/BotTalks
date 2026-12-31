@@ -39,6 +39,8 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
   const isDone = task => task.status === 'done'
   const isPending = task => isDone(task) && decision(task) === 'pending'
   const isReviewed = task => isDone(task) && decision(task) === 'reviewed'
+  // The server knows which failure holds an approval up. Older ones only sent the checks.
+  const isBlocked = task => task.blocked ?? task.checks.some(c => !c.recovered)
   const errorOutcomes = new Set(['network','auth','invalid','rejected','failed'])
 
   const dialog = el('dialog','dc')
@@ -89,10 +91,12 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
       clearPending:tr('대기 해제','Clear pending'), send:tr('답 보내기','Send answer'),
       clearOutgoing:tr('전송 확인','Confirm delivery'), network:tr('통신 오류','Network error'),
       auth:tr('인증 오류','Authentication error'), invalid:tr('형식 오류','Invalid data'),
+      fixed:tr('해결됨','Fixed'), regressed:tr('재발','Came back'),
+      unsolved:tr('해결 안 됨','Not fixed'), closed:tr('추적 종료됨','Closed'),
       read:tr('읽기 전용','Read only'), write:tr('승인형 실행','Supervised'), offline:tr('연결 안 됨','Offline'),
     }
     words.needs_input = words.needsInput
-    session = {pages,words,body,nav,project,message,reload,page:'tasks',filter:'all'}
+    session = {pages,words,body,nav,project,message,reload,page:'tasks',filter:'all',asked:[],misses:0,unfolded:new Set()}
     for (const [key,[name,path]] of Object.entries(pages)) {
       const item = button(name, () => navigate(key))
       item.prepend(icon(path))
@@ -133,6 +137,7 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
       else {
         if (s.report?.project !== data.project) s.audit = s.scan = s.auditError = null
         s.report = data
+        s.misses = 0
         s.unitCost = args.unitCost
         if (action === 'analyze') {
           Object.assign(s,{scan:data.scan,audit:data.audit,auditError:data.auditError,page:'tasks',filter:'all'})
@@ -143,7 +148,14 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
       notice(action === 'review' ? tr('봇톡스에 결정을 기록했습니다.','Decision saved in BotTalks.')
         : action === 'analyze' ? tr('분석을 마쳤습니다. 확인할 일 ','Analysis finished. To check: ') + number(todo().length) + tr('건','') : '')
     } catch (err) {
+      s.misses++
+      // The page was out of date, or the server learned more before it refused.
+      const now = ['improve','close','review','applied','resume'].includes(action) && await api('t3/center',{action:'overview',unitCost:args.unitCost}).catch(() => null)
       if (session !== s) return
+      if (now) {
+        s.report = now
+        render()
+      } else s.watch?.()
       notice(err.message || tr('분석 시작을 눌러 다시 시도하세요.','Run analysis to retry.'), true)
       if (!s.report) s.body.replaceChildren(empty(tr('봇톡스 Rust 서버와 연결 상태를 확인하세요.','Check the connection to the BotTalks Rust server.')))
     } finally {
@@ -155,6 +167,7 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
   }
   function render() {
     const {pages,page,body,nav,project,words,report} = session
+    session.watch = null
     for (const item of nav.children) item.setAttribute('aria-current',item.dataset.page === page ? 'page' : 'false')
     if (!report) return
     project.textContent = [report.project || tr('프로젝트 미설정','No project configured'),words[report.mode]].join(' · ')
@@ -187,6 +200,14 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
     }
     return grid
   }
+  // A list that the owner opened stays open when a check redraws the page.
+  function fold(key, title, ...nodes) {
+    const {unfolded} = session
+    const more = el('details','dc-meta',el('summary','',title),...nodes)
+    more.open = unfolded.has(key)
+    more.ontoggle = () => more.open ? unfolded.add(key) : unfolded.delete(key)
+    return more
+  }
   // What only the owner can do next, the most urgent first.
   function todo() {
     const {report,audit,auditError} = session
@@ -202,9 +223,38 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
       const ext = !action && task.url ? inT3(task.url) : null
       return row(info(label(task),text),...(action ? [action(task)] : ext ? [ext] : []),jump(task))
     }))
+    const improvements = () => button(tr('자율 개선','Improvements'),() => navigate('pilot'))
+    const attempts = [
+      [r => r.status === 'unreadable',tr('개선 작업 기록을 읽지 못했습니다.','The improvement record cannot be read.')],
+      [r => r.status === 'needs_input',tr('개선 작업이 허락이나 답을 기다립니다. T3에서 확인하세요.','An improvement is waiting for your permission or answer in T3.')],
+      [r => r.status === 'failed',tr('개선 작업이 T3에서 멈췄습니다. T3에서 이유를 확인하세요.','The improvement stopped in T3. See why there.')],
+      [r => r.status === 'unknown',tr('개선 작업의 상태를 알 수 없습니다. T3에서 확인하세요.','The state of the improvement is unclear. Check it in T3.')],
+      [r => r.status === 'starting',tr('개선 작업이 시작됐는지 알 수 없습니다.','The launch of an improvement is uncertain.')],
+      [r => r.effect === 'regressed',tr('승인한 개선 뒤에 같은 문제가 재발했습니다.','The same problem came back after an approved improvement.')],
+      [r => isPending(r) && r.verified === false,tr('개선 작업이 끝났지만 동작 확인에 실패했습니다.','An improvement is done, but the check failed.')],
+      [r => isPending(r) && r.verified == null,tr('개선 작업이 끝났습니다. 원글에서 동작을 확인하세요.','An improvement is done. Try the action in the message.')],
+      [isPending,tr('개선 작업이 끝났습니다. 결과를 검토하세요.','An improvement is done. Review the result.'),true],
+      [isReviewed,tr('개선 작업의 검토가 끝났습니다. 승인할지 정하세요.','The improvement is reviewed. Decide on the approval.'),true],
+    ]
+    const open = report.tasks.filter(t => t.pilot && (isDone(t.pilot) || decision(t.pilot) !== 'rejected'))
+    for (const task of open) {
+      const found = attempts.find(([test]) => test(task.pilot))
+      if (!found) continue
+      const [,text,decide] = found
+      const ext = ['needs_input','failed','unknown'].includes(task.pilot.status) && inT3(task.pilot.url)
+      items.push(row(info(label(task),text),...(ext ? [ext] : []),
+        decide ? button(isPending(task.pilot) ? tr('검토','Review') : tr('승인 관리','Approvals'),() => navigate('approvals',{...task,improvement:true})) : improvements()))
+    }
     const failing = report.tasks.flatMap(task => task.checks).filter(c => !c.recovered).length
     if (failing) items.push(row(info(tr('반복 실패 ','Repeated failures: ') + number(failing) + tr('건',''),tr('같은 실패가 이어지고 있습니다.','The same failure keeps happening.')),
       button(tr('자동 평가','Evaluation'),() => navigate('evaluation'))))
+    const held = report.tasks.reduce((n,t) => n + (t.held?.length || 0),0)
+    if (held) items.push(row(info(tr('멈춘 개선 문제 ','Problems given up: ') + number(held) + tr('건',''),tr('여러 번 시도해도 해결되지 않았습니다. 직접 확인하세요.','Several attempts did not solve them. Look at them yourself.')),improvements()))
+    const {archived = 0, unreadable = 0} = report.hidden || {}
+    if (archived) items.push(row(info(tr('보관한 방의 개선 작업 ','Improvements in archived rooms: ') + number(archived) + tr('건',''),tr('방의 보관을 해제해야 결과를 확인할 수 있습니다. T3 작업은 계속됩니다.','Unarchive the room to check the result. The task goes on in T3.'))))
+    if (unreadable) items.push(row(info(tr('읽지 못한 기록 ','Unreadable records: ') + number(unreadable) + tr('건',''),tr('해당 원글은 목록과 분석에서 빠졌습니다. T3에서 직접 확인하세요.','Their messages are left out of the lists and the analysis. Look in T3.'))))
+    const waiting = report.improveEnabled && report.mode === 'write' ? report.tasks.filter(t => t.proposal).length : 0
+    if (waiting) items.push(row(info(tr('개선 제안 ','Proposals: ') + number(waiting) + tr('건',''),tr('승인하면 T3 작업 한 건을 시작합니다.','Approve one to start one T3 task.')),improvements()))
     const warnings = audit?.findings.filter(f => f.level === 'warn').length
     if (warnings || auditError) items.push(row(info(auditError ? tr('코드 감사를 하지 못했습니다','The code audit did not run') : tr('코드에서 확인할 점 ','Code findings: ') + number(warnings) + tr('건',''),
       auditError || audit.findings.find(f => f.level === 'warn').message),button(tr('코드 감사','Code audit'),() => navigate('audit'))))
@@ -221,6 +271,9 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
       body.append(muted([
         tr('T3에서 확인한 작업 ','Tasks checked in T3: ') + number(scan.checked) + tr('건',''),
         tr('상태가 바뀐 작업 ','Changed: ') + number(scan.changed) + tr('건',''),
+        scan.improvements ? tr('확인한 개선 작업 ','Improvements checked: ') + number(scan.improvements) + tr('건','') : '',
+        scan.improvementsLeft ? tr('다음 분석에서 확인할 남은 개선 작업 ','Improvements left for the next analysis: ') + number(scan.improvementsLeft) + tr('건','') : '',
+        scan.improvementsFailed ? tr('확인하지 못한 개선 작업 ','Improvements not checked: ') + number(scan.improvementsFailed) + tr('건','') : '',
         scan.found ? tr('시작을 확인해 다시 연결한 작업 ','Launches found and linked: ') + number(scan.found) + tr('건','') : '',
         scan.missing ? tr('T3 최근 목록에 없는 작업 ','Not in T3’s recent list: ') + number(scan.missing) + tr('건 (원글에서 새로고침하세요)',' (refresh in the message)') : '',
       ].filter(Boolean).join(' · ')))
@@ -465,13 +518,29 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
     const allowed = report.improveEnabled && report.mode === 'write'
     body.append(muted(allowed ? tr('제안 한 건을 승인하면 별도 T3 작업 폴더를 요청합니다. 최종 검토와 배포는 별개입니다.','Approve one proposal to request an isolated T3 workspace. Deployment is separate.')
       : tr('실행하려면 서버의 BOTTALKS_T3_IMPROVE와 BOTTALKS_T3_WRITE를 1로 설정하고 T3 실행 권한을 연결하세요.','Enable BOTTALKS_T3_IMPROVE and BOTTALKS_T3_WRITE and connect a supervised T3 session.')))
+    const total = report.improvement
+    if (total?.attempts) body.append(metrics([[tr('시도','Attempts'),number(total.attempts)],
+      ...['fixed','regressed','unsolved'].map(key => [words[key],number(total[key])])]))
     const list = group()
     const running = []
     for (const task of report.tasks) {
       const {room,n,pilot:r,proposal:p} = task
+      const inUse = e => e.decision === 'approved' && e.effect
+      const apply = e => button(tr('적용함','In use'),() => {
+        const scope = tr('승인한 변경을 지금 적용했나요? 이전에 나온 같은 문제는 재발로 세지 않습니다. 봇톡스가 대신 적용하지는 않습니다.','Is the approved change in use now? Earlier faults no longer count as a relapse. BotTalks does not deploy it.')
+        if (confirm(label(task) + ' · ' + e.request.slice(0,8) + '\n\n' + scope)) load('applied',{room,n,request:e.request,unitCost})
+      })
+      if (r?.status === 'unreadable') {
+        list.append(row(info(label(task),tr('개선 작업 기록을 읽지 못했습니다. T3에 진행 중인 작업이 남아 있을 수 있으니 먼저 확인하세요.','The improvement record cannot be read. A task may still be running in T3, so look there first.')),jump(task),
+          button(tr('기록 지우기','Delete record'),() => {
+            const scope = tr('이 원글의 개선 작업 기록을 지울까요? 지난 시도 기록도 함께 사라지며 되돌릴 수 없습니다. T3 작업은 취소되지 않습니다.','Delete the improvement record of this message? Its earlier attempts go too, and this cannot be undone. No T3 task is cancelled.')
+            if (confirm(label(task) + '\n\n' + scope)) load('close',{room,n,request:r.status,unitCost})
+          })))
+        continue
+      }
       if (r) {
         const closed = r.decision === 'rejected' && r.status !== 'done'
-        const section = info(label(task) + ' · ' + r.title,(closed ? tr('추적 종료됨','Closed') : words[r.status]) + ' · ' + when(r.checkedAt || r.started))
+        const section = info(label(task) + ' · ' + r.title,(closed ? words.closed : words[r.status]) + ' · ' + when(r.checkedAt || r.started))
         const item = row(section)
         const ext = r.url ? inT3(r.url) : null
         if (ext) item.append(ext)
@@ -479,41 +548,74 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
         if (r.status === 'starting' && !closed) section.append(muted(tr('실행 여부가 불확실해 다시 시작하지 않습니다. 기존 요청을 확인하세요.','Launch uncertain. Check the existing request.')))
         if (r.status === 'done') {
           const verdict = r.verified == null ? tr('원글에서 해당 동작을 확인한 뒤 결과 확인을 누르세요.','Observe this action in the source and check again.')
-            : r.verified ? tr('동작 확인 통과','Observation passed') : tr('동작 확인 실패','Observation failed')
-          section.append(muted(verdict),muted(tr('이전 P95 ','Prior P95 ') + ms(r.beforeMs) + tr(' · 확인 1회 ',' · Single check ') + ms(r.afterMs)))
+            : r.verified ? tr('지금은 T3가 정상으로 답합니다. 별도 폴더의 변경이 적용됐다는 뜻은 아닙니다.','T3 answers now. This does not mean that the change is in use.') : tr('동작 확인 실패','Observation failed')
+          section.append(muted(verdict),muted(tr('이전 P95 ','Prior P95 ') + ms(r.beforeMs) + tr(' · 확인 ',' · Checks: ') + number(r.samples || 1) + tr('회, 가장 느린 응답 ',', slowest ') + ms(r.afterMs)))
+          if (r.effect) item.append(badge(words[r.effect],r.effect === 'fixed' ? '' : 'dc-warn'))
+          if (inUse(r)) {
+            section.append(muted(r.applied ? tr('적용한 때 ','In use since ') + when(r.applied)
+              : tr('변경을 승인한 뒤에 적용했다면 적용함을 누르세요. 그때부터 재발을 셉니다.','If the change went into use after the approval, press In use. Relapses count from then.')))
+            item.append(apply(r))
+          }
           item.append(badge(words[r.decision]),button(tr('승인 관리','Approvals'),()=>navigate('approvals',{room,n,improvement:true})))
         }
         const inspect = () => load('inspect',{room,n,request:r.request,unitCost})
-        if (!['approved','rejected'].includes(r.decision) && r.status !== 'failed') {
+        if (!['approved','rejected'].includes(r.decision)) {
           item.append(button(tr('결과 확인','Check result'),inspect))
           if (r.status !== 'done') item.append(button(tr('추적 종료','Stop tracking'),()=>{
             const scope = tr('이 개선 작업의 추적을 끝낼까요? T3에서 시작된 작업은 취소되지 않습니다. 필요하면 T3에서 직접 중단하세요.','Stop tracking this run? A task already started in T3 is not cancelled. Stop it in T3 if needed.')
             if (confirm(label(task) + ' · ' + r.request.slice(0,8) + '\n\n' + scope)) load('close',{room,n,request:r.request,unitCost})
           }))
         }
-        if (r.status === 'running' && !closed) running.push({at:r.checkedAt,inspect})
+        if (['running','needs_input','unknown'].includes(r.status) && !closed) running.push({at:r.checkedAt,request:r.request,inspect})
+        if (r.past?.length) section.append(fold('past ' + label(task),
+          tr('지난 시도 ','Earlier attempts: ') + number(r.past.length) + tr('건','') + (r.attempts - 1 > r.past.length ? tr(' · 전체 ',' of ') + number(r.attempts - 1) + tr('건 중 최근','') : ''),
+          ...r.past.map(e => {
+            const ext = e.url ? inT3(e.url) : null
+            return el('div','',[when(e.started),e.title,words[e.effect] || words[e.decision],ms(e.beforeMs) + ' → ' + ms(e.afterMs)].join(' · '),
+              ...(ext ? [' · ',ext] : []),...(inUse(e) ? [' · ',apply(e)] : []))
+          })))
         item.append(jump(task))
+        list.append(item)
+      }
+      for (const h of task.held || []) {
+        const item = row(info(label(task) + ' · ' + h.title,number(h.attempts) + tr('번 시도했지만 해결되지 않아 제안을 멈췄습니다. 지난 시도를 T3에서 살펴보세요.',' attempts did not solve it, so there are no more proposals. Look at the earlier attempts in T3.')),badge(tr('사람 확인 필요','Needs a person'),'dc-warn'),jump(task))
+        if (allowed) item.append(button(tr('다시 시도 허용','Allow more attempts'),() => {
+          const scope = tr('이 문제의 개선 제안을 다시 허용할까요? 최대 3번 더 제안하며, 시작할 때마다 따로 승인해야 합니다.','Allow proposals for this problem again? Up to 3 more, and each one needs your approval.')
+          if (confirm([label(task) + ' · ' + h.title,scope].join('\n\n'))) load('resume',{room,n,problem:h.problem,unitCost})
+        }))
         list.append(item)
       }
       if (!p) continue
       const detail = info(label(task),p.title)
-      const more = el('details','dc-meta',el('summary','',tr('전송할 지시문','Request preview')),el('div','dc-prompt',p.prompt))
-      detail.append(more)
+      if (p.attempt > 1) detail.append(muted(tr('같은 문제에 대한 시도 ','Attempt at this problem: ') + number(p.attempt) + tr('번째. 지난 결과를 지시문에 함께 보냅니다.','. The request includes how the earlier ones ended.')))
+      detail.append(fold('prompt ' + label(task),tr('전송할 지시문','Request preview'),el('div','dc-prompt',p.prompt)))
+      const others = (task.elsewhere || []).map(label).join(', ')
+      const left = r?.decision === 'rejected' && ['running','needs_input','unknown'].includes(r.status)
+      const doubles = [others && tr('같은 문제를 이미 처리 중인 원글: ','Already working on this problem: ') + others + '.',
+        left && tr('추적을 끝낸 이전 작업이 T3에서 계속되고 있을 수 있습니다.','The earlier job that you stopped tracking may still run in T3.')].filter(Boolean)
+      const twice = doubles.length ? [...doubles,tr('함께 시작하면 비용이 또 듭니다.','Another job costs again.')].join(' ') : ''
+      if (twice) detail.append(muted(twice))
       const item = row(detail,jump(task))
       if (allowed) item.append(button(tr('승인 후 실행','Approve and run'),()=>{
         const scope = tr('이 지시문으로 T3 작업 한 건을 시작할까요? AI 사용료가 발생할 수 있습니다.','Start one T3 job? Provider fees may apply.')
-        if (confirm([report.project + ' · ' + label(task),p.prompt,scope].join('\n\n'))) {
+        if (confirm([report.project + ' · ' + label(task),p.prompt,...(twice ? [twice] : []),scope].join('\n\n'))) {
           load('improve',{room,n,proposal:p.id,confirm:true,unitCost})
         }
       },'dc-primary'))
       list.append(item)
     }
     if (running.length && report.mode !== 'offline') {
-      const next = running.sort((a,b)=>a.at-b.at)[0]
       const s = session
-      const wait = () => { s.timer = setTimeout(() => document.hidden || !navigator.onLine ? wait() : next.inspect(),7000) }
+      // One at a time, in turn, so that one without an answer does not keep the others waiting.
+      const wait = () => { s.timer = setTimeout(() => {
+        if (document.hidden || !navigator.onLine) return wait()
+        const next = running.sort((a,b)=>s.asked.indexOf(a.request)-s.asked.indexOf(b.request) || a.at-b.at)[0]
+        s.asked = [...s.asked.filter(id => id !== next.request),next.request]
+        next.inspect()
+      },Math.min(7000 * 2 ** s.misses,60000)) }
+      s.watch = wait
       wait()
-      body.append(muted(tr('이 화면에서 실행 중인 작업을 7초마다 한 건씩 확인합니다. 오류가 나면 결과 확인을 누르세요.','One running task is checked every 7 seconds here. Check manually after an error.')))
+      body.append(muted(tr('이 화면에서 진행 중이거나 T3에서 확인이 필요한 작업을 7초마다 한 건씩 확인합니다. 오류가 나면 간격을 늘려 계속 확인합니다.','One open task is checked every 7 seconds here, and less often after an error.')))
     }
     body.append(list.childElementCount ? list : empty(tr('현재 제안이나 실행 이력이 없습니다.','No suggestions or runs yet.')))
   }
@@ -540,7 +642,8 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
         continue
       }
       if (task.improvement && !task.verified) item.append(muted(tr('자율 개선에서 동작 확인 필요','Check the result in Improvements first')))
-      if (task.checks.some(c => !c.recovered)) item.append(muted(tr('미해결 반복 실패로 승인 보류','Resolve failing checks before approval')))
+      if (isBlocked(task)) item.append(muted(task.improvement ? tr('마지막 확인 뒤에 같은 문제가 나왔습니다. 자율 개선에서 결과 확인을 다시 누르세요.','The same problem was seen after the last check. Check the result again in Improvements.')
+        : tr('미해결 반복 실패로 승인 보류','Resolve failing checks before approval')))
       const github = current === 'pending' && session.preview?.revision === revision ? session.preview.data : task.github
       if (report.githubRequired && current === 'pending') {
         const field = el('input')
@@ -568,7 +671,7 @@ window.setupDevCenter = function setupDevCenter({api, region, openTask}) {
       for (const next of options) {
         if (task.improvement && !task.verified && ['reviewed','approved'].includes(next)) continue
         if (report.githubRequired && next === 'reviewed' && (!github || github.blocked || !github.votes.every(Boolean))) continue
-        if (next === 'approved' && task.checks.some(c => !c.recovered)) continue
+        if (next === 'approved' && isBlocked(task)) continue
         item.append(button(decisions[next],() => {
           const ref = github ? ' · ' + github.repo + ' #' + github.number + ' @ ' + github.head : ''
           if (confirm(label(task) + (task.improvement ? ' · T3 ' + task.request.slice(0,8) : '') + ref + ' · ' + decisions[next] + '?\n\n' + scope)) {
