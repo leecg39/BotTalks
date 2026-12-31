@@ -918,474 +918,217 @@ html.panel-resizing .set-panel {
 }
 
 /* ============================================================================
- * Christmas Edition Theme · Warm Snow, Frosted Pine, Holly Cranberry & Gold
+ * 2027 New Year Edition · the first sunrise
+ * The day theme is the sea just after sunrise and the night theme just before it.
+ * Red belongs to the sun: the scene, Send, unread counts and new days. Everything else is sea blue.
  * ============================================================================ */
-html:not([data-edition="christmas"]) .xmas-backdrop,
-html:not([data-edition="christmas"]) .xmas-sleigh {
-  display: none !important;
-}
+.ny-dawn { display: none; }
 
-html.bottalks[data-edition="christmas"] {
-  --xmas-red: #b82534;
-  --xmas-red-deep: #941a27;
-  --xmas-pine: #195e41;
-  --xmas-pine-soft: #e6f3ec;
-  --xmas-gold: #c48f26;
-  --xmas-gold-soft: #fdf4df;
-  --bg: #fffdf9;
-  --fg: #1b2621;
+html.bottalks[data-edition="newyear"] {
+  --ny-red: #d93b22;
+  --ny-red-deep: #b92e18;
+  --ny-edge: #f0a088;
+  --ny-sun: #e5452c;
+  --ny-glow: #ff9d7a;
+  --ny-sky-mid: #f3ecf4;
+  --ny-sky-low: #ffd9c9;
+  --ny-digit: #8aacd9;
+  --ny-wool: #ffffff;
+  --ny-belly: #ffe0d3;
+  --ny-ink: #24365c;
+  --ny-sea-a: #6f9ad0;
+  --ny-sea-b: #3f70b3;
+  --ny-sea-c: #234f8f;
+  --ny-sink: 0px;
+  --bg: #ffffff;
+  --fg: #17233d;
   --card: #ffffff;
-  --pop: #fffef9;
+  --pop: #ffffff;
   --popfg: var(--fg);
-  --pri: #b82534;
+  --pri: #1f4482;
   --prifg: #ffffff;
-  --sec: #edf3ef;
-  --secfg: #243d32;
-  --mut: #eef3ef;
-  --mutfg: #51665d;
-  --acc: #e4efe8;
-  --accfg: #143627;
-  --line: #e2dcd0;
-  --input: #cec8ba;
-  --ring: #b82534;
-  --err: #b82534;
-  --off: #798a82;
-  --canvas: #f5efe6;
+  --sec: #edf3fb;
+  --secfg: #223a63;
+  --mut: #edf3fb;
+  --mutfg: #51617f;
+  --acc: #dce7f7;
+  --accfg: #14284d;
+  --line: #d9e2ef;
+  --input: #bfcde1;
+  --ring: #2f66b8;
+  --err: #b3261e;
+  --off: #7c8ba6;
+  --canvas: #eaf1fb;
   --incoming: #ffffff;
-  --outgoing: #fbe8e7;
-  --outgoing-text: #4c141b;
-  --unread: #c42736;
-  --shadow: 0 2px 6px #233b2e12;
+  --outgoing: #dfeafa;
+  --outgoing-text: #14284d;
+  --unread: var(--ny-red);
+  --shadow: 0 1px 3px #1f44821a;
 }
-
-html.bottalks.campfire[data-edition="christmas"] {
-  --fg: #1b2621;
-  --mutfg: #51665d;
-  --acc: #e5f0e9;
-  --accfg: #143627;
-  --sec: #eef4f0;
-  --line: #e2dcd0;
-  --input: #cec8ba;
-  --pri: #b82534;
-  --ring: #b82534;
-  --unread: #c42736;
-  --rail: #f3f7f4;
-  --selected: #fdf5e7;
-  --link: #175c3f;
-  --tag: #e6f3ec;
-}
-
-html.bottalks[data-edition="christmas"][data-theme="night"] {
-  --xmas-red: #df3d4d;
-  --xmas-red-deep: #b42836;
-  --xmas-pine: #2f996e;
-  --xmas-pine-soft: #173429;
-  --xmas-gold: #eab95b;
-  --xmas-gold-soft: #3a2c14;
-  --bg: #0e1815;
-  --fg: #eff5f1;
-  --card: #15231f;
-  --pop: #182823;
+html.bottalks[data-edition="newyear"][data-theme="night"] {
+  --ny-red: #d8432a;
+  --ny-red-deep: #bd361f;
+  --ny-edge: #a85a4c;
+  --ny-sun: #f2573d;
+  --ny-glow: #e0553f;
+  --ny-sky-mid: #2a2341;
+  --ny-sky-low: #83404c;
+  --ny-digit: #3d5587;
+  --ny-wool: #4d6394;
+  --ny-belly: #94627a;
+  --ny-ink: #0a1020;
+  --ny-sea-a: #243a68;
+  --ny-sea-b: #192a4c;
+  --ny-sea-c: #101c36;
+  --ny-sink: 28px;
+  --bg: #0e1729;
+  --fg: #edf2fb;
+  --card: #14203a;
+  --pop: #172441;
   --popfg: var(--fg);
-  --pri: #d83b4a;
+  --pri: #3a66ad;
   --prifg: #ffffff;
-  --sec: #192b25;
-  --secfg: #d7ebe1;
-  --mut: #1a2d27;
-  --mutfg: #9eb7ac;
-  --acc: #20372f;
-  --accfg: #f3faf6;
-  --line: #233a32;
-  --input: #365248;
-  --ring: #eab95b;
-  --err: #ff8f9c;
-  --off: #7e968c;
-  --canvas: #0b1411;
-  --incoming: #172722;
-  --outgoing: #4f1c25;
-  --outgoing-text: #fff2f2;
-  --unread: #e04251;
-  --shadow: 0 2px 8px #04090770;
+  --sec: #18243d;
+  --secfg: #d5e1f5;
+  --mut: #18243d;
+  --mutfg: #9dafcc;
+  --acc: #1d2c4a;
+  --accfg: #f1f5fd;
+  --line: #22314f;
+  --input: #364a70;
+  --ring: #7fabf2;
+  --err: #ff9a8c;
+  --off: #7486a6;
+  --canvas: #0b1222;
+  --incoming: #16233f;
+  --outgoing: #203a68;
+  --outgoing-text: #f1f5fd;
+  --shadow: 0 2px 8px #03060f80;
+}
+html.bottalks.campfire[data-edition="newyear"] {
+  --rail: #eaf1fb;
+  --selected: #fff1eb;
+  --link: #1d4c94;
+  --tag: #dfeafa;
+}
+html.bottalks.campfire[data-edition="newyear"][data-theme="night"] {
+  --rail: #0b1222;
+  --selected: #2b1f30;
+  --link: #a3c4ff;
+  --tag: #1c2f54;
 }
 
-html.bottalks.campfire[data-edition="christmas"][data-theme="night"] {
-  --fg: #eff5f1;
-  --mutfg: #9eb7ac;
-  --acc: #20372f;
-  --accfg: #f3faf6;
-  --sec: #192b25;
-  --line: #233a32;
-  --input: #365248;
-  --pri: #d83b4a;
-  --ring: #eab95b;
-  --unread: #e04251;
-  --rail: #09110f;
-  --selected: #251c1d;
-  --link: #f1cb77;
-  --tag: #1b362b;
-}
-
-/* Festive fairy-light garland & drifting snowfall backdrop */
-.xmas-backdrop {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 6;
-  overflow: hidden;
-}
-.xmas-garland {
-  position: absolute;
-  top: env(safe-area-inset-top, 0px);
-  left: 0;
-  width: 100%;
-  height: 20px;
+/* The scene takes only the room the channel list leaves, so it never sits behind text. */
+html.bottalks[data-edition="newyear"] #rooms { flex: 0 1 auto; }
+html.bottalks[data-edition="newyear"] .cf-account { order: 2; }
+html.bottalks[data-edition="newyear"] .ny-dawn {
   display: block;
-  opacity: .96;
-}
-.xmas-wire {
-  fill: none;
-  stroke: color-mix(in srgb, var(--xmas-pine) 62%, transparent);
-  stroke-width: 1.4;
-}
-html[data-edition="christmas"][data-theme="night"] .xmas-wire {
-  stroke: color-mix(in srgb, var(--xmas-gold) 36%, transparent);
-}
-.xmas-bulbs circle {
-  animation: xmas-twinkle 3.4s ease-in-out infinite;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-.xmas-bulbs .b-red {
-  fill: #d83142;
-  filter: drop-shadow(0 1px 3px rgba(216, 49, 66, .55));
-}
-.xmas-bulbs .b-gold {
-  fill: #e3a830;
-  filter: drop-shadow(0 1px 3px rgba(227, 168, 48, .6));
-  animation-delay: .8s;
-}
-.xmas-bulbs .b-pine {
-  fill: #1f8a5b;
-  filter: drop-shadow(0 1px 3px rgba(31, 138, 91, .5));
-  animation-delay: 1.6s;
-}
-.xmas-bulbs .b-snow {
-  fill: #d9ecff;
-  filter: drop-shadow(0 1px 3px rgba(155, 200, 240, .65));
-  animation-delay: 2.3s;
-}
-html[data-edition="christmas"][data-theme="night"] .xmas-bulbs .b-red {
-  fill: #ff5768;
-  filter: drop-shadow(0 0 5px rgba(255, 87, 104, .8));
-}
-html[data-edition="christmas"][data-theme="night"] .xmas-bulbs .b-gold {
-  fill: #ffd26e;
-  filter: drop-shadow(0 0 5px rgba(255, 210, 110, .85));
-}
-html[data-edition="christmas"][data-theme="night"] .xmas-bulbs .b-pine {
-  fill: #45d193;
-  filter: drop-shadow(0 0 5px rgba(69, 209, 147, .75));
-}
-html[data-edition="christmas"][data-theme="night"] .xmas-bulbs .b-snow {
-  fill: #ffffff;
-  filter: drop-shadow(0 0 5px rgba(220, 240, 255, .85));
-}
-@keyframes xmas-twinkle {
-  0%, 100% { opacity: .98; }
-  50% { opacity: .48; }
-}
-
-/* Lightweight GPU-composited snowfall */
-.xmas-snow {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-}
-.xmas-snow span {
-  position: absolute;
-  top: -12px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #cce2f2 70%, transparent 100%);
-  box-shadow: 0 0 4px rgba(130, 172, 205, .45);
-  opacity: 0;
-  will-change: transform, opacity;
-  animation: xmas-fall var(--dur, 14s) linear var(--del, 0s) infinite;
-}
-html[data-edition="christmas"][data-theme="night"] .xmas-snow span {
-  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #d8f2eb 65%, transparent 100%);
-  box-shadow: 0 0 6px rgba(235, 248, 255, .6);
-}
-.xmas-snow span:nth-child(1)  { left:  4%; width: 4px; height: 4px; --dur: 15s; --del: -2s;  --dx:  16px; }
-.xmas-snow span:nth-child(2)  { left:  9%; width: 6px; height: 6px; --dur: 19s; --del: -9s;  --dx: -18px; }
-.xmas-snow span:nth-child(3)  { left: 15%; width: 3px; height: 3px; --dur: 13s; --del: -5s;  --dx:  12px; }
-.xmas-snow span:nth-child(4)  { left: 21%; width: 5px; height: 5px; --dur: 17s; --del: -11s; --dx: -14px; }
-.xmas-snow span:nth-child(5)  { left: 27%; width: 4px; height: 4px; --dur: 16s; --del: -3s;  --dx:  20px; }
-.xmas-snow span:nth-child(6)  { left: 33%; width: 6px; height: 6px; --dur: 21s; --del: -14s; --dx: -16px; }
-.xmas-snow span:nth-child(7)  { left: 39%; width: 3px; height: 3px; --dur: 14s; --del: -7s;  --dx:  14px; }
-.xmas-snow span:nth-child(8)  { left: 45%; width: 5px; height: 5px; --dur: 18s; --del: -1s;  --dx: -19px; }
-.xmas-snow span:nth-child(9)  { left: 52%; width: 4px; height: 4px; --dur: 15s; --del: -10s; --dx:  15px; }
-.xmas-snow span:nth-child(10) { left: 58%; width: 6px; height: 6px; --dur: 20s; --del: -6s;  --dx: -12px; }
-.xmas-snow span:nth-child(11) { left: 64%; width: 3px; height: 3px; --dur: 13s; --del: -12s; --dx:  18px; }
-.xmas-snow span:nth-child(12) { left: 70%; width: 5px; height: 5px; --dur: 17s; --del: -4s;  --dx: -15px; }
-.xmas-snow span:nth-child(13) { left: 76%; width: 4px; height: 4px; --dur: 16s; --del: -13s; --dx:  13px; }
-.xmas-snow span:nth-child(14) { left: 82%; width: 6px; height: 6px; --dur: 22s; --del: -8s;  --dx: -20px; }
-.xmas-snow span:nth-child(15) { left: 87%; width: 3px; height: 3px; --dur: 14s; --del: -2s;  --dx:  10px; }
-.xmas-snow span:nth-child(16) { left: 92%; width: 5px; height: 5px; --dur: 18s; --del: -15s; --dx: -14px; }
-.xmas-snow span:nth-child(17) { left: 48%; width: 4px; height: 4px; --dur: 23s; --del: -17s; --dx:  22px; }
-.xmas-snow span:nth-child(18) { left: 96%; width: 4px; height: 4px; --dur: 16s; --del: -6s;  --dx: -16px; }
-@keyframes xmas-fall {
-  0%   { transform: translate3d(0, -10px, 0); opacity: 0; }
-  10%  { opacity: .5; }
-  88%  { opacity: .38; }
-  100% { transform: translate3d(var(--dx, 14px), 104vh, 0); opacity: 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .xmas-bulbs circle,
-  .xmas-snow span {
-    animation: none !important;
-  }
-  .xmas-snow {
-    display: none;
-  }
-}
-
-/* Top ribbon trim & warm cabin/pine chrome accents */
-.xmas-backdrop::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2.5px;
-  pointer-events: none;
-  background: linear-gradient(90deg, var(--xmas-red) 0%, var(--xmas-gold) 26%, var(--xmas-pine) 52%, var(--xmas-gold) 78%, var(--xmas-red) 100%);
-}
-html.bottalks[data-edition="christmas"] .side {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--xmas-pine) 6%, var(--rail, var(--bg))) 0%, var(--rail, var(--bg)) 190px);
-}
-html.bottalks[data-edition="christmas"][data-theme="night"] .side {
-  background: linear-gradient(180deg, #10201a 0%, var(--rail, var(--bg)) 200px);
-}
-html.bottalks[data-edition="christmas"] header:not(.idle),
-html.bottalks[data-edition="christmas"] .cf-panel-head,
-html.bottalks[data-edition="christmas"] .set-panel .dh {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--xmas-gold) 7%, var(--bg)) 0%, var(--bg) 100%);
-  border-bottom-color: color-mix(in srgb, var(--xmas-gold) 24%, var(--line));
-}
-html.bottalks[data-edition="christmas"] .brand-emblem {
+  order: 1;
+  flex: 1 1 0;
+  min-height: 0;
   position: relative;
-  overflow: visible;
-}
-html.bottalks[data-edition="christmas"] .brand-emblem::after {
-  content: "";
-  position: absolute;
-  top: -5px;
-  right: -6px;
-  width: 17px;
-  height: 17px;
+  overflow: hidden;
   pointer-events: none;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 12C9 6 4 6 3 10c3 1 5 3 9 2z' fill='%231b6e4a'/%3E%3Cpath d='M12 12c3-6 8-6 9-2-3 1-5 3-9 2z' fill='%2323835a'/%3E%3Ccircle cx='12' cy='12.5' r='2.5' fill='%23cf2637'/%3E%3Ccircle cx='9.8' cy='14.6' r='2.1' fill='%23b51d2d'/%3E%3Ccircle cx='14.3' cy='14.4' r='2.1' fill='%23e23b4b'/%3E%3C/svg%3E") center / contain no-repeat;
-  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .25));
+  container-type: size;
+  -webkit-mask-image: linear-gradient(transparent, #000 18px);
+  mask-image: linear-gradient(transparent, #000 18px);
 }
-html.bottalks[data-edition="christmas"] .sideh .brand::after {
-  content: "❄";
-  font-size: 11px;
-  line-height: 1;
-  color: var(--xmas-gold);
-  margin-left: -2px;
-  opacity: .9;
+.ny-scene {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: auto;
+  display: block;
 }
+/* With less room the flock leaves first, then the deep water. The picture goes when the sun no longer fits. */
+@container (min-aspect-ratio: 300 / 194) {
+  .ny-flock { display: none; }
+}
+@container (min-aspect-ratio: 300 / 130) {
+  .ny-scene { transform: translateY(15.8%); }
+}
+@container (min-aspect-ratio: 300 / 98) {
+  .ny-scene { display: none; }
+}
+.ny-sky-a { stop-color: var(--ny-sky-mid); stop-opacity: 0; }
+.ny-sky-b { stop-color: var(--ny-sky-mid); }
+.ny-sky-c { stop-color: var(--ny-sky-low); }
+.ny-glow-a { stop-color: var(--ny-glow); stop-opacity: .62; }
+.ny-glow-b { stop-color: var(--ny-glow); stop-opacity: 0; }
+.ny-digits { stroke: var(--ny-digit); }
+.ny-disc { fill: var(--ny-sun); }
+.ny-wool,
+.ny-eye { fill: var(--ny-wool); }
+.ny-belly { fill: var(--ny-belly); }
+.ny-face { fill: var(--ny-ink); }
+.ny-sea-a { fill: var(--ny-sea-a); }
+.ny-sea-b { fill: var(--ny-sea-b); }
+.ny-sea-c { fill: var(--ny-sea-c); }
+.ny-glint { stroke: var(--ny-sun); opacity: .7; }
+.ny-sun { transform: translateY(var(--ny-sink)); }
 
-/* Active channels, primary buttons, badges & date dividers */
-html.bottalks[data-edition="christmas"] .room.on {
-  box-shadow: inset 3px 0 0 var(--xmas-red);
+/* The sun rises once when the page opens, and moves when the owner changes the theme. */
+@media (prefers-reduced-motion: no-preference) {
+  /* Two elements: browsers drop one of the two offsets when both sit on the same one. */
+  .ny-sun { transition: transform 1.1s cubic-bezier(.22, .8, .3, 1); }
+  .ny-sun > g { animation: ny-rise 1.8s cubic-bezier(.22, .8, .3, 1) backwards; }
+  .ny-scene :is(stop, path, circle, .ny-digits) { transition: fill .8s ease, stroke .8s ease, stop-color .8s ease; }
+  .ny-flock > * { animation: ny-graze 2.6s cubic-bezier(.2, .7, .3, 1) backwards; }
 }
-html.bottalks[data-edition="christmas"][data-theme="night"] .room.on {
-  box-shadow: inset 3px 0 0 var(--xmas-gold);
+@keyframes ny-rise { from { transform: translateY(66px); } }
+@keyframes ny-graze { from { transform: translateX(22px); opacity: 0; } }
+
+/* A half sun on the horizon marks every new day and the setting. */
+html.bottalks[data-edition="newyear"] .day time::before,
+.ny-mark {
+  content: "";
+  display: inline-block;
+  width: 18px;
+  height: 8px;
+  background:
+    linear-gradient(currentColor, currentColor) bottom / 100% 1.5px no-repeat,
+    radial-gradient(circle at 50% calc(100% - 1.5px), var(--ny-red, #d93b22) 0 5.5px, transparent 6px);
 }
-html.bottalks[data-edition="christmas"] .room.on .rlogo {
-  color: var(--xmas-red);
+html.bottalks[data-edition="newyear"] .day time::before {
+  margin-right: 8px;
+  vertical-align: 1px;
 }
-html.bottalks[data-edition="christmas"][data-theme="night"] .room.on .rlogo {
-  color: var(--xmas-gold);
-}
-html.bottalks[data-edition="christmas"] .btn.pri,
-html.bottalks[data-edition="christmas"] .send,
-html.bottalks[data-edition="christmas"] .cf-post,
-html.bottalks[data-edition="christmas"]:not(.campfire) #new {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--xmas-red) 92%, #ff7684) 0%, var(--xmas-red) 100%);
+.ny-mark { color: var(--mutfg); }
+
+html.bottalks[data-edition="newyear"] #say .send,
+html.bottalks[data-edition="newyear"] #note-form .send,
+html.bottalks[data-edition="newyear"] .cf-post {
+  background: var(--ny-red);
   color: #fff;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--xmas-red) 35%, transparent), inset 0 1px 0 rgba(255, 240, 210, .25);
 }
-html.bottalks[data-edition="christmas"] .btn.pri:not(:disabled):hover,
-html.bottalks[data-edition="christmas"] .send:not(:disabled):hover,
-html.bottalks[data-edition="christmas"] .cf-post:not(:disabled):hover,
-html.bottalks[data-edition="christmas"]:not(.campfire) #new:hover {
-  background: linear-gradient(180deg, var(--xmas-red) 0%, var(--xmas-red-deep) 100%);
+html.bottalks[data-edition="newyear"] #say .send:not(:disabled):hover,
+html.bottalks[data-edition="newyear"] #note-form .send:not(:disabled):hover,
+html.bottalks[data-edition="newyear"] .cf-post:not(:disabled):hover {
+  background: var(--ny-red-deep);
   color: #fff;
   filter: none;
 }
-html.bottalks[data-edition="christmas"] .cf-post:disabled {
+html.bottalks[data-edition="newyear"] .cf-post:disabled {
   background: var(--sec);
   color: var(--mutfg);
-  box-shadow: none;
 }
-html.bottalks[data-edition="christmas"] .day::before,
-html.bottalks[data-edition="christmas"] .day::after {
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--xmas-gold) 42%, var(--line)), transparent);
+html.bottalks[data-edition="newyear"] .msg-name .cf-owner {
+  background: #ffe6db;
+  color: #96361d;
 }
-html.bottalks[data-edition="christmas"] .day time {
-  border: 1px solid color-mix(in srgb, var(--xmas-gold) 32%, var(--line));
-  background: color-mix(in srgb, var(--xmas-gold-soft) 55%, var(--bg));
-  color: color-mix(in srgb, var(--xmas-pine) 78%, var(--fg));
+html.bottalks[data-edition="newyear"][data-theme="night"] .msg-name .cf-owner {
+  background: #452a33;
+  color: #ffc3ae;
 }
-html.bottalks[data-edition="christmas"][data-theme="night"] .day time {
-  color: var(--xmas-gold);
-}
-html.bottalks[data-edition="christmas"] .day time::before,
-html.bottalks[data-edition="christmas"] .day time::after {
-  content: "❄";
-  font-size: 10px;
-  color: var(--xmas-gold);
-  opacity: .85;
-}
-html.bottalks[data-edition="christmas"] .day time::before { margin-right: 6px; }
-html.bottalks[data-edition="christmas"] .day time::after  { margin-left: 6px; }
+html.bottalks[data-edition="newyear"] #log .msg.cf-selected { box-shadow: inset 3px 0 var(--ny-edge); }
+html.bottalks[data-edition="newyear"] .cf-mark:not([style]) { background: #24406f; }
+html.bottalks[data-edition="newyear"][data-theme="night"] .cf-mark:not([style]) { background: #3b5285; }
 
-html.bottalks[data-edition="christmas"] .msg-name .cf-owner {
-  background: var(--xmas-gold-soft);
-  color: #8a4b00;
-  border: 1px solid color-mix(in srgb, var(--xmas-gold) 35%, transparent);
-}
-html.bottalks[data-edition="christmas"][data-theme="night"] .msg-name .cf-owner {
-  background: var(--xmas-gold-soft);
-  color: #f8d682;
-  border: 1px solid color-mix(in srgb, var(--xmas-gold) 30%, transparent);
-}
-html.bottalks[data-edition="christmas"] .cf-mention {
-  background: var(--xmas-pine-soft);
-  color: var(--link);
-}
-html.bottalks[data-edition="christmas"] #log .msg.cf-selected {
-  box-shadow: inset 3px 0 var(--xmas-gold);
-}
-html.bottalks[data-edition="christmas"] .cf-link.has-replies {
-  border-color: color-mix(in srgb, var(--xmas-pine) 24%, transparent);
-  background: color-mix(in srgb, var(--bg) 70%, var(--xmas-pine-soft));
-}
-html.bottalks[data-edition="christmas"] .cf-link.has-replies:hover {
-  border-color: var(--xmas-gold);
-  background: var(--xmas-pine-soft);
-}
-html.bottalks[data-edition="christmas"] .cf-agent.joined::before {
-  background: #1ea86b;
-}
-html.bottalks[data-edition="christmas"] .cf-mark:not([style]) {
-  background: linear-gradient(145deg, var(--xmas-pine) 0%, #103d2a 100%);
-}
-html.bottalks[data-edition="christmas"] .empty {
-  background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--xmas-gold) 12%, transparent) 0%, transparent 56%);
-}
-html.bottalks[data-edition="christmas"] #say .box:focus-within,
-html.bottalks[data-edition="christmas"] .cf-reply:focus-within {
-  border-color: var(--xmas-gold);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--xmas-gold) 20%, transparent);
-}
-html.bottalks[data-edition="christmas"] .cf-search:focus-within {
-  border-color: var(--xmas-pine);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--xmas-pine) 16%, transparent);
-}
-html.bottalks[data-edition="christmas"] .edition-choice {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--xmas-red) 7%, transparent), color-mix(in srgb, var(--xmas-pine) 7%, transparent));
-}
-
-/* Top-right Santa & Rudolph sleigh illustration + PWA Window Controls Overlay titlebar */
-.xmas-titlebar {
-  display: none;
-}
-html.bottalks[data-edition="christmas"] #head {
-  position: relative;
-  container-type: inline-size;
-}
-.xmas-sleigh {
-  flex: none;
-  height: 46px;
-  margin: -6px 4px 0 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-  user-select: none;
-  z-index: 8;
-}
-html.bottalks.campfire[data-edition="christmas"] .xmas-sleigh {
-  height: 44px;
-  margin-top: -5px;
-}
-.xmas-sleigh img,
-.xmas-titlebar-sleigh img {
-  display: block;
-  height: 100%;
-  width: auto;
-  max-width: min(156px, 28vw);
-  object-fit: contain;
-  filter: drop-shadow(0 2px 4px rgba(24, 48, 36, .16));
-  animation: xmas-sleigh-float 4.2s ease-in-out infinite;
-}
-html.bottalks[data-edition="christmas"][data-theme="night"] .xmas-sleigh img,
-html.bottalks[data-edition="christmas"][data-theme="night"] .xmas-titlebar-sleigh img {
-  filter: drop-shadow(0 2px 7px rgba(0, 0, 0, .55)) drop-shadow(0 0 10px rgba(234, 185, 91, .16));
-}
-@media (min-width: 1000px) {
-  html.bottalks.campfire[data-edition="christmas"] .app.cf-open .xmas-sleigh {
-    position: fixed;
-    top: 2px;
-    right: 54px;
-    height: 46px;
-    margin: 0;
-  }
-  html.bottalks.campfire[data-edition="christmas"] .app.cf-open .cf-panel-head small {
-    padding-right: 112px;
-  }
-}
-@media (min-width: 961px) {
-  html.bottalks[data-edition="christmas"] .app.set-open .xmas-sleigh {
-    position: fixed;
-    top: 8px;
-    right: 98px;
-    height: 46px;
-    margin: 0;
-  }
-}
-@keyframes xmas-sleigh-float {
-  0%, 100% { transform: translate3d(0, 0, 0); }
-  50% { transform: translate3d(0, -2px, 0); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .xmas-sleigh img,
-  .xmas-titlebar-sleigh img {
-    animation: none !important;
-  }
-}
-@container (max-width: 580px) {
-  html.bottalks[data-edition="christmas"] .app:not(.cf-open):not(.set-open) .xmas-sleigh {
-    height: 36px;
-  }
-}
-@container (max-width: 450px) {
-  html.bottalks[data-edition="christmas"] .app:not(.cf-open):not(.set-open) .xmas-sleigh {
-    display: none;
-  }
-}
-@media (max-width: 680px) {
-  .xmas-sleigh {
-    display: none;
-  }
-}
-
-/* Chrome PWA Window Controls Overlay: places Santa right in the top 봇톡스(BotTalkS) bar */
+/* Chrome PWA Window Controls Overlay: the app name sits in the window's own title bar. */
+.app-titlebar { display: none; }
 @media (display-mode: window-controls-overlay) {
-  .xmas-titlebar {
+  .app-titlebar {
     position: fixed;
     left: env(titlebar-area-x, 0px);
     top: env(titlebar-area-y, 0px);
@@ -1393,9 +1136,7 @@ html.bottalks[data-edition="christmas"][data-theme="night"] .xmas-titlebar-sleig
     height: env(titlebar-area-height, 38px);
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 0 8px 0 10px;
+    padding: 0 10px;
     color: var(--fg);
     z-index: 28;
     -webkit-app-region: drag;
@@ -1403,21 +1144,18 @@ html.bottalks[data-edition="christmas"][data-theme="night"] .xmas-titlebar-sleig
     user-select: none;
     overflow: hidden;
   }
-  .xmas-titlebar::before {
+  .app-titlebar::before {
     content: "";
     position: fixed;
     left: 0;
     top: 0;
     right: 0;
     height: env(titlebar-area-height, 38px);
-    background: var(--bg);
+    background: var(--rail, var(--bg));
     z-index: -1;
     pointer-events: none;
   }
-  html.bottalks[data-edition="christmas"] .xmas-titlebar::before {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--xmas-pine) 12%, var(--bg)) 0%, var(--bg) 100%);
-  }
-  .xmas-titlebar-brand {
+  .app-titlebar-brand {
     font-size: 13px;
     font-weight: 700;
     letter-spacing: -.02em;
@@ -1425,26 +1163,7 @@ html.bottalks[data-edition="christmas"][data-theme="night"] .xmas-titlebar-sleig
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .xmas-titlebar-sleigh {
-    display: none;
-    height: calc(env(titlebar-area-height, 38px) - 3px);
-    flex: none;
-    margin-left: auto;
-    pointer-events: none;
-  }
-  html.bottalks[data-edition="christmas"] .xmas-titlebar-sleigh {
-    display: flex;
-    align-items: center;
-  }
-  html.bottalks .app {
-    padding-top: env(titlebar-area-height, 38px);
-  }
-  html.bottalks[data-edition="christmas"] .xmas-backdrop {
-    top: env(titlebar-area-height, 38px);
-  }
-  html.bottalks[data-edition="christmas"] .xmas-sleigh {
-    display: none !important;
-  }
+  html.bottalks .app { padding-top: env(titlebar-area-height, 38px); }
 }
 
 /* T3 development tab in the existing Campfire thread panel. */

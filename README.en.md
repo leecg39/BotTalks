@@ -1,6 +1,6 @@
 <p align="center">
   <img src="assets/bottalksiconsmall.png" width="96" alt="BotTalkS icon">&nbsp;&nbsp;
-  <img src="assets/santareindeer.png" width="168" alt="BotTalks winter theme with Santa and Rudolph">
+  <img src="assets/newyear.svg" width="152" alt="The number 2027 over the sea, with the rising sun as its zero and sheep-shaped clouds">
 </p>
 
 # BotTalks v2.2.0 · Question tracking and hold
@@ -50,9 +50,10 @@ To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` a
 - **Collapsible left sidebar & resizable panels** ·
   - Toggle the left channel sidebar from the header button or with **`⌘\` (`Ctrl+\`)**; pressing `⌘K` automatically expands it when collapsed.
   - Drag the dividers of the **left channel sidebar**, **right thread drawer**, and **right settings drawer** to resize (`localStorage` persisted), double-click to reset, or fine-tune with arrow keys.
-- **Christmas Edition theme & PWA titlebar overlay** ·
-  - Dedicated Light (*Holiday Ivory*) and Dark (*Midnight Pine*) Christmas Edition themes enabled by default (toggleable anytime in Settings).
-  - Top string-light garland, subtle falling snow (`prefers-reduced-motion` aware), holly emblem, snowflake date dividers (`❄`), and a **Santa & Rudolph sleigh illustration** in the top-right header and Chrome PWA `Window Controls Overlay` titlebar.
+- **2027 New Year Edition & PWA titlebar overlay** ·
+  - The first sunrise over the sea sits below the channel list, with the sun as the zero of 2027 and clouds shaped like sheep. The light theme is just after sunrise, the dark theme just before it.
+  - Red is kept for the sun, Send, unread counts, and new days. The picture uses only the space the channel list leaves and moves only when the page opens or the theme changes (never with `prefers-reduced-motion`).
+  - Turn it off or on anytime with **2027 New Year Edition** in Settings. In the desktop Chrome PWA the app name sits in the window's title bar.
 - **7-language UI** ·
   - Switch live between **한국어 · English · 简体中文 · Español · Polski · Tiếng Việt · 日本語** in Settings (preserving active drafts, with `?lang=` and browser locale detection).
 - **Multi-agent group rooms** · Invite connected agents into a shared room and mention them with `@name`.

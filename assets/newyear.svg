@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 190" role="img" aria-label="2027, the first sunrise">
+  <style>svg{--ny-sun:#e5452c;--ny-glow:#ff9d7a;--ny-sky-mid:#f3ecf4;--ny-sky-low:#ffd9c9;--ny-digit:#8aacd9;--ny-wool:#ffffff;--ny-belly:#ffe0d3;--ny-ink:#24365c;--ny-sea-a:#6f9ad0;--ny-sea-b:#3f70b3;--ny-sea-c:#234f8f;--ny-sink:0px;--card:#eaf1fb}@media (prefers-color-scheme:dark){svg{--ny-sun:#f2573d;--ny-glow:#e0553f;--ny-sky-mid:#2a2341;--ny-sky-low:#83404c;--ny-digit:#3d5587;--ny-wool:#4d6394;--ny-belly:#94627a;--ny-ink:#0a1020;--ny-sea-a:#243a68;--ny-sea-b:#192a4c;--ny-sea-c:#101c36;--ny-sink:28px;--card:#0b1222}}.card{fill:var(--card)}.ny-sky-a { stop-color: var(--ny-sky-mid); stop-opacity: 0; }.ny-sky-b { stop-color: var(--ny-sky-mid); }.ny-sky-c { stop-color: var(--ny-sky-low); }.ny-glow-a { stop-color: var(--ny-glow); stop-opacity: .62; }.ny-glow-b { stop-color: var(--ny-glow); stop-opacity: 0; }.ny-digits { stroke: var(--ny-digit); }.ny-disc { fill: var(--ny-sun); }.ny-wool, .ny-eye { fill: var(--ny-wool); }.ny-belly { fill: var(--ny-belly); }.ny-face { fill: var(--ny-ink); }.ny-sea-a { fill: var(--ny-sea-a); }.ny-sea-b { fill: var(--ny-sea-b); }.ny-sea-c { fill: var(--ny-sea-c); }.ny-glint { stroke: var(--ny-sun); opacity: .7; }.ny-sun { transform: translateY(var(--ny-sink)); }</style>
+  <defs>
+    <linearGradient id="ny-sky" x1="0" y1="0" x2="0" y2="1"><stop class="ny-sky-a" offset="0"/><stop class="ny-sky-b" offset=".55"/><stop class="ny-sky-c" offset="1"/></linearGradient>
+    <radialGradient id="ny-glow"><stop class="ny-glow-a" offset=".42"/><stop class="ny-glow-b" offset="1"/></radialGradient>
+    <symbol id="ny-sheep" viewBox="0 0 84 58" overflow="visible">
+      <path class="ny-face" d="M31 44h5v10.5a2.5 2.5 0 0 1-5 0zM42 44h5v10.5a2.5 2.5 0 0 1-5 0zM57 44h5v9.5a2.5 2.5 0 0 1-5 0zM66 42h5v10a2.5 2.5 0 0 1-5 0z"/>
+      <path class="ny-wool" d="M27 47c-7 0-12-5-12-11 0-5 3-9 8-10-1-8 5-14 12-14 3 0 5 1 7 2 2-5 7-8 12-8 7 0 12 5 13 11 7 0 12 5 12 12 0 5-3 9-7 10 0 5-5 8-10 8-3 0-5-1-7-2-2 2-5 3-8 3-4 0-7-2-9-4-2 2-6 3-11 3z"/>
+      <path class="ny-belly" d="M16.500 40c2 4 6 7 10.500 7 5 0 9-1 11-3 2 2 5 4 9 4 3 0 6-1 8-3 2 1 4 2 7 2 5 0 10-3 10-8-4 3-9 3-12 1-3 3-9 3-12 0-4 3-10 3-13 0-5 3-13 3-18.500 0z"/>
+      <path class="ny-face" d="M24 20.500c4 1 6 5.500 5 11-1 6-5 10-9.500 9.500C14 40.500 10 36 10.500 30.500 11 24 17 19 24 20.500z"/>
+      <path class="ny-face" d="M27 22c4-2 9-1 10 1-1 3-6 4-10 2z"/>
+      <path class="ny-wool" d="M16 23c-1-4 2-7 5-7 2-3 7-3 8 0 3 1 4 5 1 7-3 1.500-4 0-6 .5-3 1.500-6 1.500-8-.5z"/>
+      <circle class="ny-eye" cx="17.500" cy="29.500" r="1.500"/>
+    </symbol>
+    <clipPath id="card"><rect width="300" height="190" rx="14"/></clipPath>
+  </defs>
+  <g clip-path="url(#card)">
+  <rect class="card" width="300" height="190"/>
+  <rect class="ny-sky" width="300" height="150" fill="url(#ny-sky)"/>
+  <g class="ny-sun"><g><circle cx="126" cy="112" r="68" fill="url(#ny-glow)"/></g></g>
+  <g class="ny-digits" fill="none" stroke-width="13" transform="translate(0 -9)">
+    <path d="M54.500 110v-4a13.500 13.500 0 0 1 27 0C81.500 119 54.500 125 54.500 141.500V160M48 150H88"/>
+    <path d="M170.500 110v-4a13.500 13.500 0 0 1 27 0C197.500 119 170.500 125 170.500 141.500V160M164 150H204"/>
+    <path d="M211 92.500H243L223 160"/>
+  </g>
+  <g class="ny-sun"><g><circle class="ny-disc" cx="126" cy="112" r="31"/></g></g>
+  <g class="ny-flock">
+    <use href="#ny-sheep" x="196" y="28" width="66" height="45.600"/>
+    <use href="#ny-sheep" x="66" y="38" width="42" height="29"/>
+    <use href="#ny-sheep" x="140" y="14" width="29" height="20"/>
+  </g>
+  <path class="ny-sea-a" d="M0 143q9.375-6 18.750 0t18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0V190H0z"/>
+  <g class="ny-glint" fill="none" stroke-width="3" stroke-linecap="round"><path d="M104 151h44M112 157h30" /></g>
+  <path class="ny-sea-b" d="M0 160q12.500 7 25 0t25 0 25 0 25 0 25 0 25 0 25 0 25 0 25 0 25 0 25 0 25 0V190H0z"/>
+  <path class="ny-sea-c" d="M0 175q15-7 30 0t30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0V190H0z"/>
+  </g>
+</svg>

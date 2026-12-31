@@ -75,18 +75,34 @@ test('번역과 화면 스크립트가 배포 파일과 PWA 캐시에 포함된�
   }
   const styleHref = html.match(/<link rel="stylesheet" href="(assets\/bottalks\.css\?v=\d+)"/)?.[1]
   assert.ok(styleHref && worker.includes("'/" + styleHref + "'"))
-  const sleighSrc = html.match(/src="(assets\/santareindeer\.png\?v=\d+)"/)?.[1]
-  assert.ok(sleighSrc && worker.includes("'/" + sleighSrc + "'") && release.includes("'assets/santareindeer.png'"))
-  assert.ok(html.includes('id="christmas-toggle"') && html.includes('class="xmas-backdrop"'))
+  assert.ok(html.includes('id="edition-toggle"') && html.includes('class="ny-dawn" aria-hidden="true"'))
+  assert.ok(release.includes("'assets/newyear.svg'"))
   assert.ok(!html.includes('id="campfire-toggle"'))
   assert.ok(html.includes('id="side-toggle"') && html.includes('id="resize-side"') && html.includes('id="resize-settings"'))
   assert.ok(campfire.includes("resize-thread") && campfire.includes("bindResizer"))
-  assert.ok(css.includes('[data-edition="christmas"]') && css.includes('.panel-resizer') && css.includes('.side-closed'))
+  assert.ok(css.includes('[data-edition="newyear"]') && css.includes('.panel-resizer') && css.includes('.side-closed'))
   for (const code of Object.keys(names)) {
     const u = messages[code].ui
-    for (const key of ['christmas', 'sideOpen', 'sideClose', 'resizeSide', 'resizeThread', 'resizeSettings']) {
+    for (const key of ['newYear', 'sideOpen', 'sideClose', 'resizeSide', 'resizeThread', 'resizeSettings']) {
       assert.equal(typeof u[key], 'string', `${code}.ui.${key}`)
       assert.ok(u[key].length > 0, `${code}.ui.${key}`)
     }
   }
+})
+
+test('지난 크리스마스 에디션은 남지 않고, 꺼 둔 사람은 꺼진 채로 새해 에디션을 만난다', () => {
+  for (const file of ['ui-chat.html', 'sw.js', 'assets/bottalks.css', 'assets/campfire.js', 'assets/locales.js', 'scripts/build-release.mjs']) {
+    assert.doesNotMatch(read(file), /christmas|xmas|santa|크리스마스|🎄|🎅|❄/i, file)
+  }
+  const source = html.slice(html.indexOf('function applyChatEdition()'), html.indexOf('function applyChatTheme()'))
+  const edition = (stored, search = '') => {
+    const chatRoot = { dataset: {} }
+    new Function('chatRoot', 'preferredEdition', 'location', source + ';applyChatEdition()')(chatRoot, stored, { search })
+    return chatRoot.dataset.edition
+  }
+  for (const stored of [null, 'christmas', 'newyear']) assert.equal(edition(stored), 'newyear', String(stored))
+  assert.equal(edition('default'), 'default')
+  assert.equal(edition('default', '?edition=christmas'), 'default')
+  assert.equal(edition('default', '?edition=newyear'), 'newyear')
+  assert.equal(edition('christmas', '?edition=default'), 'default')
 })

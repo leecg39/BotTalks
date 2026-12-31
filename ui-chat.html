@@ -18,22 +18,17 @@ try {
 } catch {}
 function applyChatEdition() {
   const q = new URLSearchParams(location.search).get('edition')
-  const mode = ['christmas', 'default'].includes(q)
-    ? q
-    : ['christmas', 'default'].includes(preferredEdition)
-      ? preferredEdition
-      : 'christmas'
+  // Only the plain look is remembered as a choice. Any other value, also one of a past edition, means the current edition.
+  const mode = (['newyear', 'default'].includes(q) ? q : preferredEdition) === 'default' ? 'default' : 'newyear'
   chatRoot.dataset.edition = mode
 }
 function applyChatTheme() {
   chatRoot.dataset.theme = ['white', 'night'].includes(preferredTheme)
     ? preferredTheme : systemTheme.matches && !chatRoot.classList.contains('light') ? 'night' : 'white'
   applyChatEdition()
-  const isXmas = chatRoot.dataset.edition === 'christmas'
   const isNight = chatRoot.dataset.theme === 'night'
-  document.querySelector('meta[name="theme-color"]').content = isXmas
-    ? (isNight ? '#0e1715' : '#fffdf9')
-    : (isNight ? '#171b25' : '#ffffff')
+  document.querySelector('meta[name="theme-color"]').content = !isNight ? '#ffffff'
+    : chatRoot.dataset.edition === 'newyear' ? '#0e1729' : '#171b25'
 }
 applyChatTheme()
 try {
@@ -141,26 +136,11 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 #gdlg{width:min(520px,calc(100vw - 24px))}.gbody{overflow:auto;padding:4px 18px 18px}.gsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:14px;line-height:1.6;word-break:keep-all}.gsteps li>span{display:block}.gsteps .btn{display:inline-flex;margin-top:8px;text-decoration:none;color:var(--fg)}.gcode .btn{flex:none}.gcode.gtext span{flex:1;min-width:0;font-size:13px;line-height:1.55}.gcode{display:flex;gap:8px;align-items:center;margin-top:8px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--mut)}.gcode code{flex:1;min-width:0;font-size:12px;overflow-wrap:anywhere;font-family:var(--mono,ui-monospace,Menlo,monospace)}.gnote{display:block;margin-top:16px;color:var(--mutfg);line-height:1.6;word-break:keep-all}.srow.ctr{gap:12px}.srow.ctr input{flex:1;min-width:0;accent-color:var(--fg);cursor:pointer}.ctrl{font-size:12px;color:var(--mutfg);white-space:nowrap}.toolhint{margin:-2px 8px 8px;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}#stardlg{width:min(400px,calc(100vw - 24px))}.star{display:grid;justify-items:center;gap:10px;padding:28px 26px 22px;text-align:center}.star svg{width:110px;height:auto;fill:currentColor;color:var(--fg);margin-bottom:8px}.star b{font-size:17px;font-weight:600}.star p{margin:0;color:var(--mutfg);font-size:13px;line-height:1.6;word-break:keep-all}.sbtns{display:flex;gap:8px;margin-top:10px}#stardlg{position:relative}#stardlg .sx{position:absolute;top:10px;right:10px}.pair{position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--wall,var(--bg));color:var(--fg)}.pair svg{width:120px;height:auto;fill:currentColor;margin-bottom:12px}.pair p{margin:0;font-size:17px;font-weight:600}.pair small{max-width:320px;color:var(--mutfg);font-size:14px;line-height:1.6;word-break:keep-all}.tsqr{display:flex;gap:14px;align-items:center;padding:4px 8px 12px 42px}.tsqr img{width:132px;height:132px;flex:none;background:#fff;border-radius:10px;padding:6px}.tsq{display:grid;gap:6px;min-width:0}.tsq small{color:var(--mutfg);font-size:12px}.tsq code{font:12px/1.4 var(--mono);word-break:break-all}.tsq .btn{justify-self:start}.pkqr{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;padding:12px;margin:4px 0 10px 0;border:1px solid var(--line);border-radius:12px;background:var(--mut)}.pkbox{width:148px;height:148px;flex:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;place-items:center;color:var(--mutfg)}.pkbox.hasqr{background:#fff;border-color:transparent;color:#52525b}.pkbox img{width:100%;height:100%;display:block}.pkbox .spin{width:22px;height:22px}.pkq{flex:1 1 180px;display:grid;gap:6px;min-width:0;align-content:start}.pkst{font-size:13px;font-weight:600;color:var(--fg);line-height:1.45;word-break:keep-all}.pkst.bad{color:#dc2626}@media(prefers-color-scheme:dark){html:not(.light) .pkst.bad{color:#f87171}}html.dark .pkst.bad{color:#f87171}.pkguide{margin:0;font-size:12px;line-height:1.55;color:var(--mutfg);word-break:keep-all}.pkbtns{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}.pkbtns .btn{white-space:nowrap}.empty{justify-items:stretch}.hm{display:block;width:0;min-width:100%}.hm .logo{display:block;width:100%;height:auto;color:var(--fg);fill:currentColor}.empty{gap:20px}
 @media(hover:none){.more{opacity:1}}
 </style>
-<link rel="stylesheet" href="assets/bottalks.css?v=22">
+<link rel="stylesheet" href="assets/bottalks.css?v=23">
 <link rel="stylesheet" href="assets/dev-center.css?v=6">
 </head>
 <body>
-<div class="xmas-titlebar" id="xmas-titlebar">
-  <span class="xmas-titlebar-brand" id="titlebar-brand">봇톡스(BotTalkS)</span>
-  <span class="xmas-titlebar-sleigh" aria-hidden="true"><img src="assets/santareindeer.png?v=1" alt="" width="362" height="160"></span>
-</div>
-<div class="xmas-backdrop" aria-hidden="true">
-  <svg class="xmas-garland" viewBox="0 0 1600 22" preserveAspectRatio="xMidYMin slice">
-    <path class="xmas-wire" d="M0 3 Q50 13 100 4 T200 4 T300 4 T400 4 T500 4 T600 4 T700 4 T800 4 T900 4 T1000 4 T1100 4 T1200 4 T1300 4 T1400 4 T1500 4 T1600 3"/>
-    <g class="xmas-bulbs">
-      <circle class="b-red" cx="50" cy="8.8" r="2.7"/><circle class="b-gold" cx="150" cy="8.5" r="2.5"/><circle class="b-pine" cx="250" cy="8.8" r="2.6"/><circle class="b-snow" cx="350" cy="8.5" r="2.4"/>
-      <circle class="b-gold" cx="450" cy="8.8" r="2.7"/><circle class="b-red" cx="550" cy="8.5" r="2.6"/><circle class="b-pine" cx="650" cy="8.8" r="2.5"/><circle class="b-gold" cx="750" cy="8.5" r="2.6"/>
-      <circle class="b-red" cx="850" cy="8.8" r="2.7"/><circle class="b-snow" cx="950" cy="8.5" r="2.4"/><circle class="b-pine" cx="1050" cy="8.8" r="2.6"/><circle class="b-gold" cx="1150" cy="8.5" r="2.6"/>
-      <circle class="b-red" cx="1250" cy="8.8" r="2.7"/><circle class="b-pine" cx="1350" cy="8.5" r="2.5"/><circle class="b-gold" cx="1450" cy="8.8" r="2.6"/><circle class="b-red" cx="1550" cy="8.5" r="2.5"/>
-    </g>
-  </svg>
-  <div class="xmas-snow"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-</div>
+<div class="app-titlebar" id="app-titlebar"><span class="app-titlebar-brand" id="titlebar-brand">봇톡스(BotTalkS)</span></div>
 <div class="app" id="app">
   <aside class="side" id="side-panel">
     <div class="sideh"><b class="brand" id="lt"><span class="brand-emblem" aria-hidden="true"></span><span id="brand-name">봇톡스(BotTalkS)</span></b><span class="hb"><button class="ib" id="room-schedule" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-9 3v3l2 1"/></svg></button><button class="ib" id="new" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M12 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V12"/><path d="M18.4 3.6a2 2 0 0 1 2.9 2.9L13 14.8l-3.6.8.8-3.6z"/></svg></button></span></div>
@@ -173,13 +153,46 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
     </div>
     <div class="sidef" id="desk" role="status" hidden></div>
     <div id="rooms" aria-labelledby="rooms-heading" role="region"><p class="sidef" id="rooms-loading" role="status">대화 목록 불러오는 중…</p></div>
+    <div class="ny-dawn" aria-hidden="true">
+      <svg class="ny-scene" viewBox="0 0 300 190" focusable="false">
+        <defs>
+          <linearGradient id="ny-sky" x1="0" y1="0" x2="0" y2="1"><stop class="ny-sky-a" offset="0"/><stop class="ny-sky-b" offset=".55"/><stop class="ny-sky-c" offset="1"/></linearGradient>
+          <radialGradient id="ny-glow"><stop class="ny-glow-a" offset=".42"/><stop class="ny-glow-b" offset="1"/></radialGradient>
+          <symbol id="ny-sheep" viewBox="0 0 84 58" overflow="visible">
+            <path class="ny-face" d="M31 44h5v10.5a2.5 2.5 0 0 1-5 0zM42 44h5v10.5a2.5 2.5 0 0 1-5 0zM57 44h5v9.5a2.5 2.5 0 0 1-5 0zM66 42h5v10a2.5 2.5 0 0 1-5 0z"/>
+            <path class="ny-wool" d="M27 47c-7 0-12-5-12-11 0-5 3-9 8-10-1-8 5-14 12-14 3 0 5 1 7 2 2-5 7-8 12-8 7 0 12 5 13 11 7 0 12 5 12 12 0 5-3 9-7 10 0 5-5 8-10 8-3 0-5-1-7-2-2 2-5 3-8 3-4 0-7-2-9-4-2 2-6 3-11 3z"/>
+            <path class="ny-belly" d="M16.500 40c2 4 6 7 10.500 7 5 0 9-1 11-3 2 2 5 4 9 4 3 0 6-1 8-3 2 1 4 2 7 2 5 0 10-3 10-8-4 3-9 3-12 1-3 3-9 3-12 0-4 3-10 3-13 0-5 3-13 3-18.500 0z"/>
+            <path class="ny-face" d="M24 20.500c4 1 6 5.500 5 11-1 6-5 10-9.500 9.500C14 40.500 10 36 10.500 30.500 11 24 17 19 24 20.500z"/>
+            <path class="ny-face" d="M27 22c4-2 9-1 10 1-1 3-6 4-10 2z"/>
+            <path class="ny-wool" d="M16 23c-1-4 2-7 5-7 2-3 7-3 8 0 3 1 4 5 1 7-3 1.500-4 0-6 .5-3 1.500-6 1.500-8-.5z"/>
+            <circle class="ny-eye" cx="17.500" cy="29.500" r="1.500"/>
+          </symbol>
+        </defs>
+        <rect class="ny-sky" width="300" height="150" fill="url(#ny-sky)"/>
+        <g class="ny-sun"><g><circle cx="126" cy="112" r="68" fill="url(#ny-glow)"/></g></g>
+        <g class="ny-digits" fill="none" stroke-width="13" transform="translate(0 -9)">
+          <path d="M54.500 110v-4a13.500 13.500 0 0 1 27 0C81.500 119 54.500 125 54.500 141.500V160M48 150H88"/>
+          <path d="M170.500 110v-4a13.500 13.500 0 0 1 27 0C197.500 119 170.500 125 170.500 141.500V160M164 150H204"/>
+          <path d="M211 92.500H243L223 160"/>
+        </g>
+        <g class="ny-sun"><g><circle class="ny-disc" cx="126" cy="112" r="31"/></g></g>
+        <g class="ny-flock">
+          <use href="#ny-sheep" x="196" y="28" width="66" height="45.600"/>
+          <use href="#ny-sheep" x="66" y="38" width="42" height="29"/>
+          <use href="#ny-sheep" x="140" y="14" width="29" height="20"/>
+        </g>
+        <path class="ny-sea-a" d="M0 143q9.375-6 18.750 0t18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0 18.750 0V190H0z"/>
+        <g class="ny-glint" fill="none" stroke-width="3" stroke-linecap="round"><path d="M104 151h44M112 157h30" /></g>
+        <path class="ny-sea-b" d="M0 160q12.500 7 25 0t25 0 25 0 25 0 25 0 25 0 25 0 25 0 25 0 25 0 25 0 25 0V190H0z"/>
+        <path class="ny-sea-c" d="M0 175q15-7 30 0t30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0V190H0z"/>
+      </svg>
+    </div>
   </aside>
   <main>
     <header id="head" class="idle">
       <button class="ib back" id="back" type="button"><svg class="i" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
       <button class="ib side-toggle" id="side-toggle" type="button" aria-controls="side-panel" aria-expanded="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="M9.5 4v16"/></svg></button>
       <div class="t"><h1 id="title"></h1></div>
-      <div class="xmas-sleigh" aria-hidden="true"><img src="assets/santareindeer.png?v=1" alt="" width="362" height="160"></div>
       <button class="ib" id="gear" type="button" aria-controls="sdlg" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="M14.5 4v16"/></svg></button>
       <button class="who" id="who" type="button" hidden><span class="stack" id="stack"></span><span id="cnt"></span></button>
     </header>
@@ -225,7 +238,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
         </label>
         <select id="language"></select>
       </div>
-      <label class="layout-choice edition-choice"><input type="checkbox" id="christmas-toggle"> <span id="christmas-label">크리스마스 에디션</span><span class="edition-badge" aria-hidden="true">🎄</span></label>
+      <label class="layout-choice edition-choice"><input type="checkbox" id="edition-toggle"> <span id="edition-label">2027 새해 에디션</span><span class="edition-badge ny-mark" aria-hidden="true"></span></label>
       <div class="pick set">
         <div id="set"></div>
       </div>
@@ -291,7 +304,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
     </div>
   </form>
 </dialog>
-<script src="assets/locales.js?v=6"></script>
+<script src="assets/locales.js?v=7"></script>
 <script src="assets/selfchatoutbox.js"></script>
 <script src="assets/selfchatpush.js?v=2"></script>
 <script src="assets/selfchatmedia.js"></script>
@@ -303,7 +316,7 @@ input.txt{width:100%;height:32px;border:1px solid var(--input);border-radius:cal
 <script src="assets/agentation.js?v=3"></script>
 <script src="assets/t3.js?v=6"></script>
 <script src="assets/dev-center.js?v=9"></script>
-<script src="assets/campfire.js?v=11"></script>
+<script src="assets/campfire.js?v=12"></script>
 <script>
 // ---- 언어: 오르카 설정(패널) 또는 브라우저 언어를 따른다 ----
 const locales = window.botLocales
@@ -368,7 +381,7 @@ const set={'--bg':bg,'--wall':bg,'--card':card,'--pop':card,'--gl':card,'--glthi
 for(const k of CTR_KEYS)st.setProperty(k,set[k])}
 function ctrSet(v){try{localStorage.setItem('aigit.contrast',String(v))}catch{}ctrApply()}
 const themeButtons = [...document.querySelectorAll('[data-chat-theme]')]
-const christmasToggle = $('christmas-toggle')
+const editionToggle = $('edition-toggle')
 function themeLabels() {
   const active = chatRoot.dataset.theme === 'night' ? 'night' : 'white'
   const group = $('theme-options')
@@ -379,10 +392,10 @@ function themeLabels() {
     button.title = button.ariaLabel = map[mode] || mode
     button.setAttribute('aria-pressed', String(mode === active))
   }
-  if (christmasToggle) {
-    christmasToggle.checked = chatRoot.dataset.edition === 'christmas'
-    const lbl = $('christmas-label')
-    if (lbl) lbl.textContent = map.christmas
+  if (editionToggle) {
+    editionToggle.checked = chatRoot.dataset.edition === 'newyear'
+    const lbl = $('edition-label')
+    if (lbl) lbl.textContent = map.newYear
   }
 }
 function refreshChatTheme() {
@@ -413,7 +426,7 @@ function chooseChatEdition(edition) {
   refreshChatTheme()
 }
 for (const button of themeButtons) button.onclick = () => chooseChatTheme(button.dataset.chatTheme)
-if (christmasToggle) christmasToggle.onchange = () => chooseChatEdition(christmasToggle.checked ? 'christmas' : 'default')
+if (editionToggle) editionToggle.onchange = () => chooseChatEdition(editionToggle.checked ? 'newyear' : 'default')
 systemTheme.addEventListener('change', refreshChatTheme)
 addEventListener('storage', event => {
   if (event.key === chatEditionKey) {
