@@ -103,13 +103,10 @@ async fn connect(
     _: ExtractOwner,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
-    let url = state
-        .t3
-        .connector()?
-        .begin(state.port)
-        .await
-        .map_err(ApiError::bad)?;
-    Ok(json_no_store(json!({"url":url})))
+    let t3 = state.t3.connector()?;
+    let url = t3.begin(state.port).await.map_err(ApiError::bad)?;
+    let access = if t3.writable() { "write" } else { "read" };
+    Ok(json_no_store(json!({"url":url,"access":access})))
 }
 async fn disconnect(
     _: ExtractOwner,
@@ -118,6 +115,9 @@ async fn disconnect(
     state.t3.connector()?.disconnect().await;
     Ok(json_no_store(json!({"ok":true})))
 }
+const FAILED: &str = "T3 연결에 실패했습니다. 다시 연결하세요.";
+// After a failure the tab still offers the used sign-in link until the connection is checked.
+const AGAIN: &str = "봇톡스 개발 탭에서 「연결 확인」을 누르면 「T3 연결」 단추가 다시 나옵니다.";
 #[derive(Default)]
 struct Callback {
     state: Option<String>,
@@ -157,28 +157,25 @@ async fn callback(
     }
     let parsed = parse_callback_query(raw_query.as_deref().unwrap_or(""));
     let result = match (state.t3.target.as_ref(), parsed) {
-        (None, _) => Err("unconfigured".to_string()),
-        (_, Err(_)) => Err("invalid".to_string()),
+        (None, _) | (_, Err(_)) => Err(FAILED.to_string()),
         (Some(connector), Ok(q)) if q.error.is_some() => {
             if let Some(st) = q.state.as_deref() {
                 connector.cancel_pending(st).await;
             }
-            Err("denied".to_string())
+            Err("T3에서 거부해 연결하지 않았습니다.".to_string())
         }
         (Some(connector), Ok(q)) => match (q.state.as_deref(), q.code.as_deref()) {
             (Some(st), Some(code)) => connector.finish(st, code, q.iss.as_deref()).await,
-            _ => Err("invalid".to_string()),
+            _ => Err(FAILED.to_string()),
         },
     };
+    // The reasons are fixed texts of our own, never a value from the request or from T3.
     let (code, msg) = match result {
         Ok(()) => (
             StatusCode::OK,
-            "T3 연결 완료. 이 탭을 닫고 봇톡스 개발 탭에서 「연결 확인」을 누르세요.",
+            "T3 연결 완료. 이 탭을 닫고 봇톡스 개발 탭에서 「연결 확인」을 누르세요.".to_string(),
         ),
-        Err(_) => (
-            StatusCode::BAD_REQUEST,
-            "T3 연결에 실패했습니다. 봇톡스에서 다시 연결하세요.",
-        ),
+        Err(reason) => (StatusCode::BAD_REQUEST, format!("{reason} {AGAIN}")),
     };
     Ok((
         code,

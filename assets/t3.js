@@ -196,7 +196,8 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
         if (url.hash || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password ||
             url.pathname !== '/oauth/mcp/authorize') throw Error()
         s.authUrl = url.href
-        message.textContent = t().after
+        const pick = {write:t().pickWrite,read:t().pickRead}[data.access]
+        message.textContent = [pick, t().after].filter(Boolean).join(' ')
         return
       }
       s.authUrl = null
@@ -473,6 +474,9 @@ window.setupT3 = function setupT3({ api, E, button, history, form, region, sourc
   dictionary('connect', 'T3 연결', 'Connect T3', '连接 T3', 'Conectar T3', 'Połącz z T3', 'Kết nối T3', 'T3 に接続')
   dictionary('authorize', 'T3에서 인증', 'Sign in to T3', '登录 T3', 'Entrar en T3', 'Zaloguj się do T3', 'Đăng nhập T3', 'T3 にログイン')
   dictionary('after', '같은 컴퓨터에서 T3 인증 후 이곳에서 연결 확인을 누르세요.', 'Sign in on this computer, then check the connection here.', '在本机登录，再回到此处检查连接。', 'Entra en este equipo y revisa la conexión aquí.', 'Zaloguj się na tym komputerze i sprawdź połączenie tutaj.', 'Đăng nhập trên máy này rồi kiểm tra kết nối ở đây.', 'この端末で認証後、ここで接続を確認してください。')
+  // The quoted names are the ones T3 itself shows in each language. T3 has no Vietnamese.
+  dictionary('pickWrite', 'T3 화면의 「허용할 작업」에서 「감독」(Supervised)을 고르세요. 다른 권한으로는 연결되지 않아요.', 'On the T3 page, under “What it may do”, choose “Supervised”. Other levels do not connect.', '请在 T3 页面的“允许它做什么”中选择“需审批”（Supervised）。其他权限无法连接。', 'En la página de T3, en «Lo que puede hacer», elige «Supervisado» (Supervised). Con otros niveles no se conecta.', 'Na stronie T3 w sekcji „Co może robić” wybierz „Nadzorowany” (Supervised). Inne poziomy nie zadziałają.', 'Trên trang T3, ở mục “What it may do”, hãy chọn “Supervised”. Các mức khác sẽ không kết nối được.', 'T3 の画面の「許可する操作」で「要承認」（Supervised）を選んでください。ほかの権限では接続できません。')
+  dictionary('pickRead', 'T3 화면의 「허용할 작업」에서 「읽기 전용」(Read only)을 고르세요. 다른 권한으로는 연결되지 않아요.', 'On the T3 page, under “What it may do”, choose “Read only”. Other levels do not connect.', '请在 T3 页面的“允许它做什么”中选择“只读”（Read only）。其他权限无法连接。', 'En la página de T3, en «Lo que puede hacer», elige «Solo lectura» (Read only). Con otros niveles no se conecta.', 'Na stronie T3 w sekcji „Co może robić” wybierz „Tylko odczyt” (Read only). Inne poziomy nie zadziałają.', 'Trên trang T3, ở mục “What it may do”, hãy chọn “Read only”. Các mức khác sẽ không kết nối được.', 'T3 の画面の「許可する操作」で「読み取り専用」（Read only）を選んでください。ほかの権限では接続できません。')
   dictionary('disconnect', 'T3 계정 연결 끊기', 'Disconnect T3 account', '断开 T3 账号', 'Desconectar cuenta T3', 'Odłącz konto T3', 'Ngắt kết nối tài khoản T3', 'T3 接続を解除')
   dictionary('disconnectAll', '봇톡스 전체에서 T3 연결을 끊을까요? 작업은 T3에서 계속됩니다.', 'Disconnect T3 for all rooms? Tasks will continue in T3.', '断开所有房间与 T3 的连接吗？任务将继续。', '¿Desconectar T3 de todas las salas? Las tareas continuarán.', 'Odłączyć T3 we wszystkich pokojach? Zadania będą kontynuowane.', 'Ngắt kết nối T3 ở mọi phòng? Tác vụ vẫn tiếp tục.', 'すべてのルームで T3 の接続を解除しますか？作業は続きます。')
   dictionary('retry', '연결 확인', 'Check connection', '检查连接', 'Ver conexión', 'Sprawdź połączenie', 'Kiểm tra kết nối', '接続を確認')
