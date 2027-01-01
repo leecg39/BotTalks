@@ -61,7 +61,7 @@ function mockServer(state) {
         const form = new URLSearchParams(body)
         const challenge = createHash('sha256').update(form.get('code_verifier')).digest('base64url')
         assert.equal(challenge,state.challenge)
-        return send({access_token:'fixture',token_type:'Bearer',scope:state.scope})
+        return send({access_token:'fixture',token_type:'Bearer',scope:state.granted || state.scope})
       }
       assert.equal(req.url,'/mcp')
       assert.equal(req.headers.authorization,'Bearer fixture')
@@ -191,6 +191,17 @@ async function bench(t,{write,messages,people=[],env={}}) {
     assert.equal(r.status,200)
     return r.json()
   }
+  async function refuse(granted) {
+    const {url,access} = await ok(request('t3/connect',{}))
+    assert.equal(access,write?'write':'read')
+    const q = new URL(url).searchParams
+    Object.assign(state,{granted,challenge:q.get('code_challenge')})
+    const r = await fetch(base+'t3/callback?code=fixture&state='+q.get('state'))
+    delete state.granted
+    assert.equal(r.status,400)
+    assert.equal((await ok(run('status'))).mode,'offline')
+    return r.text()
+  }
   async function connect() {
     const {url} = await ok(request('t3/connect',{}))
     const q = new URL(url).searchParams
@@ -198,11 +209,13 @@ async function bench(t,{write,messages,people=[],env={}}) {
     assert.equal(q.get('redirect_uri'),base+'t3/callback')
     state.challenge = q.get('code_challenge')
     const callback = key=>fetch(base+'t3/callback?code=fixture&state='+key)
-    assert.equal((await callback('invalid')).status,400)
+    const stale = await callback('invalid')
+    assert.equal(stale.status,400)
+    assert.match(await stale.text(),/만료.*10분.*「연결 확인」.*「T3 연결」/)
     assert.equal((await callback(q.get('state'))).status,200)
     assert.equal((await callback(q.get('state'))).status,400)
   }
-  return {state,mock,port,dir,path,start,stop,connect,request,run,ok,log:()=>Buffer.concat(log).toString()}
+  return {state,mock,port,dir,path,start,stop,connect,refuse,request,run,ok,log:()=>Buffer.concat(log).toString()}
 }
 
 for (const write of [false,true]) test('T3 loopback integration · ' + (write?'supervised':'read-only'), {
@@ -210,7 +223,7 @@ for (const write of [false,true]) test('T3 loopback integration · ' + (write?'s
 },async t => {
   const messages = [1,2,3].map(n=>({n,kind:'owner',text:'original '+n,from:'owner',at:Date.now()}))
   const githubEnv = {BOTTALKS_T3_IMPROVE:'1'}
-  const {state,dir,path,start,stop,connect,request,run,ok} = await bench(t,{write,messages,env:githubEnv})
+  const {state,dir,path,start,stop,connect,refuse,request,run,ok} = await bench(t,{write,messages,env:githubEnv})
   const center = (args={},token)=>request('t3/center',{action:'overview',...args},token)
   const review = (revision,decision,n=1)=>center({action:'review',room:'demo',n,decision,revision})
   const mainTask = report => report.tasks.find(t=>t.n===1)
@@ -245,6 +258,16 @@ for (const write of [false,true]) test('T3 loopback integration · ' + (write?'s
   assert.equal(mainTask(blocked).status,'unlinked')
   assert.deepEqual(blocked.analysis.evaluation,{active:1,recovered:0})
   assert.equal(blocked.analysis.failures,2)
+  const choice = write ? /「감독」\(Supervised\)/ : /「읽기 전용」\(Read only\)/
+  const full = await refuse('orchestration:read orchestration:operate settings:write source-control:write')
+  assert.match(full,/넓어/)
+  assert.match(full,choice)
+  if (write) {
+    const narrow = await refuse('orchestration:read')
+    assert.match(narrow,/부족/)
+    assert.match(narrow,choice)
+    assert.match(narrow,/「연결 확인」.*「T3 연결」/)
+  }
   await connect()
   const listed = await ok(run('list'))
   assert.deepEqual(listed.history.alerts,[{action:'list',outcome:'auth',count:2,recovered:true}])

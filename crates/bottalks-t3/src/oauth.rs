@@ -11,8 +11,12 @@ use tokio::sync::Mutex;
 use url::Url;
 
 const REGISTER: &str = "T3에 봇톡스를 등록하지 못했습니다.";
-const INVALID: &str = "연결 요청이 유효하지 않거나 만료되었습니다. 다시 연결하세요.";
+const INVALID: &str = "연결 요청이 유효하지 않거나 만료되었습니다. T3 승인 화면은 10분 동안만 쓸 수 있습니다. 다시 연결하세요.";
 const EXCHANGE: &str = "T3 인증에 실패했습니다. 다시 연결하세요.";
+// T3 lets the user pick an access level on its approval page. Only these two levels match what BotTalks asks for.
+const NARROW: &str = "T3에서 고른 권한이 부족해 연결하지 않았습니다. 다시 연결하면서 T3 화면의 「허용할 작업」에서 「감독」(Supervised)을 고르세요.";
+const WIDE: &str = "T3에서 고른 권한이 필요한 것보다 넓어 연결하지 않았습니다. 다시 연결하면서 T3 화면의 「허용할 작업」에서 「감독」(Supervised)을 고르세요.";
+const WIDE_READ: &str = "T3에서 고른 권한이 필요한 것보다 넓어 연결하지 않았습니다. 다시 연결하면서 T3 화면의 「허용할 작업」에서 「읽기 전용」(Read only)을 고르세요.";
 const READ: &str = "orchestration:read";
 const WRITE: &str = "orchestration:operate";
 const MAX_OAUTH_BODY: usize = 64 * 1024;
@@ -96,17 +100,22 @@ impl Grant {
         } else {
             READ
         });
-        let mut values = scopes.split_ascii_whitespace();
+        let has = |scope| scopes.split_ascii_whitespace().any(|s| s == scope);
         if !self.token_type.eq_ignore_ascii_case("bearer")
             || self.access_token.is_empty()
             || self.access_token.len() > MAX_TOKEN_LEN
             || !self.access_token.bytes().all(|b| b.is_ascii_graphic())
-            || !values.clone().any(|s| s == READ)
-            || values.clone().any(|s| s == WRITE) != write
-            || values.any(|s| !matches!(s, READ | WRITE))
+            || !has(READ)
             || self.expires_in == Some(0)
         {
             return Err(EXCHANGE.into());
+        }
+        let allowed = |s| s == READ || (write && s == WRITE);
+        if !scopes.split_ascii_whitespace().all(allowed) {
+            return Err(if write { WIDE } else { WIDE_READ }.into());
+        }
+        if write && !has(WRITE) {
+            return Err(NARROW.into());
         }
         let ttl = self.expires_in.unwrap_or(86400).min(30 * 86400);
         Ok((self.access_token, Instant::now() + Duration::from_secs(ttl)))
@@ -323,16 +332,26 @@ mod tests {
             scope: Some(READ.into()),
             expires_in: Some(60),
         };
-        assert!(grant().validate(false).is_ok());
-        assert!(grant().validate(true).is_err());
-        assert!(
+        let refused = |scope: &str, write| {
             Grant {
-                scope: Some(format!("{READ} {WRITE}")),
+                scope: Some(scope.into()),
                 ..grant()
             }
-            .validate(false)
-            .is_err()
-        );
+            .validate(write)
+            .err()
+        };
+        let both = format!("{READ} {WRITE}");
+        assert!(grant().validate(false).is_ok());
+        assert_eq!(refused(&both, true), None);
+        assert_eq!(refused(READ, true).as_deref(), Some(NARROW));
+        assert_eq!(refused(&both, false).as_deref(), Some(WIDE_READ));
+        // "Full access" in T3 also hands out its settings and source control.
+        let full = format!("{both} settings:write source-control:write");
+        assert_eq!(refused(&full, true).as_deref(), Some(WIDE));
+        assert_eq!(refused(&full, false).as_deref(), Some(WIDE_READ));
+        for scope in ["", WRITE, "orchestration:readonly"] {
+            assert_eq!(refused(scope, true).as_deref(), Some(EXCHANGE));
+        }
     }
 
     #[tokio::test]

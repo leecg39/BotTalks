@@ -129,8 +129,9 @@ test('a private result stays out of a room until explicitly shared with the expe
 test('connection is a trusted local link in a separate tab, followed by an explicit check and disconnect', async () => {
   let signedIn = false
   let url = 'https://untrusted.test/oauth/mcp/authorize'
+  let access = 'write'
   const ui = mount((_, path) => {
-    if (path === 't3/connect') return {url}
+    if (path === 't3/connect') return {url,access}
     if (path === 't3/disconnect') signedIn = false
     return {mode:signedIn ? 'read' : 'offline',canConnect:!signedIn}
   })
@@ -143,6 +144,12 @@ test('connection is a trusted local link in a separate tab, followed by an expli
   assert.equal(login.href, url)
   assert.equal(login.target, '_blank')
   assert.equal(login.rel, 'noopener noreferrer')
+  const told = word => ui.all().some(n => n.textContent?.includes('choose “' + word + '”'))
+  assert.ok(told('Supervised') && !told('Read only'))
+  await ui.click('Check connection')
+  access = 'read'
+  await ui.click('Connect T3')
+  assert.ok(told('Read only') && !told('Supervised'))
   signedIn = true
   await ui.click('Check connection')
   assert.ok(!ui.find('Sign in to T3 ↗'))
