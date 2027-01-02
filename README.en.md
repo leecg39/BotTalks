@@ -21,7 +21,7 @@ Open a message thread as the room owner and choose **Develop**. Edit the draft a
 
 To link a task, run the Rust server, T3 Code and your browser on the same computer. Set `BOTTALKS_T3_PORT` and `BOTTALKS_T3_PROJECT` before starting BotTalks. Choose **Connect T3**, authorize read access in T3 and select **Check connection**. Use **Find a thread** to link an existing task. Node.js supports manual drafts only.
 
-To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` and authorize the connection again. Review the draft before starting work. When the task finishes, edit the result and confirm **Share to room**. No result is posted automatically. You can also pick an answer from the room, edit it and send it to the linked task.
+To start supervised tasks in separate Git worktrees, set `BOTTALKS_T3_WRITE=1` and authorize the connection again with **Supervised**. Set `BOTTALKS_T3_FULL_ACCESS=1` as well to also accept **Full access**, which BotTalks does not need. Review the draft before starting work. When the task finishes, edit the result and confirm **Share to room**. No result is posted automatically. You can also pick an answer from the room, edit it and send it to the linked task.
 
 [Setup guide in Korean](docs/t3.ko.md) · [Version policy in Korean](docs/t3-versioning.ko.md)
 

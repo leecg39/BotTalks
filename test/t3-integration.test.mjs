@@ -193,7 +193,7 @@ async function bench(t,{write,messages,people=[],env={}}) {
   }
   async function refuse(granted) {
     const {url,access} = await ok(request('t3/connect',{}))
-    assert.equal(access,write?'write':'read')
+    assert.equal(access,!write?'read':env.BOTTALKS_T3_FULL_ACCESS==='1'?'full':'write')
     const q = new URL(url).searchParams
     Object.assign(state,{granted,challenge:q.get('code_challenge')})
     const r = await fetch(base+'t3/callback?code=fixture&state='+q.get('state'))
@@ -259,7 +259,7 @@ for (const write of [false,true]) test('T3 loopback integration · ' + (write?'s
   assert.deepEqual(blocked.analysis.evaluation,{active:1,recovered:0})
   assert.equal(blocked.analysis.failures,2)
   const choice = write ? /「감독」\(Supervised\)/ : /「읽기 전용」\(Read only\)/
-  const full = await refuse('orchestration:read orchestration:operate settings:write source-control:write')
+  const full = await refuse(everything)
   assert.match(full,/넓어/)
   assert.match(full,choice)
   if (write) {
@@ -762,6 +762,36 @@ test('without the write switch no answer can be sent', built, async t => {
   assert.deepEqual([mode,answers],['read',undefined])
   assert.equal((await send()).status,403)
   assert.equal(state.calls.length,0)
+})
+
+const everything = 'orchestration:read orchestration:operate settings:write source-control:write'
+test('the owner can let T3 hand out Full access, and work still starts supervised', built, async t => {
+  const env = {BOTTALKS_T3_FULL_ACCESS:'1'}
+  const {state,start,connect,refuse,run,ok} = await bench(t,{write:true,messages:originals(1),env})
+  await start()
+  // Only the two extra rights of that level are let in.
+  const choice = /「감독」\(Supervised\)/
+  const wider = await refuse(everything+' terminal:operate')
+  assert.match(wider,/넓어/)
+  assert.match(wider,choice)
+  const narrow = await refuse('orchestration:read')
+  assert.match(narrow,/부족/)
+  assert.match(narrow,choice)
+  state.granted = everything
+  await connect()
+  assert.equal((await ok(run('status'))).mode,'write')
+  // The mock turns away a launch or a request that asks for more than supervised work.
+  assert.equal((await ok(run('launch',{prompt:'only this draft'}))).link.id,'one')
+  assert.equal(state.starts,1)
+  assert.deepEqual([...new Set(state.trace)].filter(name=>name.startsWith('t3_')),['t3_thread_launch'])
+})
+
+test('Full access stays refused on a server that only reads', built, async t => {
+  const {start,connect,refuse,run,ok} = await bench(t,{write:false,messages:originals(1),env:{BOTTALKS_T3_FULL_ACCESS:'1'}})
+  await start()
+  assert.match(await refuse(everything),/「읽기 전용」\(Read only\)/)
+  await connect()
+  assert.equal((await ok(run('status'))).mode,'read')
 })
 
 const originals = n => Array.from({length:n},(_,i)=>({n:i+1,kind:'owner',text:'original '+(i+1),from:'owner',at:Date.now()}))
