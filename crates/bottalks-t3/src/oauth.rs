@@ -13,12 +13,14 @@ use url::Url;
 const REGISTER: &str = "T3에 봇톡스를 등록하지 못했습니다.";
 const INVALID: &str = "연결 요청이 유효하지 않거나 만료되었습니다. T3 승인 화면은 10분 동안만 쓸 수 있습니다. 다시 연결하세요.";
 const EXCHANGE: &str = "T3 인증에 실패했습니다. 다시 연결하세요.";
-// T3 lets the user pick an access level on its approval page. Only these two levels match what BotTalks asks for.
+// T3 lets the user pick an access level on its approval page, whatever BotTalks asks for.
 const NARROW: &str = "T3에서 고른 권한이 부족해 연결하지 않았습니다. 다시 연결하면서 T3 화면의 「허용할 작업」에서 「감독」(Supervised)을 고르세요.";
 const WIDE: &str = "T3에서 고른 권한이 필요한 것보다 넓어 연결하지 않았습니다. 다시 연결하면서 T3 화면의 「허용할 작업」에서 「감독」(Supervised)을 고르세요.";
 const WIDE_READ: &str = "T3에서 고른 권한이 필요한 것보다 넓어 연결하지 않았습니다. 다시 연결하면서 T3 화면의 「허용할 작업」에서 「읽기 전용」(Read only)을 고르세요.";
 const READ: &str = "orchestration:read";
 const WRITE: &str = "orchestration:operate";
+// T3's "Full access" adds these two. BotTalks never uses them, so the owner has to allow such a grant.
+const FULL: [&str; 2] = ["settings:write", "source-control:write"];
 const MAX_OAUTH_BODY: usize = 64 * 1024;
 const MAX_CLIENT_ID: usize = 512;
 const MAX_TOKEN_LEN: usize = 4096;
@@ -63,6 +65,7 @@ struct Challenge {
     state: String,
     created: Instant,
     write: bool,
+    full: bool,
 }
 
 #[derive(Deserialize)]
@@ -94,7 +97,7 @@ fn loopback(origin: &str) -> bool {
 }
 
 impl Grant {
-    fn validate(self, write: bool) -> Result<(String, Instant), String> {
+    fn validate(self, write: bool, full: bool) -> Result<(String, Instant), String> {
         let scopes = self.scope.as_deref().unwrap_or(if write {
             "orchestration:read orchestration:operate"
         } else {
@@ -110,7 +113,7 @@ impl Grant {
         {
             return Err(EXCHANGE.into());
         }
-        let allowed = |s| s == READ || (write && s == WRITE);
+        let allowed = |s| s == READ || (write && (s == WRITE || (full && FULL.contains(&s))));
         if !scopes.split_ascii_whitespace().all(allowed) {
             return Err(if write { WIDE } else { WIDE_READ }.into());
         }
@@ -140,6 +143,7 @@ impl OAuth {
         origin: &str,
         redirect: &str,
         write: bool,
+        full: bool,
     ) -> Result<String, String> {
         if !loopback(origin)
             || !redirect
@@ -181,6 +185,7 @@ impl OAuth {
             verifier: nonce(),
             created: Instant::now(),
             write,
+            full,
         };
         let mut url = Url::parse(&format!("{origin}/oauth/mcp/authorize")).map_err(|_| REGISTER)?;
         url.query_pairs_mut()
@@ -242,7 +247,7 @@ impl OAuth {
             .and_then(reqwest::Response::error_for_status)
             .map_err(|_| EXCHANGE)?;
         let grant: Grant = read_bounded_json(resp, EXCHANGE).await?;
-        let (token, until) = grant.validate(pending.write)?;
+        let (token, until) = grant.validate(pending.write, pending.full)?;
         let mut session = self.0.lock().await;
         if session.generation != start_gen {
             return Err(INVALID.into());
@@ -332,16 +337,17 @@ mod tests {
             scope: Some(READ.into()),
             expires_in: Some(60),
         };
-        let refused = |scope: &str, write| {
+        let answer = |scope: &str, write, full| {
             Grant {
                 scope: Some(scope.into()),
                 ..grant()
             }
-            .validate(write)
+            .validate(write, full)
             .err()
         };
+        let refused = |scope: &str, write| answer(scope, write, false);
         let both = format!("{READ} {WRITE}");
-        assert!(grant().validate(false).is_ok());
+        assert!(grant().validate(false, false).is_ok());
         assert_eq!(refused(&both, true), None);
         assert_eq!(refused(READ, true).as_deref(), Some(NARROW));
         assert_eq!(refused(&both, false).as_deref(), Some(WIDE_READ));
@@ -349,6 +355,15 @@ mod tests {
         let full = format!("{both} settings:write source-control:write");
         assert_eq!(refused(&full, true).as_deref(), Some(WIDE));
         assert_eq!(refused(&full, false).as_deref(), Some(WIDE_READ));
+        // The owner can allow exactly that level, and only on a server that may start work.
+        assert_eq!(answer(&full, true, true), None);
+        assert_eq!(answer(&both, true, true), None);
+        assert_eq!(answer(READ, true, true).as_deref(), Some(NARROW));
+        assert_eq!(answer(&full, false, true).as_deref(), Some(WIDE_READ));
+        for extra in ["terminal:operate", "access:write", "settings:writer"] {
+            let more = format!("{full} {extra}");
+            assert_eq!(answer(&more, true, true).as_deref(), Some(WIDE));
+        }
         for scope in ["", WRITE, "orchestration:readonly"] {
             assert_eq!(refused(scope, true).as_deref(), Some(EXCHANGE));
         }
@@ -386,6 +401,7 @@ mod tests {
             state: "correct".into(),
             created: Instant::now(),
             write: false,
+            full: false,
         });
         assert!(
             auth.finish(&client, origin, "wrong", "code", None)

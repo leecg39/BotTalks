@@ -171,6 +171,7 @@ pub struct Connector {
     origin: String,
     project: String,
     write: bool,
+    full: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -285,7 +286,8 @@ fn parse_thread(v: &Value, project: &str) -> Result<Thread, String> {
 }
 
 impl Connector {
-    pub fn new(port: u16, project: &str, write: bool) -> Result<Self, String> {
+    /// `full` also accepts a grant of T3's "Full access". It does not change what BotTalks asks T3 to do.
+    pub fn new(port: u16, project: &str, write: bool, full: bool) -> Result<Self, String> {
         if port == 0 || !valid_id(project) {
             return Err("T3 포트와 프로젝트 ID를 확인하세요.".into());
         }
@@ -302,6 +304,7 @@ impl Connector {
             origin: format!("http://127.0.0.1:{port}"),
             project: project.into(),
             write,
+            full: write && full,
         })
     }
     pub fn origin(&self) -> &str {
@@ -313,6 +316,9 @@ impl Connector {
     pub fn writable(&self) -> bool {
         self.write
     }
+    pub fn accepts_full(&self) -> bool {
+        self.full
+    }
     pub async fn connected(&self) -> bool {
         self.auth.access().await.is_some()
     }
@@ -323,6 +329,7 @@ impl Connector {
                 &self.origin,
                 &format!("http://127.0.0.1:{port}/api/t3/callback"),
                 self.write,
+                self.full,
             )
             .await
     }
@@ -746,7 +753,7 @@ mod tests {
         );
         assert!(thread_url("https://evil.invalid/threads/env/th", "th").is_none());
         assert!(thread_url("t3-thread://v2/env/another", "th").is_none());
-        assert!(Connector::new(9, "bad?a", true).is_err());
+        assert!(Connector::new(9, "bad?a", true, false).is_err());
     }
     #[test]
     fn names_that_t3_makes_are_accepted_and_escaped_in_links() {

@@ -150,6 +150,10 @@ test('connection is a trusted local link in a separate tab, followed by an expli
   access = 'read'
   await ui.click('Connect T3')
   assert.ok(told('Read only') && !told('Supervised'))
+  await ui.click('Check connection')
+  access = 'full'
+  await ui.click('Connect T3')
+  assert.ok(told('Supervised” or “Full access') && !told('Read only'))
   signedIn = true
   await ui.click('Check connection')
   assert.ok(!ui.find('Sign in to T3 ↗'))

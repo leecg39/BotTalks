@@ -60,6 +60,7 @@ impl Development {
                     port,
                     &id,
                     env::var("BOTTALKS_T3_WRITE").as_deref() == Ok("1"),
+                    env::var("BOTTALKS_T3_FULL_ACCESS").as_deref() == Ok("1"),
                 )
                 .ok()
             });
@@ -105,7 +106,11 @@ async fn connect(
 ) -> Result<Response, ApiError> {
     let t3 = state.t3.connector()?;
     let url = t3.begin(state.port).await.map_err(ApiError::bad)?;
-    let access = if t3.writable() { "write" } else { "read" };
+    let access = match (t3.writable(), t3.accepts_full()) {
+        (true, true) => "full",
+        (true, false) => "write",
+        _ => "read",
+    };
     Ok(json_no_store(json!({"url":url,"access":access})))
 }
 async fn disconnect(
